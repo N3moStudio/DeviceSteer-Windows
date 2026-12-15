@@ -162,7 +162,13 @@ impl App {
             add(controls, Zoom(0.59), t("p4.zoomOut"), false, access)?;
             add(m, Dim, t("p4.dim"), self.dim, access || self.dim)?;
             let bt = self.bt.enabled();
-            add(m, Audio, t("p6.mirror"), p.audio, !bt)?;
+            add(
+                m,
+                Audio,
+                t("p6.mirror"),
+                p.audio,
+                !bt && (access || p.audio),
+            )?;
             let label = if bt { "p6.disconnect" } else { "p6.bt" };
             add(
                 m,

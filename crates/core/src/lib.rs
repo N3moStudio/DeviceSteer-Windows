@@ -47,7 +47,7 @@ pub use devices::{
     unsupported_reason, viewer_devices, viewer_devices_after_setup, wait_for_wifi,
 };
 pub use display::{Display, DisplayPoller, Rotation};
-pub use remote::WifiUnanswered;
+pub use remote::{WifiAnswer, WifiUnanswered, wifi_answer};
 pub use typing::{KeyboardLanguage, Pasted, TypeMethod, Typed};
 pub use input::{Button, Input, Motion, TAP_HOLD, TouchPhase};
 pub use lock::{LockProbe, LockState};

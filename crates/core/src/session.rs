@@ -71,7 +71,18 @@ impl Session {
     /// USB is preferred when the device is reachable both ways; then usbmuxd's Wi-Fi; then our
     /// own Wi-Fi pairing for a device usbmuxd doesn't list (PITFALLS #50).
     pub async fn open(udid: Option<&str>) -> Result<Self> {
-        match pick_target(udid).await? {
+        Self::open_target(pick_target(udid).await?, None).await
+    }
+
+    /// Only used after an explicit view request. A USB-first user may have
+    /// plugged in the same phone while the network watch was running.
+    pub async fn reconnect(udid: &str, wifi: bool, answer: crate::WifiAnswer) -> Result<Self> {
+        let target = if wifi { Target::Remote(udid.to_owned()) } else { pick_target(Some(udid)).await? };
+        Self::open_target(target, Some(answer)).await
+    }
+
+    async fn open_target(target: Target, answer: Option<crate::WifiAnswer>) -> Result<Self> {
+        match target {
             Target::Mux(device) => {
                 // Before the tunnel: an iOS 16 device fails somewhere inside it with an error
                 // that reads like a dropped connection, which the daemon would keep retrying.
@@ -91,7 +102,10 @@ impl Session {
                     },
                 }
             }
-            Target::Remote(udid) => Self::open_remote(&udid).await,
+            Target::Remote(udid) => match answer {
+                Some(answer) => Self::finish_remote(&udid, crate::remote::open_answer(&udid, answer).await?, false).await,
+                None => Self::open_remote(&udid).await,
+            },
         }
     }
 

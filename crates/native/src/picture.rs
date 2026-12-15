@@ -312,6 +312,13 @@ impl Mailbox {
             }
         }
     }
+    /// Return only the unused CPU allocation to the allocator. The UI keeps
+    /// its visible picture and any as-yet unread frame is still delivered.
+    pub fn trim_spare(&self) {
+        let spare = self.0.queue.lock().unwrap().spare.take();
+        drop(spare);
+    }
+
     pub fn buffer(&self) -> Picture {
         self.0
             .queue
@@ -442,6 +449,42 @@ mod tests {
             processor: true,
             ..Default::default()
         }
+    }
+
+    #[test]
+    fn idle_trim_releases_only_the_spare_preserving_display_and_unread_frame() {
+        let q = Mailbox::default();
+        let make = |pixel| Picture {
+            pixels: vec![pixel; 1320 * 2868 + 16],
+            w: 1320,
+            h: 2868,
+            ..Default::default()
+        };
+        assert!(q.publish(make(2), false));
+        let visible = q.take(Some(make(1))).unwrap();
+        assert!(q.publish(
+            Picture {
+                pixels: vec![3; 16],
+                ..Default::default()
+            },
+            false
+        ));
+        assert!(
+            q.0.queue
+                .lock()
+                .unwrap()
+                .spare
+                .as_ref()
+                .unwrap()
+                .pixels
+                .capacity()
+                >= 1320 * 2868
+        );
+        q.trim_spare();
+        assert_eq!(q.buffer().pixels.capacity(), 0);
+        assert_eq!(visible.pixels[0], 2);
+        assert_eq!(q.take(None).unwrap().pixels[0], 3);
+        q.trim_spare();
     }
 
     #[test]

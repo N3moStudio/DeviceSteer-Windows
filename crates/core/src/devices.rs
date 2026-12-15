@@ -227,10 +227,7 @@ async fn check_saved_setup(
 
 /// Listen only for a matching saved Wi-Fi pairing. This never opens a tunnel.
 pub async fn wait_for_wifi(udid: &str, wait: std::time::Duration) -> Result<bool> {
-    let Some(p) = crate::remote::pairing(udid)? else {
-        return Ok(false);
-    };
-    Ok(crate::remote::find(wait, &p).await?.is_some())
+    Ok(crate::remote::wifi_answer(udid, wait).await?.is_some())
 }
 
 fn add_saved(list: &mut Vec<DeviceInfo>, saved: impl Iterator<Item = DeviceInfo>) {

@@ -1,7 +1,7 @@
 name: Native viewer checks
 on:
   push:
-    branches: [main, preview-10]
+    branches: [main, preview-11]
   pull_request:
   workflow_dispatch:
 

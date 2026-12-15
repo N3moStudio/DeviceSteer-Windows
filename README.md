@@ -2,7 +2,7 @@
 
 Mirror a paired iPhone in a resizable Windows window and control it with a mouse, trackpad or keyboard. The viewer is written in Rust and uses Win32. Native builds are available for Windows 11 on Arm and for Intel or AMD PCs.
 
-**Preview 10** is an independent, community-maintained adaptation of [DeviceSteer by Sunghyun Kim](https://github.com/sunghyun-k/devicesteer/tree/5faf52bcc319f999dbe7baa90d6944480d476c94). The Windows viewer, installer and release process in this repository are separate from the original project. This preview is unaffiliated with Apple and the upstream project.
+**Preview 11** is an independent, community-maintained adaptation of [DeviceSteer by Sunghyun Kim](https://github.com/sunghyun-k/devicesteer/tree/5faf52bcc319f999dbe7baa90d6944480d476c94). The Windows viewer, installer and release process in this repository are separate from the original project. This preview is unaffiliated with Apple and the upstream project.
 
 <p>
   <img src="docs/images/viewer.png" width="265" alt="Compact viewer with a synthetic Calculator screen and phone controls">
@@ -11,11 +11,12 @@ Mirror a paired iPhone in a resizable Windows window and control it with a mouse
 
 *These examples use the viewer's offline renderer and sample data.*
 
-## New in Preview 10
+## New in Preview 11
 
-**Pair once on your Windows account.** DeviceSteer keeps listening while the selected offline phone is visible. Choose **Reconnect** to wait up to three minutes for it to return. The viewer keeps pairing keys separate from routine phone detail updates and distinguishes an unreadable record from an offline phone.
-
-Scrolling stops more consistently at screen edges. A fast drag skips stale positions and keeps the release point. Adaptive frame rate reduces unnecessary preview conversions while preserving the selected resolution. The Bluetooth picker remembers your preferred device. **F2 → Updates** offers an optional check for a newer installer on GitHub. Installation is manual.
+- When a saved iPhone answers during **Reconnect**, the viewer uses that reply to connect. It checks the current pairing again and still verifies the iPhone before viewing. Passive discovery never starts a session.
+- **Ctrl + wheel** can zoom while the wheel is moving. A busy connection keeps at most one pending zoom behind the current pinch.
+- On a still screen the viewer releases a spare image buffer after a few seconds. At 1320 × 2868 the allocation is about 14.4 MiB. The displayed image remains available.
+- During video recovery, you can stop recording, disable clipboard sync, turn off duplicate audio and restore brightness.
 
 For an optional experiment, stop viewing, select **F2 → Performance → Direct GPU display**, then reconnect. **HEVC · D3D11 Direct** confirms the new path is active. Keep it off if you see driver or color issues. See the [viewer guide](crates/native/README.md#picture-quality-and-battery) for performance measurements and recovery.
 

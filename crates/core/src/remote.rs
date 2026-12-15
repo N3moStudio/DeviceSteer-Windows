@@ -395,6 +395,36 @@ impl std::fmt::Display for WifiUnanswered {
 
 impl std::error::Error for WifiUnanswered {}
 
+/// The single response that ended an explicit reconnect wait. This contains no
+/// pairing keys. Only the discovery code can construct it and it is consumed once.
+pub struct WifiAnswer {
+    udid: String,
+    advert: Advert,
+}
+
+impl WifiAnswer {
+    fn recheck(self, udid: &str, current: Option<Pairing>) -> Result<(Pairing, Advert)> {
+        let p = current.context("Saved Wi-Fi pairing is no longer available. Refresh devices.")?;
+        if self.udid != udid || p.udid != udid || !self.advert.matches(&p) {
+            bail!("The saved phone changed during discovery. Refresh devices and try again.");
+        }
+        Ok((p, self.advert))
+    }
+}
+
+/// Capture the matching answer without connecting, so a sleeping phone only
+/// needs to reply once. Never persist addresses or open a tunnel in the UI.
+pub async fn wifi_answer(udid: &str, wait: Duration) -> Result<Option<WifiAnswer>> {
+    let Some(p) = pairing(udid)? else { return Ok(None) };
+    Ok(find(wait, &p).await?.map(|advert| WifiAnswer { udid: p.udid, advert }))
+}
+
+pub(crate) async fn open_answer(udid: &str, answer: WifiAnswer) -> Result<RemoteTunnel> {
+    // Pairing may have been removed or replaced since the watch began.
+    let (p, advert) = answer.recheck(udid, pairing(udid)?)?;
+    open_verified(p, advert).await
+}
+
 /// Opens a tunnel to `udid` over the network with its stored pairing.
 pub(crate) async fn open(udid: &str) -> Result<RemoteTunnel> {
     let pairing = pairing(udid)?.with_context(|| {
@@ -667,6 +697,24 @@ mod tests {
         let mut none = pairing_with(irk, "C");
         none.file.alt_irk = None;
         assert!(!m[0].0.matches(&none));
+    }
+
+    #[test]
+    fn reconnect_requires_the_original_phone_and_current_matching_record() {
+        let irk = [42u8; 16];
+        let identifier = "11111111-2222-3333-4444-555555555555".to_owned();
+        let auth_tag = base64::engine::general_purpose::STANDARD
+            .encode(idevice::remote_pairing::compute_auth_tag(&irk, &identifier));
+        let addr = "192.0.2.7:49152".parse().unwrap();
+        let advert = Advert { identifier, auth_tag, addrs: vec![addr] };
+        let reply = || WifiAnswer { udid: "A".into(), advert: advert.clone() };
+        assert!(reply().recheck("A", None).is_err());
+        assert!(reply().recheck("A", Some(pairing_with([23; 16], "A"))).is_err());
+        assert!(reply().recheck("B", Some(pairing_with(irk, "B"))).is_err());
+        assert!(reply().recheck("A", Some(pairing_with(irk, "B"))).is_err());
+        let (p, seen) = reply().recheck("A", Some(pairing_with(irk, "A"))).unwrap();
+        assert_eq!(p.udid, "A");
+        assert_eq!(seen.addrs, [addr]);
     }
 
     #[test]

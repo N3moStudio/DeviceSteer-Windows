@@ -1,19 +1,19 @@
-# DeviceSteer Native · Preview 10 · Windows 11 ARM64 and x64
+# DeviceSteer Native · Preview 11 · Windows 11 ARM64 and x64
 
 ## Install or update
 
 Close all copies of DeviceSteer. Choose one package. The viewer can reuse your existing DeviceSteer Wi-Fi pairing on the same Windows account.
 
-- **ARM64 setup for Windows on Arm** — Run `DeviceSteer-Preview10-Setup-ARM64.exe`, then open DeviceSteer from Start.
-- **x64 setup for Intel and AMD** — Run `DeviceSteer-Preview10-Setup-x64.exe`.
+- **ARM64 setup for Windows on Arm** — Run `DeviceSteer-Preview11-Setup-ARM64.exe`, then open DeviceSteer from Start.
+- **x64 setup for Intel and AMD** — Run `DeviceSteer-Preview11-Setup-x64.exe`.
 
   Both installers update the app for your Windows account in
   `%LOCALAPPDATA%\Programs\DeviceSteer`. For future updates, close the app and run the new Setup.
-- **Portable ZIP** — Use Extract All on `DeviceSteer-Preview10-ARM64.zip` in a new folder on ARM64.
-  Use `DeviceSteer-Preview10-x64.zip` on an Intel or AMD PC.
+- **Portable ZIP** — Use Extract All on `DeviceSteer-Preview11-ARM64.zip` in a new folder on ARM64.
+  Use `DeviceSteer-Preview11-x64.zip` on an Intel or AMD PC.
   Run `devicesteer-native.exe` with its matching `DeviceSteerHEVC.dll` beside it.
 
-Check that the title says Preview 10. This prototype is unsigned. Keep Windows protections enabled.
+Check that the title says Preview 11. This prototype is unsigned. Keep Windows protections enabled.
 
 **F2 → Updates → Check for updates** asks GitHub for the latest published release and
 looks for a newer preview installer for this build's architecture. **Check GitHub on startup**
@@ -38,7 +38,8 @@ the saved record. Keep the local pairing folder private.
   listening for that phone while the offline card is visible. **F5** only refreshes the list.
   Passive discovery never starts viewing. A network that isolates clients can prevent discovery.
 - **Reconnect** waits up to three minutes for a missing Wi-Fi advertisement after the initial
-  lookup. Choose Cancel or press Escape to stop waiting. Minimizing pauses discovery and cancels
+  lookup. The viewer uses the matching reply directly and verifies the current pairing.
+  Choose Cancel or press Escape to stop waiting. Minimizing pauses discovery and cancels
   this wait. A live session has separate minimize settings.
 - **Wi-Fi record unreadable** means a saved record could not be loaded. Confirm the Windows
   account, then try Refresh. If the record is gone, still unreadable, or the unlocked iPhone
@@ -76,7 +77,9 @@ test, unplug the cable before connecting.
   Keep the right button down for a longer press or drag before releasing.
 - **Scroll** with the wheel or two fingers. Shift+wheel scrolls sideways. Ctrl+wheel pinches
   in apps that support zoom. **F7** reverses scrolling and navigation gestures.
-  Preview 10 discards leftover motion at screen edges and pauses briefly before lifting
+  With continuous Ctrl + wheel input, the first delta starts a 60 ms timer. Later deltas
+  adjust the pending pinch without postponing it. Clicking or switching windows cancels
+  a queued zoom. The viewer discards leftover motion at screen edges and pauses briefly before lifting
   to reduce flings. Fast dragging skips stale intermediate points while keeping the release point.
 - **Home** opens the Home Screen. Use the mouse Back button to go back and **F6** for App
   Switcher. The last dock icon moves the controls beside or below the phone.
@@ -210,6 +213,10 @@ Some apps may withhold audio. The phone may still play sound. MP4 recordings rem
   destination app. **Sync text and images this session** shares new copies both ways.
   Enable it separately each session and turn it off before copying private information.
 
+If the stream pauses to recover from packet loss, **F4** can still stop a recording.
+You can turn off audio duplication, clipboard sync or dimming during recovery. New
+recordings and phone controls remain unavailable until the video recovers.
+
 ## Picture quality and battery
 
 Stop viewing before changing video settings in **Tools → Performance**. Use the default
@@ -221,6 +228,9 @@ Stop viewing before changing video settings in **Tools → Performance**. Use th
   Preview 6 and earlier saved 960 for both the default and a manual choice. Upgrading from those versions
   moves both to Full resolution once. Select 960 again to keep that limit.
   Saved 720 and 1440 settings are preserved.
+- When no new preview image arrives for several seconds, the viewer releases the spare
+  pixel buffer and keeps the visible picture. This applies to display paths that copy
+  pixels into system memory. Direct GPU display normally needs no such buffer.
 - **Adaptive frame rate** is the default for new installations and older unlimited settings.
   It caps preview conversion at 15 fps after a run of very small frame updates, or 30 fps
   if producing frames stays expensive. Interaction temporarily lifts these adaptive caps.
@@ -272,5 +282,5 @@ Settings are in `%LOCALAPPDATA%\local.devicesteer.viewer\preview-settings.json`.
 folder private because it also holds pairing data. Uninstalling via Windows Settings →
 Apps → Installed apps leaves settings, pairings and captures in place.
 
-See `DeviceSteer-Preview10-Source.zip` for source and build scripts and `Licenses\FFmpeg.txt`
+See `DeviceSteer-Preview11-Source.zip` for source and build scripts and `Licenses\FFmpeg.txt`
 for library licensing and rebuild instructions.

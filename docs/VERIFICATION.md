@@ -1,10 +1,17 @@
-# Preview 10 verification
+# Preview 11 verification
 
 Local testing used Linux x86-64, a Windows x64 build under Wine, and Windows cross-compilers. No physical iPhone or Windows laptop was attached. See [GitHub Actions](https://github.com/N3moStudio/DeviceSteer-Windows/actions) for the native Windows jobs for each commit.
 
+## Preview 11 changes
+
+- Reconnect tests pass a matching discovery reply forward on the first attempt and reject a removed or replaced pairing, a different selected device and a mismatched device record. The viewer still performs normal pair verification when opening the tunnel.
+- A zoom test feeds fine trackpad deltas and a burst of 500 further wheel events. The tests check the latest anchor, bounded scale, cancellation, direction changes and separation across focus changes. The 60 ms timer controls the first dispatch. The phone takes additional time to perform a pinch.
+- A 1320 × 2868 synthetic buffer test releases spare storage while retaining both the current and pending images. Each full-size 32-bit allocation with padding uses 15,143,104 bytes. A Windows message test checks that recent frames keep the spare, idle frames allow it to be reclaimed and minimizing stops the timer. Windows checks every three seconds during activity. A quiet viewer normally drops the spare after three to six seconds. The allocator and OS determine when the process working set changes.
+- Recovery tests allow stop commands for recording, clipboard sync, dimming and duplicated audio. New capture requests, input and enabling these options remain blocked during recovery.
+
 ## Reconnect, input and rendering
 
-- A scratch compatibility test generated a synthetic record with the Preview 8 dependency. It checked the identifier, discovery identity, public key and corresponding signing key during 50 successive device description changes. The Preview 10 pairing file remained byte-for-byte identical. No personal pairing records were used.
+- A scratch compatibility test generated a synthetic record with the Preview 8 dependency. It checked the identifier, discovery identity, public key and corresponding signing key during 50 successive device description changes. The Preview 11 pairing file remained byte-for-byte identical. No personal pairing records were used.
 - The store tests cover an incomplete replacement, a corrupt record, a failed metadata write and a deleted pairing. The setup tests verify that a timeout leaves the phone visible and that a response for another phone cannot update the selected row.
 - The Windows message tests exercise stale discovery events, a missing pairing, a matching saved phone, and minimizing during an explicit reconnect. Discovering a phone leaves the app idle. None of these tests pairs with a physical iPhone.
 - The scroll tests cover both axes, reversals, the screen edges, and the quiet period before lifting. With a 440 × 956 point fixture, three standard notches travel about 372.84 points. A subsequent notch travels about 124.28 points. Drag tests check command order and release coordinates.
@@ -27,21 +34,21 @@ Motion time runs from the first movement to the last scheduled movement. It excl
 
 | Check | Result |
 | --- | --- |
-| Linux Rust tests | 133 core and 80 viewer tests passed |
-| Windows x64 under Wine | 133 core and 84 viewer tests passed |
+| Linux Rust tests | 134 core and 83 viewer tests passed |
+| Windows x64 under Wine | 134 core and 90 viewer tests passed |
 | ARM64 Windows Clippy | Passed for all targets with warnings denied |
 | Synthetic HEVC | 60 frames passed with 8-bit and 10-bit input, cropping, scaling, flush and buffer guards |
 | Windows x64 decoder DLL under Wine | With software decoding, Direct GPU display returned unavailable. The same 1320 × 2868 visible frame rendered successfully into memory. |
 | AAC-ELD | Left, right and silent fixtures passed |
 | Pairing compatibility | A synthetic pairing serialized by the Preview 8 library was read by the updated library. Its identifier, public key, corresponding signing key and discovery identity matched. |
-| Offline layouts | Rendered 13 sample screens. Checked the new reconnect, USB, waiting and unreadable states. Minimum-size button tests cover all ten locales. Native menus require Windows. |
+| Offline layouts | All 13 rendered sample screens match Preview 10 byte for byte. Minimum-size button tests cover all ten locales. Native menus require Windows. |
 | Dependency audit | [One unresolved advisory](../SECURITY.md) across 252 lockfile entries. No advisories suppressed. |
 | Publication checks | actionlint passed. Gitleaks found no known secret patterns in the source directory. |
 
 ## Checks to repeat on hardware
 
-1. Install over Preview 9 and verify the selected device and settings survive. Follow the [installer checklist](../installer/README.md) for uninstall tests.
-2. In Settings on an unlocked phone, scroll one notch, reverse several times and make a slow two-finger drag. Check for accidental taps, missed movements and motion after release. Repeat over USB and Wi-Fi.
+1. Install over Preview 10 and verify the selected device and settings survive. Follow the [installer checklist](../installer/README.md) for uninstall tests.
+2. In Settings on an unlocked phone, scroll one notch, reverse several times and make a slow two-finger drag. Check for accidental taps, missed movements and motion after release. Repeat over USB and Wi-Fi. In Photos, hold Ctrl and rotate the wheel for a second, then switch away and check that zoom stops.
 3. Use [the measurement procedure](../BUILDING.md#measure-the-viewer-on-windows) for the same static, scrolling, resizing and minimized cases. Compare the default path and **Direct GPU display** at the same resolution. Check the codec label, colors, rotation, rounded corners, keyboard focus and a static screen immediately after restoring.
 4. Wake a saved phone after more than a minute and confirm discovery leaves the viewer idle. Choose Reconnect while the phone is asleep, then unlock it on the same Wi-Fi. Verify that viewing starts without a new code. Repeat with Cancel and confirm viewing stays off.
 5. Test Bluetooth with a working device and an unavailable device. Confirm failed connections preserve the previous audio setting. Test a local video and select the PC as the iPhone media output. Check that recordings finish normally when closing the viewer.

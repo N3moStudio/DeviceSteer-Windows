@@ -5,7 +5,7 @@ mod sharing;
 mod tools;
 use crate::{
     capture::{Command, Update},
-    controls::{Choice, DragBatch, Edge, Focus, Pan, Route, Wheel, WheelBatch},
+    controls::{Choice, DragBatch, Edge, Focus, Pan, Route, Wheel, WheelBatch, ZoomBatch},
     draw::Canvas,
     engine::{Event, Input, Job, Notify, Worker},
     floating,
@@ -44,6 +44,8 @@ const PINCH_TIMER: usize = 3;
 const TOAST_TIMER: usize = 4;
 const USB_TIMER: usize = 5;
 const ANIM_TIMER: usize = 6;
+const TRIM_TIMER: usize = 7;
+const TRIM_DELAY: Duration = Duration::from_secs(3);
 fn settings_path() -> std::path::PathBuf {
     devicesteer_core::paths::state_dir().join("preview-settings.json")
 }
@@ -75,6 +77,7 @@ struct App {
     checking: Option<mpsc::Receiver<ReleaseCheck>>,
     update: Option<ReleaseCheck>,
     resize_canvas: Option<Canvas>,
+    last_cpu_frame: Option<Instant>,
     moving: bool,
     minimized: bool,
     turned: Rotated,
@@ -106,7 +109,7 @@ struct App {
     sync: bool,
     dim: bool,
     right: bool,
-    pinch: Option<((f64, f64), f64)>,
+    pinch: ZoomBatch,
     corners: Option<Rounded>,
     share: Option<sharing::Share>,
     meter: Option<Arc<crate::audio::Meter>>,
@@ -138,6 +141,7 @@ impl App {
             checking: None,
             update: None,
             resize_canvas: None,
+            last_cpu_frame: None,
             moving: false,
             minimized: false,
             turned: Rotated::default(),
@@ -169,7 +173,7 @@ impl App {
             sync: false,
             dim: false,
             right: false,
-            pinch: None,
+            pinch: ZoomBatch::default(),
             corners: None,
             share: None,
             meter: None,
@@ -205,6 +209,41 @@ impl App {
         }
         self.save();
     }
+    // One low-frequency timer per burst, never one timer reset per frame.
+    // Keep the displayed picture for expose/restore on a stationary phone.
+    fn track_cpu_frame(&mut self) {
+        if self.last_cpu_frame.is_none()
+            && unsafe {
+                SetTimer(
+                    Some(self.hwnd),
+                    TRIM_TIMER,
+                    TRIM_DELAY.as_millis() as u32,
+                    None,
+                )
+            } == 0
+        {
+            return;
+        }
+        self.last_cpu_frame = Some(Instant::now());
+    }
+    fn end_trim(&mut self) {
+        if self.last_cpu_frame.take().is_some() {
+            unsafe {
+                let _ = KillTimer(Some(self.hwnd), TRIM_TIMER);
+            }
+        }
+    }
+    fn trim_idle(&mut self) {
+        if self
+            .last_cpu_frame
+            .is_some_and(|at| at.elapsed() >= TRIM_DELAY)
+        {
+            self.end_trim();
+            if let Some(m) = &self.mailbox {
+                m.trim_spare();
+            }
+        }
+    }
     fn update_limit(&self) {
         if let Some(mailbox) = &self.mailbox {
             mailbox.set_statistics(self.prefs.stats && !self.ui.floating && !self.minimized);
@@ -215,6 +254,7 @@ impl App {
         if self.minimized != minimized {
             self.minimized = minimized;
             if minimized {
+                self.end_trim();
                 self.wake_watch.take();
                 self.turned = Rotated::default();
             } else {
@@ -489,6 +529,7 @@ impl App {
     fn stop(&mut self) {
         self.wake_watch.take();
         self.ui.waiting_wifi = false;
+        self.end_trim();
         self.end_animation();
         self.reset_input();
         self.ui.floating = false;
@@ -561,6 +602,7 @@ impl App {
             }
             match e {
                 Event::Restart => {
+                    self.end_trim();
                     self.epoch += 1;
                     self.reset_input();
                     self.mailbox = None;
@@ -742,6 +784,9 @@ impl App {
                     }
                     self.picture = mailbox.take(self.picture.take());
                     self.turned.invalidate();
+                    if !self.minimized && self.picture.as_ref().is_some_and(|p| !p.direct) {
+                        self.track_cpu_frame();
+                    }
                     if let Some(p) = self.picture.as_ref() {
                         let codec = if p.direct {
                             "HEVC · D3D11 Direct"
@@ -829,12 +874,7 @@ impl App {
         if !self.ui.live() {
             return;
         }
-        if self.ui.paused
-            && !matches!(
-                input,
-                Input::Presented(_) | Input::Release | Input::Detach | Input::Audio(false)
-            )
-        {
+        if self.ui.paused && !input.allowed_during_recovery() {
             return;
         }
         if self.prefs.adaptive
@@ -970,12 +1010,15 @@ impl App {
         self.redraw()
     }
     // An older queued wake must never consume a new scroll after a tap or focus change.
-    fn cut_wheel(&mut self) {
-        if self.pinch.take().is_some() {
+    fn cut_pinch(&mut self) {
+        if self.pinch.cancel() {
             unsafe {
                 let _ = KillTimer(Some(self.hwnd), PINCH_TIMER);
             }
         }
+    }
+    fn cut_wheel(&mut self) {
+        self.cut_pinch();
         if self.wheel.take().is_some() {
             self.wheel = WheelBatch::default();
         }
@@ -1011,16 +1054,19 @@ impl App {
             if msg == WM_MOUSEHWHEEL {
                 return;
             }
-            let old = self.pinch.map(|p| p.1).unwrap_or_default();
-            self.pinch = Some((
-                r.point(x, y, size),
-                (old + f64::from(delta) / 120.).clamp(-4., 4.),
-            ));
-            unsafe {
-                let _ = SetTimer(Some(self.hwnd), PINCH_TIMER, 85, None);
+            if self.pinch.add(r.point(x, y, size), delta) {
+                self.pan = Pan::default();
+                if self.wheel.take().is_some() {
+                    self.wheel = WheelBatch::default();
+                }
+                // A fixed first deadline keeps a long trackpad gesture responsive.
+                if unsafe { SetTimer(Some(self.hwnd), PINCH_TIMER, 60, None) } == 0 {
+                    self.send(Input::Zoom(self.pinch.clone()));
+                }
             }
             return;
         }
+        self.cut_pinch();
         match self.pan.feed(
             Instant::now(),
             msg == WM_MOUSEHWHEEL,
@@ -1576,6 +1622,7 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> 
                         a.begin(Job::List);
                     }
                 }
+                WM_TIMER if wp.0 == TRIM_TIMER => a.trim_idle(),
                 WM_TIMER if wp.0 == ANIM_TIMER => a.animate(),
                 WM_TIMER if wp.0 == STATS_TIMER => a.stats(),
                 WM_TIMER if wp.0 == TOAST_TIMER => {
@@ -1585,11 +1632,7 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> 
                 }
                 WM_TIMER if wp.0 == PINCH_TIMER => {
                     let _ = KillTimer(Some(hwnd), PINCH_TIMER);
-                    if let Some((p, delta)) = a.pinch.take()
-                        && delta.abs() >= 0.05
-                    {
-                        a.send(Input::Pinch(p, 1.33f64.powf(delta).clamp(0.45, 2.2)));
-                    }
+                    a.send(Input::Zoom(a.pinch.clone()));
                 }
                 WM_TIMER if wp.0 == EDGE_TIMER => {
                     let _ = KillTimer(Some(hwnd), EDGE_TIMER);
@@ -1673,7 +1716,7 @@ pub fn run() -> Result<()> {
         let hwnd = CreateWindowExW(
             WINDOW_EX_STYLE::default(),
             class,
-            w!("DeviceSteer · Preview 10"),
+            w!("DeviceSteer · Preview 11"),
             WS_OVERLAPPEDWINDOW,
             CW_USEDEFAULT,
             CW_USEDEFAULT,
@@ -1803,6 +1846,51 @@ mod tests {
             app.ui.mode = Mode::Idle;
             assert_eq!(app.session_key(), key);
             let _ = DestroyWindow(hwnd);
+        }
+    }
+
+    #[test]
+    fn active_frames_keep_the_spare_and_idle_or_minimized_windows_stop_the_timer() {
+        unsafe {
+            let hwnd = CreateWindowExW(
+                WINDOW_EX_STYLE::default(),
+                w!("STATIC"),
+                None,
+                WINDOW_STYLE::default(),
+                0,
+                0,
+                1,
+                1,
+                Some(HWND_MESSAGE),
+                None,
+                None,
+                None,
+            )
+            .unwrap();
+            let mut app = App::new(hwnd, Preferences::read(&serde_json::Value::Null), 1.);
+            let q = crate::picture::Mailbox::default();
+            app.mailbox = Some(q.clone());
+            let frame = || Picture {
+                pixels: vec![1; 16],
+                ..Default::default()
+            };
+            q.publish(frame(), false);
+            app.picture = q.take(Some(frame()));
+            app.track_cpu_frame();
+            app.trim_idle();
+            assert!(app.last_cpu_frame.is_some());
+            assert_eq!(q.buffer().pixels.len(), 16);
+            q.publish(frame(), false);
+            app.picture = q.take(app.picture.take());
+            app.last_cpu_frame = Some(Instant::now() - TRIM_DELAY);
+            app.trim_idle();
+            assert!(app.last_cpu_frame.is_none());
+            assert_eq!(q.buffer().pixels.len(), 0);
+            assert_eq!(app.picture.as_ref().unwrap().pixels.len(), 16);
+            app.track_cpu_frame();
+            app.size_changed(true);
+            assert!(app.last_cpu_frame.is_none());
+            DestroyWindow(hwnd).unwrap();
         }
     }
 

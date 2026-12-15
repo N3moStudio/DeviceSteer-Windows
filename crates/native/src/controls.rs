@@ -129,6 +129,34 @@ impl Wheel {
         })
     }
 }
+/// One zoom in flight and at most one waiting behind it. The first event
+/// arms the timer. Further deltas update the pending pinch without postponing it.
+#[derive(Clone, Default)]
+pub struct ZoomBatch(Arc<Mutex<Option<(Point, f64)>>>);
+impl ZoomBatch {
+    pub fn add(&self, anchor: Point, delta: i16) -> bool {
+        let mut batch = self.0.lock().unwrap();
+        let first = batch.is_none();
+        let amount = batch.map_or(0., |(_, amount)| amount);
+        *batch = Some((anchor, (amount + f64::from(delta) / 120.).clamp(-4., 4.)));
+        first
+    }
+
+    pub fn take(&self) -> Option<(Point, f64)> {
+        let (anchor, amount) = self.0.lock().unwrap().take()?;
+        (amount.abs() >= 0.05).then(|| (anchor, 1.33f64.powf(amount).clamp(0.45, 2.2)))
+    }
+
+    pub fn cancel(&mut self) -> bool {
+        let had_input = self.0.lock().unwrap().take().is_some();
+        // A delayed worker message must never pick up another gesture.
+        if Arc::strong_count(&self.0) > 1 {
+            *self = Self::default();
+        }
+        had_input
+    }
+}
+
 /// Coalesce precision-wheel deltas while the device is busy. One queued wake per burst.
 #[derive(Default, Clone)]
 pub struct WheelBatch(Arc<Mutex<Option<Wheel>>>);
@@ -455,6 +483,43 @@ mod tests {
         assert!(!queued.active());
         assert!(Focus::new().active());
     }
+    #[test]
+    fn continuous_zoom_has_one_wake_and_uses_the_latest_anchor() {
+        let zoom = ZoomBatch::default();
+        assert!(zoom.add((80., 70.), 12));
+        let queued = zoom.clone();
+        for n in 1..10 {
+            assert!(!zoom.add((80. + f64::from(n), 70.), 12));
+        }
+        let (at, factor) = queued.take().unwrap();
+        assert_eq!(at, (89., 70.));
+        assert!((factor - 1.33).abs() < 1e-6);
+        assert!(zoom.add(at, 120));
+        for _ in 0..500 {
+            assert!(!zoom.add(at, 120));
+        }
+        assert_eq!(zoom.take().unwrap().1, 2.2);
+        assert!(zoom.take().is_none());
+    }
+
+    #[test]
+    fn zoom_cancels_on_reversal_and_does_not_cross_focus_changes() {
+        let mut zoom = ZoomBatch::default();
+        let p = (15., 220.);
+        assert!(zoom.add(p, 120));
+        assert!(!zoom.add(p, -120));
+        assert!(zoom.take().is_none());
+        assert!(zoom.add(p, 2));
+        assert!(zoom.take().is_none());
+        assert!(zoom.add(p, -120));
+        let old = zoom.clone();
+        assert!(zoom.cancel());
+        assert!(zoom.add(p, -120));
+        assert!(old.take().is_none());
+        assert!((zoom.take().unwrap().1 - 1. / 1.33).abs() < 1e-6);
+        assert!(!zoom.cancel());
+    }
+
     #[test]
     fn consecutive_drag_motion_has_one_wake_and_preserves_command_order() {
         let mut batch = DragBatch::default();

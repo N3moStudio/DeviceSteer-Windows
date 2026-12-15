@@ -1,5 +1,5 @@
 //! A single local executor per active job. No background service or polling at idle.
-use crate::controls::{DragBatch, Focus, Point, Scroll, Step, WheelBatch};
+use crate::controls::{DragBatch, Focus, Point, Scroll, Step, WheelBatch, ZoomBatch};
 use crate::{
     audio,
     capture::{self, Command},
@@ -56,6 +56,7 @@ pub enum Input {
     LongPress(Point),
     RightUp(Option<Point>),
     Pinch(Point, f64),
+    Zoom(ZoomBatch),
     Dim(bool),
     Audio(bool),
     Capture(Command),
@@ -95,8 +96,8 @@ pub fn listen(udid: String, notify: Notify) -> Option<oneshot::Sender<()>> {
                     tokio::select! {
                         biased;
                         _ = &mut cancel => return,
-                        nearby = watch_wifi(windows, |wait| ds::wait_for_wifi(&udid,wait)) => {
-                            if nearby {
+                        nearby = watch_wifi(windows, |wait| ds::wifi_answer(&udid,wait)) => {
+                            if nearby.is_some() {
                                 notify(Event::Nearby(udid.clone()));
                                 return;
                             }
@@ -114,23 +115,23 @@ pub fn listen(udid: String, notify: Notify) -> Option<oneshot::Sender<()>> {
 
 // On resume the Wi-Fi adapter may still be starting. An immediate DNS-SD
 // error should neither end the search nor burn through all attempts at once.
-async fn watch_wifi<F: Future<Output = Result<bool>>>(
+async fn watch_wifi<T, F: Future<Output = Result<Option<T>>>>(
     windows: [Duration; 4],
     mut find: impl FnMut(Duration) -> F,
-) -> bool {
+) -> Option<T> {
     for window in windows {
         let end = tokio::time::Instant::now() + window;
-        if matches!(
-            tokio::time::timeout_at(end, find(window)).await,
-            Ok(Ok(true))
-        ) {
-            return true;
+        // Give discovery a chance to return a partial (IPv6-only) result
+        // at its own deadline, before the outer watchdog cancels the query.
+        let budget = window.saturating_sub((window / 10).min(Duration::from_millis(100)));
+        if let Ok(Ok(Some(answer))) = tokio::time::timeout_at(end, find(budget)).await {
+            return Some(answer);
         }
         if tokio::time::Instant::now() < end {
             tokio::time::sleep_until(end).await;
         }
     }
-    false
+    None
 }
 
 pub struct Worker {
@@ -248,6 +249,7 @@ async fn run(
         let mut state = PlaybackState::default();
         let mut retries = Retries::default();
         let mut waited_for_wifi = false;
+        let mut returning = None;
         loop {
             let started = Instant::now();
             state.presented = None;
@@ -257,7 +259,10 @@ async fn run(
                 result = timeout(Duration::from_secs(32), async{
                     match address{
                         Some(ip)=>Session::open_at(&id,ip).await,
-                        None=>Session::open_preferred(&id,options.wifi).await,
+                        None=>match returning.take() {
+                            Some(answer)=>Session::reconnect(&id,options.wifi,answer).await,
+                            None=>Session::open_preferred(&id,options.wifi).await,
+                        },
                     }
                 }) =>
                     result.map_err(anyhow::Error::from).and_then(|s| s),
@@ -281,9 +286,10 @@ async fn run(
                         let seen = tokio::select! {
                             biased;
                             _ = &mut cancel => return Ok(()),
-                            seen = watch_wifi(windows, |wait| ds::wait_for_wifi(&id,wait)) => seen,
+                            seen = watch_wifi(windows, |wait| ds::wifi_answer(&id,wait)) => seen,
                         };
-                        if seen {
+                        if let Some(answer) = seen {
+                            returning = Some(answer);
                             continue;
                         }
                     }
@@ -615,7 +621,13 @@ impl Input {
     // Presentation acknowledges the same video stream across a rotation or
     // lock. Release commands must still unwind contacts from the old view.
     fn current(&self, issued: usize, revision: usize) -> bool {
-        issued == revision || self.cleanup() || matches!(self, Self::Presented(_))
+        issued == revision || self.allowed_during_recovery()
+    }
+
+    // Use one policy in the UI and the worker. Stopping an active feature
+    // must remain possible when the stream is waiting for a clean frame.
+    pub fn allowed_during_recovery(&self) -> bool {
+        self.cleanup() || matches!(self, Self::Presented(_))
     }
 
     fn cleanup(&self) -> bool {
@@ -634,6 +646,9 @@ impl Input {
         // The batch is shared with the UI. Drain its pending wake-up as well as the command.
         match self {
             Self::Wheel(batch) => {
+                batch.take();
+            }
+            Self::Zoom(batch) => {
                 batch.take();
             }
             Self::Drag(batch) => {
@@ -818,6 +833,14 @@ async fn watch(
                         cmd.discard();
                         continue;
                     }
+                    // A cancelled or balanced zoom must not lift an unrelated touch.
+                    let cmd = match cmd {
+                        Input::Zoom(batch) => {
+                            let Some((anchor, factor)) = batch.take() else { continue };
+                            Input::Pinch(anchor, factor)
+                        }
+                        other => other,
+                    };
                     if let Input::Presented(at) = cmd {
                         state.presented.get_or_insert_with(Instant::now);
                         startup = None;
@@ -834,7 +857,7 @@ async fn watch(
                             c.touch(Up, None).await?;
                         }
                         match cmd {
-                            Input::Presented(_) => unreachable!(),
+                            Input::Presented(_) | Input::Zoom(_) => unreachable!(),
                             Input::RightUp(point) => {
                                 // Button-up can arrive before the next sampled move.
                                 // A stale release still cleans up, without old coordinates.
@@ -947,6 +970,33 @@ mod tests {
         assert!(Input::Detach.current(0, 2));
         assert!(Input::Presented(Instant::now()).current(0, 1));
     }
+    #[test]
+    fn recovery_accepts_stop_commands_and_disallows_starting_or_sending() {
+        for input in [
+            Input::Audio(false),
+            Input::Dim(false),
+            Input::Release,
+            Input::Detach,
+            Input::Capture(Command::Sync(false)),
+            Input::Capture(Command::Record(false)),
+            Input::Presented(Instant::now()),
+        ] {
+            assert!(input.allowed_during_recovery());
+        }
+        for input in [
+            Input::Audio(true),
+            Input::Dim(true),
+            Input::Switcher,
+            Input::Capture(Command::Sync(true)),
+            Input::Capture(Command::Record(true)),
+            Input::Capture(Command::Screenshot),
+            Input::Capture(Command::Send),
+            Input::Zoom(ZoomBatch::default()),
+        ] {
+            assert!(!input.allowed_during_recovery());
+        }
+    }
+
     #[tokio::test]
     async fn offline_watch_recovers_after_adapter_failure_but_never_spins() {
         let windows = [Duration::from_millis(2); 4];
@@ -956,22 +1006,38 @@ mod tests {
             calls += 1;
             std::future::ready(match calls {
                 1 => Err(anyhow::anyhow!("adapter asleep")),
-                2 => Ok(false),
-                _ => Ok(true),
+                2 => Ok(None),
+                _ => Ok(Some(42)),
             })
         })
         .await;
-        assert!(result && calls == 3);
+        assert_eq!(result, Some(42));
+        assert_eq!(calls, 3);
         assert!(started.elapsed() >= windows[0] * 2);
         let mut calls = 0;
         assert!(
-            !watch_wifi(windows, |_| {
+            watch_wifi(windows, |_| {
                 calls += 1;
-                std::future::ready(Ok(false))
+                std::future::ready(Ok(None::<u8>))
             })
             .await
+            .is_none()
         );
         assert_eq!(calls, 4);
+    }
+
+    #[tokio::test]
+    async fn reconnect_consumes_the_first_reply_without_browsing_again() {
+        let mut probes = 0;
+        let window = Duration::from_secs(5);
+        let answer = watch_wifi([window; 4], |budget| {
+            assert!(budget < window);
+            probes += 1;
+            std::future::ready(Ok(Some(String::from("matching phone"))))
+        })
+        .await;
+        assert_eq!(answer.as_deref(), Some("matching phone"));
+        assert_eq!(probes, 1);
     }
 
     #[test]

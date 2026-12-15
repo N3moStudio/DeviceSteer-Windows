@@ -14,7 +14,7 @@ Hotspot gateway review reads local adapter information on demand. The suggested 
 
 The optional update check contacts the GitHub Releases API over HTTPS. Like any website, GitHub receives the connection's network address. The request includes no phone identifiers or pairing data. Checking on startup is disabled by default. The viewer only opens the fixed project releases page on request. It never installs code from a release response.
 
-## Dependency review for Preview 14
+## Dependency review for Preview 15
 
 The [pinned idevice update](https://github.com/jkcoxson/idevice/commit/49e95846aede47a819177fcd51fcfbf92f1087a1) brings in curve25519-dalek 5.1.0. This resolves [RUSTSEC-2026-0620](https://rustsec.org/advisories/RUSTSEC-2026-0620.html). A locally generated Preview 8 pairing record loaded in the updated library with the same identity and matching keys. Physical pairing and reconnect tests remain necessary.
 

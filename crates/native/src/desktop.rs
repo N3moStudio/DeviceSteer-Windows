@@ -134,7 +134,6 @@ impl App {
         Self {
             hwnd,
             ui: Ui {
-                shortcuts: prefs.shortcuts,
                 side: prefs.side,
                 pinned: floating::pinned(hwnd),
                 stop_minimized: prefs.stop_minimized,
@@ -228,7 +227,7 @@ impl App {
                 && self.ui.toast.is_empty()
             {
                 self.setup_hint = true;
-                self.note("Laptop sound   ·   F2 → Audio → Choose iPhone".into());
+                self.note("Settings → Audio".into());
             }
         }
     }
@@ -613,6 +612,7 @@ impl App {
         self.end_animation();
         self.reset_input();
         self.ui.floating = false;
+        self.ui.expanded = false;
         floating::restore(self.hwnd);
         self.ui.toast.clear();
         self.ui.recording = false;
@@ -845,7 +845,7 @@ impl App {
                         }
                         if key == "capture.recordTimeout" {
                             self.ui.recording_timeout = true;
-                            self.note("No keyframe. Open F2 → Recording.".into());
+                            self.note("Settings → Recording".into());
                         } else {
                             self.note(self.lang.t(key).into());
                         }
@@ -1108,7 +1108,10 @@ impl App {
     }
     fn activate(&mut self, a: Action) {
         use Action::*;
-        if matches!(a, Home | Lock | Back | Switcher) {
+        if !self.ui.can_activate(a) {
+            return;
+        }
+        if matches!(a, Home | Lock | Back | Switcher | Controls | Alerts) {
             self.cut_wheel();
             self.disarm();
         }
@@ -1128,10 +1131,16 @@ impl App {
                     self.ui.mode = Mode::Idle;
                 }
             }
+            Controls => self.send(Input::ControlCenter),
+            Alerts => self.send(Input::Notifications),
+            Record(start) => self.send(Input::Capture(Command::Record(start))),
+            More => self.ui.expanded = !self.ui.expanded,
             Back => self.send(Input::Back),
             Switcher => self.send(Input::Switcher),
             Details => self.ui.details = !self.ui.details,
             Float if self.ui.live() && !self.finger => {
+                self.disarm();
+                self.cut_wheel();
                 floating::toggle(self.hwnd, self.ui.aspect);
                 self.ui.floating = floating::active();
                 self.reset_stats();
@@ -1396,7 +1405,7 @@ impl App {
                 match vk {
                     0x71 => self.activate(Action::Tools),
                     0x72 => self.activate(Action::Shot),
-                    _ => self.send(Input::Capture(Command::Record(!self.ui.recording))),
+                    _ => self.activate(Action::Record(!self.ui.recording)),
                 }
             }
         } else if self.ui.live()
@@ -1418,10 +1427,10 @@ impl App {
                     0x7b => {
                         if !self.ui.locked && !self.ui.paused && !self.right {
                             let shift = unsafe { GetKeyState(VK_SHIFT.0 as i32) < 0 };
-                            self.send(if shift {
-                                Input::Notifications
+                            self.activate(if shift {
+                                Action::Alerts
                             } else {
-                                Input::ControlCenter
+                                Action::Controls
                             });
                         }
                     }
@@ -1930,7 +1939,7 @@ pub fn run() -> Result<()> {
         let hwnd = CreateWindowExW(
             WINDOW_EX_STYLE::default(),
             class,
-            w!("DeviceSteer · Preview 14"),
+            w!("DeviceSteer · Preview 15"),
             WS_OVERLAPPEDWINDOW,
             CW_USEDEFAULT,
             CW_USEDEFAULT,

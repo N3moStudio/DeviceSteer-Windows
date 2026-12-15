@@ -18,6 +18,7 @@ const RECONNECT: i32 = 3;
 const STOP: i32 = 4;
 const TO_TRAY: i32 = 5;
 const EXIT: i32 = 6;
+const FULL_VIEWER: i32 = 7;
 thread_local! {
     static OWNER: Cell<Option<HWND>> = const { Cell::new(None) };
     static RESTART: Cell<u32> = const { Cell::new(0) };
@@ -142,6 +143,7 @@ struct Snapshot {
     auto: bool,
     tray: bool,
     settings: bool,
+    phone_only: bool,
     stop: bool,
 }
 
@@ -154,6 +156,7 @@ impl Snapshot {
             auto: a.prefs.auto,
             tray: a.prefs.tray,
             settings: a.ui.tools_available(),
+            phone_only: a.ui.live() && a.ui.floating,
             stop: matches!(a.ui.mode, Mode::Starting | Mode::Live),
         }
     }
@@ -171,6 +174,9 @@ fn menu(hwnd: HWND, pos: POINT, state: Snapshot) -> Result<i32> {
         };
         let built = (|| -> Result<()> {
             add(SHOW, "Show DeviceSteer", true)?;
+            if state.phone_only {
+                add(FULL_VIEWER, "Show full viewer", true)?;
+            }
             add(SETTINGS_ITEM, "Settings…", state.settings)?;
             AppendMenuW(menu, MF_SEPARATOR, 0, None)?;
             add(
@@ -244,7 +250,7 @@ fn popup(hwnd: HWND, pos: POINT) {
         }
         return;
     }
-    if matches!(choice, SHOW | RECONNECT | SETTINGS_ITEM)
+    if matches!(choice, SHOW | RECONNECT | SETTINGS_ITEM | FULL_VIEWER)
         || (choice == TO_TRAY && state.tray && HIDDEN.get())
     {
         show(hwnd);
@@ -260,6 +266,7 @@ fn popup(hwnd: HWND, pos: POINT) {
             return;
         }
         match choice {
+            FULL_VIEWER if state.phone_only => a.activate(Action::Float),
             SETTINGS_ITEM if state.settings => a.activate(Action::Tools),
             RECONNECT if state.reconnect => a.activate(Action::View),
             STOP if state.stop => a.activate(Action::Stop),
@@ -349,6 +356,23 @@ pub(super) fn message(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> Option<LR
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn full_viewer_item_is_specific_to_the_current_phone_only_session() {
+        let mut a = App::new(
+            HWND_MESSAGE,
+            Preferences::read(&serde_json::Value::Null),
+            1.,
+        );
+        a.ui.mode = Mode::Live;
+        a.ui.floating = true;
+        let menu = Snapshot::from_app(&a);
+        assert!(menu.phone_only);
+        a.ui.floating = false;
+        assert!(!Snapshot::from_app(&a).phone_only);
+        a.ui.floating = true;
+        a.ui.mode = Mode::Closing;
+        assert!(!Snapshot::from_app(&a).phone_only);
+    }
     #[test]
     fn reconnect_requires_the_current_saved_phone_and_never_runs_setup() {
         let mut u = Ui::default();

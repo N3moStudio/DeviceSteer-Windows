@@ -265,6 +265,10 @@ fn execute(hwnd: HWND, id: Choice) {
             Tray => Tool::Tray,
             StopMinimized => Tool::StopMinimized,
             Failover => Tool::Failover,
+            PhoneOnly(_) => {
+                close = true;
+                Tool::Float
+            }
             Keys => {
                 close = true;
                 Tool::Keys

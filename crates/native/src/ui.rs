@@ -5,6 +5,10 @@ use serde_json::Value;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Action {
     Pin,
+    Record(bool),
+    Controls,
+    Alerts,
+    More,
     Export,
     Tools,
     Shot,
@@ -74,7 +78,7 @@ pub struct Ui {
     pub recording_sound: bool,
     pub storage_notice: Option<&'static str>,
     pub quality: Option<devicesteer_core::StreamQuality>,
-    pub shortcuts: crate::shortcuts::Shortcuts,
+    pub expanded: bool,
     pub waiting_for_frame: bool,
     pub recording_timeout: bool,
     pub paused: bool,
@@ -187,6 +191,17 @@ impl Catalog {
 impl Ui {
     pub fn device(&self) -> Option<&DeviceInfo> {
         self.devices.get(self.selected)
+    }
+    pub fn can_activate(&self, action: Action) -> bool {
+        use Action::*;
+        let access = self.live() && !self.paused && !self.locked;
+        match action {
+            Shot | Home | Back | Switcher | Controls | Alerts | Up | Down | Keyboard => access,
+            Record(start) => self.live() && self.recording != start && (!start || access),
+            Lock => self.live() && !self.paused,
+            Float | Dock | More => self.live(),
+            _ => true,
+        }
     }
     pub fn live(&self) -> bool {
         self.mode == Mode::Live
@@ -445,6 +460,8 @@ impl Ui {
         }
         c.rect(Box2(sw, 61., width, 1.), 0., LINE);
         let show = w >= 760. || self.live();
+        let tight = self.live() && width < 465.;
+        let pane_x = if tight { 21. } else { 33. };
         let toggle = if w >= 760. {
             Action::Sidebar
         } else {
@@ -452,7 +469,7 @@ impl Ui {
         };
         if show {
             c.icon(
-                sw + 33.,
+                sw + pane_x,
                 33.,
                 "pane",
                 if self.hover == Some(toggle) || (toggle == Action::Details && self.details) {
@@ -461,14 +478,17 @@ impl Ui {
                     DIM
                 },
             );
-            view.targets.push((Box2(sw + 10., 12., 46., 42.), toggle));
+            view.targets
+                .push((Box2(sw + pane_x - 20., 12., 40., 42.), toggle));
         }
         let branded = !show && self.tools_available();
         if branded {
             c.brand(14., 14., 34.);
         }
         let start = sw
-            + if show {
+            + if tight {
+                45.
+            } else if show {
                 62.
             } else if branded {
                 56.
@@ -483,73 +503,61 @@ impl Ui {
             t("native.screen")
         };
         let badge = if self.live() {
-            let text = if self.paused {
+            if self.paused {
                 t("p4.reconnect").into()
             } else if self.locked {
                 t("p4.locked").into()
+            } else if self.recording {
+                t(if self.waiting_for_frame {
+                    "bar.waiting"
+                } else {
+                    "bar.recording"
+                })
+                .into()
             } else if self.keyboard {
-                format!("{}  ·  Esc", t("keyboard.label"))
+                t("keyboard.label").into()
+            } else if self.reversed {
+                format!("{link}  ·  ↕")
+            } else if tight {
+                format!("{link} · {status}")
             } else {
-                format!("{}  ·  {}", link, status)
-            };
-            if self.reversed {
-                format!("{text}  ·  {} ↔", self.shortcuts.label(0x76))
-            } else {
-                text
+                format!("{link}  ·  {status}")
             }
         } else if self.idle() {
-            format!(
-                "{}   /   {}",
-                self.shortcuts.label(0x77),
-                self.backend.label()
-            )
+            self.backend.label().to_owned()
         } else {
             String::new()
         };
-        let hint = if self.live() {
+        let hint = {
             use Action::*;
             match self.hover {
-                Some(Tools) => Some(("p12.settings", "  ·  F2")),
-                Some(Pin) => Some(("p4.pin", "  ·  F10")),
-                Some(Shot) => Some(("p4.shot", "  ·  F3")),
-                Some(Stop) => Some(("session.stop", "  ·  Esc")),
-                Some(Home) => Some(("deviceBar.home", "")),
-                Some(Back) => Some(("native.back", "")),
-                Some(Switcher) => Some(("native.switcher", "  ·  F6")),
-                Some(Down) => Some(("deviceBar.volumeDown", "")),
-                Some(Up) => Some(("deviceBar.volumeUp", "")),
-                Some(Lock) => Some(("native.power", "  ·  F9")),
-                Some(Keyboard) => Some(("keyboard.label", "  ·  Ctrl+K")),
-                Some(Float) => Some(("native.phoneOnly", "  ·  F11")),
-                Some(Dock) => Some((
-                    if self.side {
-                        "local.bottom"
-                    } else {
-                        "local.side"
-                    },
-                    "",
-                )),
-                Some(Details) => Some(("info.device", "")),
-                Some(Sidebar) => Some(("sidebar.toggleHelp", "")),
+                Some(Tools) => Some("p12.settings"),
+                Some(Pin) => Some("p4.pin"),
+                Some(Shot) => Some("p4.shot"),
+                Some(Record(true)) => Some("p4.record"),
+                Some(Record(false)) => Some("p4.end"),
+                Some(Controls) => Some("p4.cc"),
+                Some(Alerts) => Some("p4.notifications"),
+                Some(Stop) => Some("session.stop"),
+                Some(Home) => Some("deviceBar.home"),
+                Some(Back) => Some("native.back"),
+                Some(Switcher) => Some("native.switcher"),
+                Some(Down) => Some("deviceBar.volumeDown"),
+                Some(Up) => Some("deviceBar.volumeUp"),
+                Some(Lock) => Some("native.power"),
+                Some(Keyboard) => Some("keyboard.label"),
+                Some(Float) => Some("native.phoneOnly"),
+                Some(Dock) => Some(if self.side {
+                    "local.bottom"
+                } else {
+                    "local.side"
+                }),
+                Some(Details) => Some("info.device"),
+                Some(Sidebar) => Some("sidebar.toggleHelp"),
                 _ => None,
             }
-        } else if self.tools_available() && self.hover == Some(Action::Tools) {
-            Some(("p12.settings", "  ·  F2"))
-        } else {
-            None
         };
-        let badge = hint
-            .map(|(label, key)| {
-                if let Some(n) = key
-                    .strip_prefix("  ·  F")
-                    .and_then(|s| s.parse::<usize>().ok())
-                {
-                    format!("{}  ·  {}", t(label), self.shortcuts.label(0x6f + n))
-                } else {
-                    format!("{}{key}", t(label))
-                }
-            })
-            .unwrap_or(badge);
+        let badge = hint.map(|key| t(key).to_owned()).unwrap_or(badge);
         let badge = if self.idle()
             && self.wifi_unreadable
             && !self.paired()
@@ -565,19 +573,54 @@ impl Ui {
         } else {
             badge
         };
-        let pill_end = w - if self.tools_available() { 78. } else { 18. };
+        let settings_width = if width >= 420. { 110. } else { 88. };
+        let pill_end = w - if self.tools_available() {
+            settings_width + 37.
+        } else {
+            18.
+        };
         let pill_width = if self.live() {
             0.
         } else {
             (c.width(status, 12., true) + 32.).min(123.)
         };
+        let roomy = width >= 620.;
+        let slot = if width >= 420. { 42. } else { 36. };
+        let stop_width = if sw > 0. {
+            0.
+        } else if roomy {
+            81.
+        } else {
+            slot + 4.
+        };
+        let settings_end = w - 10. - stop_width;
+        let before_settings = settings_end - settings_width;
+        let left_edge = before_settings - 6. - slot * 3.;
         let text_width = (if self.live() {
-            w - 180.
+            left_edge - 5.
         } else {
             pill_end - pill_width - 8.
         }) - start;
+        // The full device name remains available through device details.
+        let title =
+            if self.live() && text_width < c.width(title, 15., true) && title.starts_with("iPhone")
+            {
+                "iPhone"
+            } else {
+                title
+            };
         let title_y = if badge.is_empty() { 33. } else { 23. };
-        if !badge.is_empty() {
+        let explain = self.live()
+            && (hint.is_some() || !self.toast.is_empty())
+            && c.width(&badge, 11., false) > text_width;
+        if explain {
+            c.wrap(
+                Box2(start + text_width * 0.5, 22., text_width, 18.),
+                &badge,
+                11.,
+                MINT,
+            );
+        } else if !badge.is_empty() {
             c.fit(
                 Box2(start, 42., text_width, 0.),
                 &badge,
@@ -594,97 +637,116 @@ impl Ui {
                 },
                 false,
             );
-            if self.idle() {
+            if self.idle() && self.toast.is_empty() && hint.is_none() && !self.wifi_unreadable {
                 view.targets.push((
-                    Box2(start - 3., 33., text_width.clamp(45., 135.), 27.),
+                    Box2(start - 3., 33., text_width.clamp(1., 135.), 27.),
                     Action::Decoder,
                 ));
             }
         }
-        c.fit(
-            Box2(start, title_y, (text_width).max(65.), 0.),
-            title,
-            15.,
-            WHITE,
-            true,
-        );
+        if !explain {
+            c.fit(
+                Box2(start, title_y, text_width, 0.),
+                title,
+                15.,
+                WHITE,
+                true,
+            );
+        }
+        if self.tools_available() {
+            let right = if self.live() { settings_end } else { w - 12. };
+            let b = Box2(right - settings_width, 12., settings_width, 38.);
+            if !self.live() {
+                c.rect(Box2(b.0 - 10., 18., 1., 26.), 0., LINE);
+            }
+            let over = self.hover == Some(Action::Tools);
+            c.rect(b, 11., if over { 0x24433e } else { 0x29292f });
+            c.icon(b.0 + 18., 31., "settings", if over { MINT } else { WHITE });
+            let label = t("bar.settings");
+            let font = (12.5 * (b.2 - 36.) / c.width(label, 12.5, true).max(1.)).min(12.5);
+            c.center(
+                b.0 + 31. + (b.2 - 36.) * 0.5,
+                31.,
+                label,
+                font,
+                if over { MINT } else { WHITE },
+                true,
+            );
+            view.targets.push((b, Action::Tools));
+        }
         if self.live() {
-            if self.recording {
-                c.circle(
-                    sw + 47.,
-                    19.,
-                    5.,
-                    if self.waiting_for_frame {
-                        0xffca89
-                    } else {
-                        0xff676f
-                    },
-                    0.,
-                );
+            let dot = if self.paused || self.waiting_for_frame {
+                0xffca89
+            } else if self.recording {
+                0xff676f
             } else {
-                c.circle(
-                    sw + 46.,
-                    20.,
-                    3.5,
-                    if self.paused { 0xffcb66 } else { MINT },
-                    0.,
+                MINT
+            };
+            c.circle(
+                sw + pane_x + 13.,
+                20.,
+                if self.recording { 5. } else { 3.5 },
+                dot,
+                0.,
+            );
+            if sw == 0. {
+                view.button(
+                    c,
+                    Box2(settings_end + 4., 12., stop_width - 4., 38.),
+                    Action::Stop,
+                    if roomy { t("session.stop") } else { "" },
+                    "stop",
+                    false,
                 );
             }
-            for (id, icon, x) in [
-                (Action::Pin, "pin", w - 157.),
-                (Action::Shot, "camera", w - 116.),
-                (Action::Tools, "settings", w - 74.),
-                (Action::Stop, "stop", w - 30.),
-            ] {
-                if sw > 0. && id == Action::Stop {
-                    continue;
-                }
-                let rect = Box2(x - 19., 12., 38., 37.);
+            for (i, (id, icon)) in [
+                (Action::Pin, "pin"),
+                (Action::Shot, "camera"),
+                (
+                    Action::Record(!self.recording),
+                    if self.recording { "finish" } else { "record" },
+                ),
+            ]
+            .into_iter()
+            .enumerate()
+            {
+                let r = Box2(left_edge + slot * i as f32, 12., slot - 1., 38.);
                 let over = self.hover == Some(id);
                 let pinned = id == Action::Pin && self.pinned;
-                if over || pinned || id == Action::Stop {
+                let record = matches!(id, Action::Record(_));
+                let enabled = self.can_activate(id);
+                if pinned || over && enabled || record && self.recording {
                     c.rect(
-                        rect,
-                        12.,
+                        r,
+                        10.,
                         if pinned {
                             0x193c37
-                        } else if id == Action::Stop {
-                            if over { 0x542833 } else { 0x362024 }
+                        } else if record {
+                            0x3b232c
                         } else {
                             0x303037
                         },
                     );
                 }
-                c.icon(
-                    x,
-                    30.5,
-                    icon,
-                    if id == Action::Stop {
-                        0xff8189
-                    } else if pinned || over {
-                        MINT
+                let fg = if !enabled {
+                    0x686871
+                } else if record {
+                    if self.waiting_for_frame {
+                        0xffca89
                     } else {
-                        WHITE
-                    },
-                );
-                view.targets.push((rect, id));
+                        0xff858c
+                    }
+                } else if pinned || over {
+                    MINT
+                } else {
+                    WHITE
+                };
+                c.icon(r.0 + r.2 * 0.5, 31., icon, fg);
+                if enabled {
+                    view.targets.push((r, id));
+                }
             }
         } else {
-            if self.tools_available() {
-                // The badge ends before a fixed divider. Refresh never takes the
-                // settings button's space, even in the narrow layout.
-                let r = Box2(w - 52., 11., 40., 40.);
-                let over = self.hover == Some(Action::Tools);
-                view.targets.push((r, Action::Tools));
-                c.rect(Box2(w - 65., 18., 1., 26.), 0., 0x36363d);
-                c.rect(r, 12., if over { 0x40766d } else { 0x3b3b44 });
-                c.rect(
-                    Box2(r.0 + 1., r.1 + 1., 38., 38.),
-                    11.,
-                    if over { 0x1e3835 } else { 0x23232b },
-                );
-                c.icon(w - 32., 31., "settings", if over { MINT } else { WHITE });
-            }
             let bw = pill_width;
             let sx = pill_end - bw;
             let pill = Box2(sx, 16., bw, 30.);
@@ -760,10 +822,15 @@ impl Ui {
                 view.targets.push((r, Action::Export));
                 extra += 40.;
             }
+            // Both rows have the same anchor when More opens. Render the
+            // phone in the space left over, including on Direct GPU displays.
+            let rows = if self.expanded { 2. } else { 1. };
+            let depth = if side { 68. } else { 59. };
+            let bar = depth * rows;
             let area = if side {
-                Box2(sw + 12., 74. + extra, width - 94., h - 94. - extra)
+                Box2(sw + 12., 74. + extra, width - bar - 32., h - 94. - extra)
             } else {
-                Box2(sw + 12., 74. + extra, width - 24., h - 149. - extra)
+                Box2(sw + 12., 74. + extra, width - 24., h - 92. - extra - bar)
             };
             let screen = area.fit(self.aspect.max(0.15));
             let Box2(x, y, a, b) = screen;
@@ -771,58 +838,101 @@ impl Ui {
             c.rect(Box2(x - 2., y - 2., a + 4., b + 4.), radius + 2., 0x424248);
             c.rect(Box2(x - 1., y - 1., a + 2., b + 2.), radius + 1., 0x030304);
             view.screen = Some(screen);
-            let step = if side {
-                ((h - 90. - extra) / 9.).clamp(35., 46.)
-            } else {
-                ((width - 36.) / 9.).clamp(36., 46.)
-            };
-            let length = step * 9. + 12.;
+            let span = if side { h - 86. - extra } else { width - 10. };
+            let step = (span / 6.).min(if side { 63. } else { 80. });
+            let length = step * 6.;
             let (dx, dy) = if side {
-                (w - 68., cy + extra * 0.5 - length * 0.5)
+                (w - bar - 8., cy + extra * 0.5 - length * 0.5)
             } else {
-                (cx - length * 0.5, h - 57.)
+                (cx - length * 0.5, h - bar)
             };
-            let (dw, dh) = if side { (56., length) } else { (length, 56.) };
             if side {
-                c.rect(Box2(dx, dy, dw, dh), 20., 0x212126);
+                c.rect(Box2(dx, dy - 4., bar, length + 8.), 17., 0x1b1b20);
+                if self.expanded {
+                    c.rect(Box2(dx + depth, dy + 10., 1., length - 20.), 0., LINE);
+                }
             } else {
-                c.rect(Box2(sw, h - 57., width, 1.), 0., LINE);
+                c.rect(Box2(sw, dy, width, bar), 0., 0x17171b);
+                c.rect(Box2(sw, dy, width, 1.), 0., LINE);
+                if self.expanded {
+                    c.rect(Box2(dx + 5., dy + depth, length - 10., 1.), 0., LINE);
+                }
             }
-            for (i, (a, n)) in [
-                (Action::Home, "home"),
-                (Action::Back, "back"),
-                (Action::Switcher, "switcher"),
-                (Action::Down, "vol-"),
-                (Action::Up, "vol+"),
-                (Action::Lock, "power"),
-                (Action::Keyboard, "keyboard"),
-                (Action::Float, "float"),
-                (Action::Dock, "dock"),
-            ]
-            .into_iter()
-            .enumerate()
-            {
-                let delta = 3. + step * (i as f32 + 0.5) + if i >= 7 { 6. } else { 0. };
-                let (x, y) = if side {
-                    (dx + 28., dy + delta)
-                } else {
-                    (dx + delta, dy + 28.)
-                };
-                let active = a == Action::Keyboard && self.keyboard;
-                let size = (step - 2.).min(40.);
-                let r = Box2(x - size * 0.5, y - size * 0.5, size, size);
-                if active || self.hover == Some(a) {
-                    c.rect(r, 10., if active { 0x1c4843 } else { 0x2e2e35 });
-                }
-                if i == 7 {
-                    if side {
-                        c.rect(Box2(x - 12., y - 26., 24., 1.), 0., 0x3b4655)
+            let actions = [
+                (Action::Back, "back", "native.back"),
+                (Action::Home, "home", "deviceBar.home"),
+                (Action::Switcher, "switcher", "bar.apps"),
+                (Action::Controls, "control-center", "bar.controls"),
+                (Action::Alerts, "alerts", "bar.alerts"),
+                (
+                    Action::More,
+                    "tools",
+                    if self.expanded {
+                        "bar.less"
                     } else {
-                        c.rect(Box2(x - step * 0.5 - 3., y - 12., 1., 24.), 0., 0x3b4655)
-                    }
+                        "bar.more"
+                    },
+                ),
+                (Action::Down, "vol-", "bar.down"),
+                (Action::Up, "vol+", "bar.up"),
+                (
+                    Action::Lock,
+                    "power",
+                    if self.locked { "bar.wake" } else { "bar.sleep" },
+                ),
+                (Action::Keyboard, "keyboard", "keyboard.label"),
+                (Action::Float, "float", "native.phoneOnly"),
+                (
+                    Action::Dock,
+                    "dock",
+                    if side { "bar.bottom" } else { "bar.side" },
+                ),
+            ];
+            for (i, (a, icon, key)) in actions
+                .into_iter()
+                .take(if self.expanded { 12 } else { 6 })
+                .enumerate()
+            {
+                let along = step * ((i % 6) as f32 + 0.5);
+                let across = depth * ((i / 6) as f32 + 0.5);
+                let (x, y, bw, bh) = if side {
+                    (w - 8. - across, dy + along, depth, step)
+                } else {
+                    (dx + along, h - across, step, depth)
+                };
+                let r = Box2(x - bw / 2. + 1., y - bh / 2. + 2., bw - 2., bh - 4.);
+                let active = matches!(a, Action::Keyboard) && self.keyboard
+                    || a == Action::More && self.expanded;
+                let enabled = self.can_activate(a);
+                let over = enabled && self.hover == Some(a);
+                if active || over {
+                    c.rect(r, 10., if active { 0x1a3c36 } else { 0x2b2b33 });
                 }
-                c.icon(x, y, n, if active { MINT } else { 0xe1e1e8 });
-                view.targets.push((r, a));
+                let fg = if !enabled {
+                    0x74747d
+                } else if active || over {
+                    MINT
+                } else {
+                    WHITE
+                };
+                let label = t(key);
+                let size = (10.5 * (bw - 5.) / c.width(label, 10.5, true).max(1.)).min(10.5);
+                c.icon(x, y - 8., icon, fg);
+                c.center(
+                    x,
+                    y + 12.,
+                    label,
+                    size,
+                    if enabled && !active && !over {
+                        0xc8c8d0
+                    } else {
+                        fg
+                    },
+                    true,
+                );
+                if enabled {
+                    view.targets.push((r, a));
+                }
             }
             return view;
         }

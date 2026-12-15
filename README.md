@@ -2,20 +2,27 @@
 
 Mirror a paired iPhone in a resizable Windows window and control it with a mouse, trackpad or keyboard. The viewer is written in Rust and uses Win32. Native builds are available for Windows 11 on Arm and for Intel or AMD PCs.
 
-**Preview 14** is an independent, community-maintained adaptation of [DeviceSteer by Sunghyun Kim](https://github.com/sunghyun-k/devicesteer/tree/5faf52bcc319f999dbe7baa90d6944480d476c94). The Windows viewer, installer and release process in this repository are separate from the original project. This preview is unaffiliated with Apple and the upstream project.
+**Preview 15** is an independent, community-maintained adaptation of [DeviceSteer by Sunghyun Kim](https://github.com/sunghyun-k/devicesteer/tree/5faf52bcc319f999dbe7baa90d6944480d476c94). The Windows viewer, installer and release process in this repository are separate from the original project. This preview is unaffiliated with Apple and the upstream project.
 
 <p>
   <img src="docs/images/viewer.png" width="265" alt="Compact viewer with a synthetic Calculator screen and phone controls">
+  <img src="docs/images/more.png" width="265" alt="Extra controls for volume, sleep, typing, phone only and toolbar position">
   <img src="docs/images/reconnect.png" width="265" alt="Saved Wi-Fi pairing with a Reconnect button">
 </p>
 
 *These examples use the viewer's offline renderer and sample data.*
 
-## New in Preview 14
+## New in Preview 15
 
-- **F2 → Audio** defaults to Laptop. Pair in Windows Bluetooth settings and choose your iPhone once in the viewer. DeviceSteer can reopen that receiver for the same phone. If the phone stays audible, select your PC in the iPhone Control Center media card. [Setup and limits](crates/native/README.md#choose-an-audio-output).
+- Click **Apps** for App Switcher, **Controls** for Control Center or **Alerts** for Notification Center. Use **More** for volume, sleep, typing, phone-only mode and toolbar position.
+- Hover at the top of the phone-only window and click **Full viewer**. You can also right-click the DeviceSteer tray icon and choose **Show full viewer**.
+- **Settings** opens the main panel. **Settings → All tools** has the full menu. Keyboard shortcuts are optional.
+
+## Audio and connections from Preview 14
+
+- **Settings → Audio** defaults to Laptop. Pair in Windows Bluetooth settings and choose your iPhone once in the viewer. DeviceSteer can reopen that receiver for the same phone. If the phone stays audible, select your PC in the iPhone Control Center media card. [Setup and limits](crates/native/README.md#choose-an-audio-output).
 - **Both** is a separate opt-in copy with live status, bounded speaker recovery and a restart button. Automatic Bluetooth setup never enables a duplicate stream. Older duplicate speaker settings reset to Laptop on upgrade.
-- **F2 → Connection → Hotspot help** walks through using your nearby phone's cellular hotspot. Review the local Wi-Fi gateway before connecting. Private sessions can retry a dropped link to the same verified iPhone. [Cellular, VPN and Wi-Fi requirements](crates/native/CONNECTIVITY.md).
+- **Settings → Connection → Hotspot help** walks through using your nearby phone's cellular hotspot. Review the local Wi-Fi gateway before connecting. Private sessions can retry a dropped link to the same verified iPhone. [Cellular, VPN and Wi-Fi requirements](crates/native/CONNECTIVITY.md).
 
 <p>
   <img src="docs/images/audio.png" width="355" alt="Audio settings with Laptop preferred and a Choose iPhone button">
@@ -26,10 +33,10 @@ Mirror a paired iPhone in a resizable Windows window and control it with a mouse
 
 ## Also included from Preview 13
 
-- **F2 → Performance** changes the preview size and frame limit while viewing. Start with Balanced for full resolution. Try **Fit** to shrink the preview buffers in a small window, or Smooth for more frequent updates. The incoming stream and recording resolution stay the same.
-- **F2 → Connection** shows incoming FPS, missing packets and frame jitter. A dropped session can retry the same verified iPhone over USB or previously paired Wi-Fi. Recording and clipboard sync require a fresh start after recovery.
-- **F2 → Recording** shows time, size and audio activity. The recorder checks available space and tries to save early when storage runs low. PC speaker buffering adapts to late packets.
-- **F2 → General** lets you change shortcuts, open capture folders or minimize to the tray. In Phone only, hover at the top center to bring back the full viewer. The tray menu can restore the window, reconnect or stop viewing.
+- **Settings → Performance** changes the preview size and frame limit while viewing. Start with Balanced for full resolution. Try **Fit** to shrink the preview buffers in a small window, or Smooth for more frequent updates. The incoming stream and recording resolution stay the same.
+- **Settings → Connection** shows incoming FPS, missing packets and frame jitter. A dropped session can retry the same verified iPhone over USB or previously paired Wi-Fi. Recording and clipboard sync require a fresh start after recovery.
+- **Settings → Recording** shows time, size and audio activity. The recorder checks available space and tries to save early when storage runs low. PC speaker buffering adapts to late packets.
+- **Settings → General** lets you change shortcuts, open capture folders or minimize to the tray. In Phone only, hover at the top center to bring back the full viewer. The tray menu can restore the window, reconnect or stop viewing.
 - Display, connection and scrolling settings follow the selected phone. The scroll scheduler sends fewer outdated movements during a slow connection. See [measurements and hardware test limits](docs/VERIFICATION.md) for scrolling and decoder memory results.
 
 <p>
@@ -39,7 +46,7 @@ Mirror a paired iPhone in a resizable Windows window and control it with a mouse
 
 *Offline renders with simulated readings and example settings.*
 
-For an optional experiment, stop viewing, select **F2 → All tools → Performance → Direct GPU display**, then reconnect. **HEVC · D3D11 Direct** confirms the new path is active. Keep it off if you see driver or color issues. See the [viewer guide](crates/native/README.md#picture-quality-and-battery) for performance measurements and recovery.
+For an optional experiment, stop viewing, select **Settings → All tools → Performance → Direct GPU display**, then reconnect. **HEVC · D3D11 Direct** confirms the new path is active. Keep it off if you see driver or color issues. See the [viewer guide](crates/native/README.md#picture-quality-and-battery) for performance measurements and recovery.
 
 ## Get started
 
@@ -47,7 +54,7 @@ For an optional experiment, stop viewing, select **F2 → All tools → Performa
 2. Use an installer built from this repository or extract the matching portable ZIP. Keep the viewer and its matching decoder DLL together. Preview installers are unsigned. Keep Windows security protections enabled.
 3. Use an iPhone you own or have permission to control, running iOS 27 or later. Review the [setup instructions](crates/native/README.md#pairing-and-recovery) before enabling Developer Mode. It reduces the phone's security. Keep it off if you don't need these developer features.
 4. Unlock your iPhone. For USB, use a data cable and verify that Apple Devices recognizes it. For Wi-Fi, join the same trusted network and choose **Pair over Wi-Fi** once. USB trust and the viewer's wireless pairing are separate.
-5. Choose **View Screen**. Try a digit in Calculator. If the phone is offline, wake it and choose **Reconnect**. **F5** refreshes the list.
+5. Choose **View Screen**. Try a digit in Calculator. If the phone is offline, wake it and choose **Reconnect**. **Refresh** refreshes the list.
 
 ## What you can do
 
@@ -55,13 +62,13 @@ For an optional experiment, stop viewing, select **F2 → All tools → Performa
 | --- | --- |
 | Tap, swipe, hold | Left-click, drag or right-click |
 | Scroll or pinch | Mouse wheel or two fingers, Ctrl + wheel to zoom |
-| Type | Click a text field. Escape releases the keyboard |
-| Move a phone-only window | F11, then hover at the top to drag or use Alt + left-drag |
-| Settings, All tools, always on top | F2, middle-click, F10 |
-| Open Control Center or Notification Center | F12 or Shift + F12 |
-| Capture a screenshot or toggle MP4 recording | F3 or F4 |
+| Type | Click a text field. **More → Keyboard** releases the keyboard |
+| Move a phone-only window | **More → Phone only**, then drag the top handle |
+| Keep the viewer on top | Click the pushpin next to the camera |
+| Open Control Center or Notification Center | **Controls** or **Alerts** |
+| Capture a screenshot or toggle MP4 recording | Camera or red record button, also in **Settings → Recording** |
 
-The full-resolution preview uses the incoming image dimensions. Try a smaller preview in **F2 → Performance** or the Battery saver preset if your PC is busy. The [viewer guide](crates/native/README.md) covers clipboard sharing, file transfers, audio and keyboard shortcuts. The [connection guide](crates/native/CONNECTIVITY.md) covers hotspot and private network experiments.
+The full-resolution preview uses the incoming image dimensions. Try a smaller preview in **Settings → Performance** or the Battery saver preset if your PC is busy. The [viewer guide](crates/native/README.md) covers clipboard sharing, file transfers, audio and keyboard shortcuts. The [connection guide](crates/native/CONNECTIVITY.md) covers hotspot and private network experiments.
 
 ### Limits and privacy
 

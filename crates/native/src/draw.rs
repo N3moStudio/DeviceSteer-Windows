@@ -438,6 +438,50 @@ impl Canvas {
                 self.circle(x, y + 8., 2., c, 0.)
             }
             "wifi" => self.circle(x, y + 7., 1.2, c, 0.),
+            "control-center" => {
+                for (dy, offset) in [(-5., -4.), (5., 4.)] {
+                    self.line(&[(x - 9., y + dy), (x + offset - 3., y + dy)], c, 1.7);
+                    self.line(&[(x + offset + 3., y + dy), (x + 9., y + dy)], c, 1.7);
+                    self.circle(x + offset, y + dy, 3., c, 1.7);
+                }
+            }
+            "alerts" => {
+                self.line(
+                    &[
+                        (x - 8., y + 5.),
+                        (x - 6., y + 1.),
+                        (x - 6., y - 3.),
+                        (x - 5., y - 6.),
+                        (x - 2., y - 8.),
+                        (x + 2., y - 8.),
+                        (x + 5., y - 6.),
+                        (x + 6., y - 3.),
+                        (x + 6., y + 1.),
+                        (x + 8., y + 5.),
+                        (x - 8., y + 5.),
+                    ],
+                    c,
+                    1.65,
+                );
+                self.line(
+                    &[
+                        (x - 2., y + 8.),
+                        (x - 1., y + 9.),
+                        (x + 1., y + 9.),
+                        (x + 2., y + 8.),
+                    ],
+                    c,
+                    1.65,
+                );
+            }
+            "record" | "finish" => {
+                self.circle(x, y, 9., c, 1.6);
+                if n == "record" {
+                    self.circle(x, y, 5., c, 0.);
+                } else {
+                    self.rect(Box2(x - 4., y - 4., 8., 8.), 1.5, c);
+                }
+            }
             "tools" => {
                 for dx in [-6., 0., 6.] {
                     self.circle(x + dx, y, 1.7, c, 0.)

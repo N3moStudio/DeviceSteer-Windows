@@ -138,6 +138,8 @@ pub fn run() {
         "live",
         "pair",
         "compact",
+        "more",
+        "recording",
         "phone",
         "wide",
         "transfer",
@@ -190,6 +192,8 @@ pub fn run() {
                 ui.mode = Mode::Live;
                 ui.pixels = Some((1320, 2868));
                 ui.side = kind == "wide";
+                ui.expanded = matches!(kind, "more" | "wide" | "compact");
+                ui.recording = kind == "recording";
                 if kind == "transfer" {
                     ui.exported = Some("Photo.png".into());
                 }

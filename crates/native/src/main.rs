@@ -323,6 +323,7 @@ mod tests {
         let mut ui = demo();
         ui.mode = Mode::Live;
         ui.keyboard = true;
+        ui.expanded = true;
         let lang = Catalog::load("en");
         for side in [true, false] {
             ui.side = side;
@@ -337,6 +338,10 @@ mod tests {
                     Action::Home,
                     Action::Back,
                     Action::Switcher,
+                    Action::Controls,
+                    Action::Alerts,
+                    Action::More,
+                    Action::Record(true),
                     Action::Up,
                     Action::Down,
                     Action::Lock,
@@ -353,6 +358,108 @@ mod tests {
                     assert!(v.screen.unwrap().1 > 103.);
                 }
             }
+        }
+    }
+    #[test]
+    fn more_keeps_buttons_in_place_and_outside_the_phone_at_every_scale() {
+        use Action::*;
+        let lang = Catalog::load("en");
+        let mut u = demo();
+        u.mode = Mode::Live;
+        for (w, h, scale) in [
+            (365, 595, 1.),
+            (500, 850, 1.25),
+            (1140, 900, 1.5),
+            (2032, 1508, 2.),
+        ] {
+            for side in [true, false] {
+                u.side = side;
+                u.aspect = if side { 0.46 } else { 2.17 };
+                let render = |u: &Ui| u.render(&mut Canvas::new(w, h, scale), &lang);
+                u.expanded = false;
+                let closed = render(&u);
+                u.expanded = true;
+                let open = render(&u);
+                let get = |v: &crate::ui::View, id| {
+                    v.targets.iter().find(|(_, a)| *a == id).map(|(r, _)| *r)
+                };
+                for id in [
+                    Back,
+                    Home,
+                    Switcher,
+                    Controls,
+                    Alerts,
+                    More,
+                    Pin,
+                    Shot,
+                    Record(true),
+                    Tools,
+                    Stop,
+                ] {
+                    let r = get(&closed, id).unwrap();
+                    assert_eq!(get(&open, id), Some(r), "{id:?}");
+                }
+                for id in [Down, Up, Lock, Keyboard, Float, Dock] {
+                    assert!(get(&closed, id).is_none() && get(&open, id).is_some());
+                }
+                for v in [&closed, &open] {
+                    for (idx, &(r, a)) in v.targets.iter().enumerate() {
+                        let separate = |s: Box2| {
+                            r.0 + r.2 <= s.0
+                                || s.0 + s.2 <= r.0
+                                || r.1 + r.3 <= s.1
+                                || s.1 + s.3 <= r.1
+                        };
+                        assert!(separate(v.screen.unwrap()), "{a:?}");
+                        assert!(
+                            r.0 >= 0.
+                                && r.1 >= 0.
+                                && r.0 + r.2 <= w as f32 / scale
+                                && r.1 + r.3 <= h as f32 / scale
+                        );
+                        assert_eq!(v.hit(r.0 + r.2 / 2., r.1 + r.3 / 2.), Some(a));
+                        for &(other, b) in &v.targets[..idx] {
+                            assert!(separate(other), "{a:?} {r:?} overlaps {b:?} {other:?}");
+                        }
+                    }
+                }
+            }
+        }
+    }
+    #[test]
+    fn stale_record_clicks_and_unavailable_phone_actions_are_ignored() {
+        use Action::*;
+        let mut u = demo();
+        u.mode = Mode::Live;
+        assert!(u.can_activate(Record(true)) && !u.can_activate(Record(false)));
+        u.recording = true;
+        assert!(!u.can_activate(Record(true)) && u.can_activate(Record(false)));
+        u.expanded = true;
+        let lang = Catalog::load("en");
+        for paused in [false, true] {
+            u.paused = paused;
+            u.locked = !paused;
+            let view = u.render(&mut Canvas::new(365, 595, 1.), &lang);
+            let visible = |id| view.targets.iter().any(|(_, a)| *a == id);
+            assert!(visible(Record(false)) && visible(More) && visible(Float) && visible(Tools));
+            assert_eq!(visible(Lock), !paused);
+            for id in [
+                Shot,
+                Record(true),
+                Back,
+                Home,
+                Switcher,
+                Controls,
+                Alerts,
+                Up,
+                Down,
+                Keyboard,
+            ] {
+                assert!(!visible(id) && !u.can_activate(id));
+            }
+            u.recording = false;
+            assert!(!u.can_activate(Record(true)) && !u.can_activate(Record(false)));
+            u.recording = true;
         }
     }
     #[test]

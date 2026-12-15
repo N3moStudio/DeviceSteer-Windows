@@ -8,8 +8,8 @@ const UPDATE: u32 = WM_APP + 63;
 // TrackMouseEvent notifications are declared under Common Controls in Win32.
 const HOVER: u32 = 0x02A1;
 const LEAVE: u32 = 0x02A3;
-const HEIGHT: f32 = 58.;
-const GRIP: f32 = 21.;
+const HEIGHT: f32 = 83.;
+const GRIP: f32 = 18.;
 const BUTTONS: [(Action, &str, &str); 4] = [
     (Action::Float, "pane", "Full viewer"),
     (Action::Pin, "pin", "Pin on top"),
@@ -72,11 +72,19 @@ impl Layout {
         // button. The original top-left drag strip stays usable.
         let x = (pt.x - self.x) as f32 / self.scale;
         let y = (pt.y - self.y) as f32 / self.scale;
-        (0.32 * self.width..0.68 * self.width).contains(&x) && (1.0..GRIP - 1.).contains(&y)
+        (0.12 * self.width..0.88 * self.width).contains(&x) && (1.0..GRIP - 1.).contains(&y)
     }
     fn button(self, index: usize) -> Box2 {
-        let width = (self.width - 8.) / 4.;
-        Box2(4. + width * index as f32, GRIP, width, HEIGHT - GRIP - 3.)
+        if index == 0 {
+            return Box2(4., GRIP, self.width - 8., 30.);
+        }
+        let width = (self.width - 8.) / 3.;
+        Box2(
+            4. + width * (index - 1) as f32,
+            GRIP + 32.,
+            width,
+            HEIGHT - GRIP - 35.,
+        )
     }
     fn hit(self, x: f32, y: f32) -> Option<usize> {
         (0..BUTTONS.len()).find(|&i| self.button(i).contains(x, y))
@@ -84,7 +92,7 @@ impl Layout {
     fn paint(self, c: &mut Canvas, status: Status, over: Option<usize>) {
         c.rect(Box2(0., 0., self.width, HEIGHT), 11., 0x41424a);
         c.rect(Box2(1., 1., self.width - 2., HEIGHT - 2.), 10., 0x1c1c22);
-        if let Some(i) = over {
+        if let Some(i) = over.filter(|i| *i != 0) {
             let name = if i == 1 && status.pin {
                 "Unpin"
             } else {
@@ -106,6 +114,15 @@ impl Layout {
         for (i, (action, icon, _)) in BUTTONS.iter().enumerate() {
             let Box2(x, y, w, h) = self.button(i);
             let over = over == Some(i);
+            if i == 0 {
+                c.rect(
+                    Box2(x + 1., y, w - 2., h),
+                    8.,
+                    if over { 0x89f3df } else { MINT },
+                );
+                c.center(x + w / 2., y + h / 2., BUTTONS[i].2, 12.5, 0x101d1b, true);
+                continue;
+            }
             let pinned = *action == Action::Pin && status.pin;
             let stop = *action == Action::Stop;
             if over || pinned {
@@ -419,7 +436,7 @@ mod tests {
                 0,
                 0,
                 188,
-                58,
+                HEIGHT as i32,
                 Some(HWND_MESSAGE),
                 None,
                 Some(instance),
@@ -466,6 +483,10 @@ mod tests {
                     ),
                     None
                 );
+                assert_eq!(BUTTONS[0].0, Action::Float);
+                for x in [8., layout.width / 2., layout.width - 8.] {
+                    assert_eq!(layout.hit(x, GRIP + 15.), Some(0));
+                }
                 for i in 0..BUTTONS.len() {
                     let Box2(x, y, w, h) = layout.button(i);
                     assert!(w >= 30. && h >= 30.);

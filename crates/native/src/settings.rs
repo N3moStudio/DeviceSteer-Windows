@@ -37,6 +37,7 @@ pub enum Choice {
     StopMinimized,
     Failover,
     Keys,
+    PhoneOnly(bool),
     Folder(bool),
     Edge(usize),
     Rate(Option<u32>),
@@ -181,6 +182,7 @@ impl Panel<'_> {
         let video = (u.idle() || u.live()) && u.backend != Playback::Windows;
         match choice {
             Tab(_) | ShowAudio | ShowConnection => true,
+            PhoneOnly(on) => u.live() && u.floating != on,
             ReleaseReceiver => u.live() && self.speaker.connected,
             RestartCopy => access && p.audio,
             Tools | Wifi | Stats | Auto => u.tools_available(),
@@ -493,14 +495,20 @@ impl Panel<'_> {
                         target(Box2(24., y, 488., 68.), id),
                     );
                 }
-                let b = Box2(24., 419., 488., 40.);
+                let b = Box2(24., 419., 238., 40.);
                 button(
                     c,
                     b,
-                    "Customize keyboard shortcuts   ›",
-                    false,
-                    target(b, Keys),
+                    if u.floating {
+                        "Full viewer"
+                    } else {
+                        "Phone only"
+                    },
+                    u.floating,
+                    target(b, PhoneOnly(!u.floating)),
                 );
+                let b = Box2(274., 419., 238., 40.);
+                button(c, b, "Keyboard shortcuts   ›", false, target(b, Keys));
                 for (x, label, video) in [
                     (24., "Open recordings", true),
                     (274., "Open screenshots", false),
@@ -590,15 +598,11 @@ impl Panel<'_> {
                 button(
                     c,
                     b,
-                    &format!(
-                        "{}    {}",
-                        if u.recording {
-                            "Stop recording"
-                        } else {
-                            "Start recording"
-                        },
-                        p.shortcuts.label(0x73)
-                    ),
+                    if u.recording {
+                        "Stop recording"
+                    } else {
+                        "Start recording"
+                    },
                     true,
                     target(b, Record(!u.recording)),
                 );
@@ -606,13 +610,7 @@ impl Panel<'_> {
                 if u.recording_timeout {
                     button(c, b, "Restart & record", false, target(b, RestartAndRecord));
                 } else {
-                    button(
-                        c,
-                        b,
-                        &format!("Save screenshot    {}", p.shortcuts.label(0x72)),
-                        false,
-                        target(b, Screenshot),
-                    );
+                    button(c, b, "Save screenshot", false, target(b, Screenshot));
                 }
                 if let Some(alert) = u.storage_notice {
                     alert
@@ -1016,6 +1014,16 @@ mod tests {
             chart: &Chart::default(),
         }
         .enabled(choice)
+    }
+    #[test]
+    fn the_viewer_button_never_reverses_a_newer_change() {
+        let mut u = Ui::default();
+        assert!(!allowed(&u, PhoneOnly(true)));
+        u.mode = Mode::Live;
+        assert!(allowed(&u, PhoneOnly(true)) && !allowed(&u, PhoneOnly(false)));
+        u.floating = true;
+        u.locked = true;
+        assert!(!allowed(&u, PhoneOnly(true)) && allowed(&u, PhoneOnly(false)));
     }
     #[test]
     fn reconnect_requires_a_timeout_and_an_explicit_unlocked_choice() {

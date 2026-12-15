@@ -1,6 +1,13 @@
-# Preview 14 verification
+# Preview 15 verification
 
 Local testing used Linux x86-64, a Windows x64 build under Wine, and Windows cross-compilers. No physical iPhone or Windows laptop was attached. See [GitHub Actions](https://github.com/N3moStudio/DeviceSteer-Windows/actions) for the native Windows jobs for each commit.
+
+## Preview 15 changes
+
+- Pointer tests cover the main actions, expanded controls, side and bottom positions, portrait and landscape screens, and 100%, 125%, 150% and 200% scaling. They check both hit areas and button positions before and after expanding the controls.
+- Tests cover the phone-only toolbar on a 90-unit-high landscape window through 300% scaling. The window stays non-activating. The tray and Settings tests check that an outdated choice cannot switch the layout after it changes.
+- Lock and recovery tests check that the viewer disables phone actions and new captures, while allowing an existing recording to finish. A stale record button cannot invert the new recording state.
+- A separate stress run used the unchanged x64 software decoder under Wine. It cycled a synthetic 1320 × 2868 frame through Full, 1440, 960 and 720 for 600 rounds. Output checksums stayed consistent for each size and the buffer guards held. Sampled resident memory for the test process had the same median of 48.74 MiB in the first seven post-warmup samples and the last seven. This excludes the viewer, GPU and a real phone connection. It does not establish a RAM limit for DeviceSteer.
 
 ## Preview 14 changes
 
@@ -27,7 +34,7 @@ One uncompressed 1320 × 2868 image at four bytes per pixel occupies 14.44 MiB. 
 ### Input, connection and recording
 
 - A simulated −120 wheel notch at the center of a 440 × 956 point screen traveled 124.28 points in both previews. With 20 ms of simulated work per send, motion took 198 ms in Preview 12 and 132 ms in Preview 13. With 6 ms per send, the times were 144 and 108 ms. These exclude the pause before release and actual phone processing.
-- Tests exercise the same running decoder during live preset, DPI, resize and power changes. Additional checks cover the reserved F2 key, swapping assignments, per-phone preferences, the tray menu, narrow toolbar targets and connection recovery restricted to the selected phone. Quality samples cover clock wrap, counter resets and quiet gaps.
+- Tests exercise the same running decoder during live preset, DPI, resize and power changes. Additional checks cover the reserved Settings shortcut, swapping assignments, per-phone preferences, the tray menu, narrow toolbar targets and connection recovery restricted to the selected phone. Quality samples cover clock wrap, counter resets and quiet gaps.
 - An isolated x64 recording worker under Wine used synthetic media and simulated disk space. It warned at 200 MiB, saved early at 62 MiB and declined to start at 10 MiB. FFmpeg reported track durations within one 48 kHz sample on the early save. Playback buffer simulations cannot predict speaker latency on a specific computer.
 
 ## Preview 12 changes
@@ -70,33 +77,35 @@ Motion time runs from the first movement to the last scheduled movement. It excl
 
 | Check | Result |
 | --- | --- |
-| Linux Rust tests | 146 core and 122 viewer tests passed |
-| Windows x64 under Wine | 146 core and 146 viewer tests passed |
+| Linux Rust tests | 146 core and 125 viewer tests passed |
+| Windows x64 under Wine | 146 core and 148 viewer tests passed |
 | ARM64 Windows Clippy | Passed for all targets with warnings denied |
 | Synthetic HEVC | 60 frames passed with 8-bit and 10-bit input, cropping, scaling, flush and buffer guards |
 | Windows x64 decoder DLL under Wine | With software decoding, Direct GPU display returned unavailable. The same 1320 × 2868 visible frame rendered successfully into memory. |
 | AAC-ELD | Left, right and silent fixtures passed |
 | Pairing compatibility | A synthetic pairing serialized by the Preview 8 library was read by the updated library. Its identifier, public key, corresponding signing key and discovery identity matched. |
-| Offline layouts | The renderer generated 13 viewer screens and seven settings views. Minimum-size button tests cover all ten locales. Native menus require Windows. |
+| Offline layouts | The renderer generated 15 viewer screens and seven settings views. Minimum-size button tests cover all ten locales. Native menus require Windows. |
 | Dependency audit | [One unresolved advisory](../SECURITY.md) across 252 lockfile entries. No advisories suppressed. |
 | Publication checks | actionlint passed. Gitleaks found no known secret patterns in the source directory. |
 
 ## Checks to repeat on hardware
 
-1. Install over Preview 13 and verify the selected device and settings survive. Follow the [installer checklist](../installer/README.md) for uninstall tests.
+1. Install over Preview 14 and verify the selected device and settings survive. Follow the [installer checklist](../installer/README.md) for uninstall tests.
 2. In Settings on an unlocked phone, scroll one notch, reverse several times and make a slow two-finger drag. Check for accidental taps, missed movements and motion after release. Repeat over USB and Wi-Fi. In Photos, hold Ctrl and rotate the wheel for a second, then switch away and check that zoom stops.
 3. Use [the measurement procedure](../BUILDING.md#measure-the-viewer-on-windows) for the same static, scrolling, resizing and minimized cases. Compare the default path and **Direct GPU display** at the same resolution. Check the codec label, colors, rotation, rounded corners, keyboard focus and a static screen immediately after restoring.
 4. Wake a saved phone after more than a minute and confirm discovery leaves the viewer idle. Choose Reconnect while the phone is asleep, then unlock it on the same Wi-Fi. Verify that viewing starts without a new code. Repeat with Cancel and confirm viewing stays off.
 5. Test Bluetooth with a working device and an unavailable device. Confirm failed connections preserve the previous audio setting. Test a local video and select the PC as the iPhone media output. Check that recordings finish normally when closing the viewer.
-6. With a local clip playing, enable **Include iPhone audio**, disable speaker duplication and press F4. Verify the viewer keeps its connection, press F4 again, then play the file and check speech synchronization. If the dot stays amber for six seconds, try **Restart & record** and confirm the next session has automatic recording off. Repeat with a silent clip.
+6. With a local clip playing, enable **Include iPhone audio**, disable speaker duplication and click **Start recording**. Verify the viewer keeps its connection, click **Stop recording**, then play the file and check speech synchronization. If the dot stays amber for six seconds, try **Restart & record** and confirm the next session has automatic recording off. Repeat with a silent clip.
 7. Compare the default GPU decision with both fixed conversion modes under the same load. Check the settings window at laptop and external monitor scaling and make sure keyboard input stays local while it has focus.
-8. Check the **F2 → All tools → Updates** status on Windows with and without network access. Verify startup checking remains off until explicitly enabled.
+8. Check the **Settings → All tools → Updates** status on Windows with and without network access. Verify startup checking remains off until explicitly enabled.
 
 9. During a live session try Full, Fit and Full again at a fixed window size while scrolling. Compare working set and FPS in the Performance tab. Try Smooth, then resize and move to another display. Confirm the entire screen remains visible and a Calculator tap lands correctly.
 10. With both transports ready and USB active, disconnect the cable. Confirm the same phone returns over Wi-Fi, check the transport label and verify that any recording and clipboard sharing stay stopped. Repeat with switching off. Verify that a different phone cannot take over the session.
 11. Hover over the phone-only grip, restore the viewer, set a shortcut, then minimize to the tray and restore. Repeat after an Explorer restart.
-12. Choose the paired iPhone in **F2 → Audio**. Verify the selected media destination on the phone, reconnect the viewer and check that no extra copy plays. Test with the phone out of range, then return and explicitly retry. Switch to iPhone to confirm the viewer releases its receiver. In Both mode, unplug the active audio output and check recovery.
+12. Choose the paired iPhone in **Settings → Audio**. Verify the selected media destination on the phone, reconnect the viewer and check that no extra copy plays. Test with the phone out of range, then return and explicitly retry. Switch to iPhone to confirm the viewer releases its receiver. In Both mode, unplug the active audio output and check recovery.
 13. With a saved pairing, join the nearby phone's hotspot. Refresh first. Check the suggested address under Hotspot help against Windows network properties. Cancel first, then test with your own phone and verify Calculator taps. Repeat with Bluetooth audio enabled. Record whether the phone offered developer services on that network.
+14. In a compact window use **Apps**, **Controls** and **Alerts**. Open **More**, choose **Side** and confirm the full phone stays visible. Try **Phone only** and return using the hover button and the tray menu in separate runs. Repeat on a display with different scaling.
+15. Put the laptop to sleep while viewing, then wake it. Check discovery, pairing, audio destination and input focus. Confirm a paused session cannot send clicks or start a capture.
 
 Direct GPU display is experimental and disabled by default. The software fallback check does not exercise a hardware swap chain. No end-to-end CPU, memory, battery, input latency or audio routing improvement has been measured on a Snapdragon laptop.
 

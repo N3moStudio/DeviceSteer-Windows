@@ -169,7 +169,7 @@ impl App {
                 session: self.session_key(),
             });
         }
-        // In the borderless window these are the only visible ways back.
+        // Also offer the viewer toggle in the fallback menu.
         // Keep both commands above the fold even on a small, high-DPI display.
         if u.live() {
             let label = if u.floating {
@@ -177,49 +177,21 @@ impl App {
             } else {
                 "native.phoneOnly"
             };
-            add(
-                m,
-                Float,
-                &format!("{}\t{}", t(label), p.shortcuts.label(0x7a)),
-                false,
-                true,
-            )?;
+            add(m, Float, t(label), false, true)?;
         }
-        add(
-            m,
-            Pin,
-            &format!("{}\t{}", t("p4.pin"), p.shortcuts.label(0x79)),
-            floating::pinned(self.hwnd),
-            true,
-        )?;
-        add(
-            m,
-            Settings,
-            &format!("{}\t{}", t("p12.settings"), p.shortcuts.label(0x71)),
-            false,
-            true,
-        )?;
+        add(m, Pin, t("p4.pin"), floating::pinned(self.hwnd), true)?;
+        add(m, Settings, t("bar.settings"), false, true)?;
         add(m, Tray, "Minimize to system tray", p.tray, true)?;
         add(m, StopMinimized, t("native.eco"), p.stop_minimized, true)?;
         root.separator()?;
         let access = !u.locked && !u.paused;
         if u.live() {
             let controls = root.sub(t("p4.control"))?;
-            add(
-                controls,
-                ControlCenter,
-                &format!("{}\t{}", t("p4.cc"), p.shortcuts.label(0x7b)),
-                false,
-                access,
-            )?;
+            add(controls, ControlCenter, t("p4.cc"), false, access)?;
             add(
                 controls,
                 Notifications,
-                &format!(
-                    "{}\tShift+{}",
-                    t("p4.notifications"),
-                    p.shortcuts.label(0x7b)
-                ),
+                t("p4.notifications"),
                 false,
                 access,
             )?;
@@ -269,18 +241,12 @@ impl App {
                 access || self.sync,
             )?;
             root.separator()?;
-            add(
-                m,
-                Capture(Command::Screenshot),
-                &format!("{}\t{}", t("p4.shot"), p.shortcuts.label(0x72)),
-                false,
-                access,
-            )?;
+            add(m, Capture(Command::Screenshot), t("p4.shot"), false, access)?;
             let label = if u.recording { "p4.end" } else { "p4.record" };
             add(
                 m,
                 Capture(Command::Record(!u.recording)),
-                &format!("{}\t{}", t(label), p.shortcuts.label(0x73)),
+                t(label),
                 u.recording,
                 access || u.recording,
             )?;
@@ -314,13 +280,7 @@ impl App {
         let gestures = root.sub(t("p4.gestures"))?;
         add(gestures, Back, t("p4.back"), p.wheel.back, true)?;
         add(gestures, Apps, t("p4.apps"), p.wheel.switcher, true)?;
-        add(
-            gestures,
-            Reverse,
-            &format!("{}\t{}", t("p4.reverse"), p.shortcuts.label(0x76)),
-            u.reversed,
-            true,
-        )?;
+        add(gestures, Reverse, t("p4.reverse"), u.reversed, true)?;
         for (n, label) in ["0.5×", "0.75×", "1×", "1.5×", "2×"]
             .into_iter()
             .enumerate()
@@ -340,13 +300,7 @@ impl App {
                 false,
             )?;
         }
-        add(
-            perf,
-            Decoder,
-            &format!("{}\t{}", u.backend.label(), p.shortcuts.label(0x77)),
-            false,
-            u.idle(),
-        )?;
+        add(perf, Decoder, u.backend.label(), false, u.idle())?;
         let modes = Menu::child(perf, "Presets")?;
         for preset in Preset::ALL {
             add(
@@ -560,8 +514,8 @@ impl App {
             } else {
                 crate::preferences::Output::Copy
             }),
-            ControlCenter => self.send(Input::ControlCenter),
-            Notifications => self.send(Input::Notifications),
+            ControlCenter => self.activate(Action::Controls),
+            Notifications => self.activate(Action::Alerts),
             Spotlight => self.send(Input::Spotlight),
             Siri => self.send(Input::Siri),
             SoftKeys => {
@@ -636,7 +590,6 @@ impl App {
             Reverse => self.ui.reversed = !self.ui.reversed,
             Speed(n) => self.prefs.wheel.speed = n,
         }
-        self.ui.shortcuts = self.prefs.shortcuts;
         self.update_pacing();
         panel::refresh();
         self.pan = Pan::default();

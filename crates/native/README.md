@@ -1,21 +1,21 @@
-# DeviceSteer Native · Preview 14 · Windows 11 ARM64 and x64
+# DeviceSteer Native · Preview 15 · Windows 11 ARM64 and x64
 
 ## Install or update
 
 Close all copies of DeviceSteer. Choose one package. The viewer can reuse your existing DeviceSteer Wi-Fi pairing on the same Windows account.
 
-- **ARM64 setup for Windows on Arm** — Run `DeviceSteer-Preview14-Setup-ARM64.exe`, then open DeviceSteer from Start.
-- **x64 setup for Intel and AMD** — Run `DeviceSteer-Preview14-Setup-x64.exe`.
+- **ARM64 setup for Windows on Arm** — Run `DeviceSteer-Preview15-Setup-ARM64.exe`, then open DeviceSteer from Start.
+- **x64 setup for Intel and AMD** — Run `DeviceSteer-Preview15-Setup-x64.exe`.
 
   Both installers update the app for your Windows account in
   `%LOCALAPPDATA%\Programs\DeviceSteer`. For future updates, close the app and run the new Setup.
-- **Portable ZIP** — Use Extract All on `DeviceSteer-Preview14-ARM64.zip` in a new folder on ARM64.
-  Use `DeviceSteer-Preview14-x64.zip` on an Intel or AMD PC.
+- **Portable ZIP** — Use Extract All on `DeviceSteer-Preview15-ARM64.zip` in a new folder on ARM64.
+  Use `DeviceSteer-Preview15-x64.zip` on an Intel or AMD PC.
   Run `devicesteer-native.exe` with its matching `DeviceSteerHEVC.dll` beside it.
 
-Check that the title says Preview 14. This prototype is unsigned. Keep Windows protections enabled.
+Check that the title says Preview 15. This prototype is unsigned. Keep Windows protections enabled.
 
-**F2 → All tools → Updates → Check for updates** asks GitHub for the latest published release and
+**Settings → All tools → Updates → Check for updates** asks GitHub for the latest published release and
 looks for a newer preview installer for this build's architecture. **Check GitHub on startup**
 is optional and off by default. You can review the result under **Updates** and open the
 project's releases page. Source changes and prereleases do not trigger a notification.
@@ -35,7 +35,7 @@ Closing the viewer, unplugging USB and installing an update under the same accou
 the saved record. Keep the local pairing folder private.
 
 - **Offline** means the viewer has a saved phone. Wake it on the same Wi-Fi. The viewer keeps
-  listening for that phone while the offline card is visible. **F5** only refreshes the list.
+  listening for that phone while the offline card is visible. **Refresh** only refreshes the list.
   Passive discovery never starts viewing. A network that isolates clients can prevent discovery.
 - **Reconnect** waits up to three minutes for a missing Wi-Fi advertisement after the initial
   lookup. The viewer uses the matching reply directly and verifies the current pairing.
@@ -46,19 +46,17 @@ the saved record. Keep the local pairing folder private.
   repeatedly rejects the computer, pair that phone once more. A timeout alone is no reason
   to reset your iPhone or network settings.
 
-Press **F2** or use the gear to open Settings. Press **F2** again in Settings or Escape to close it.
-Use Tab or the arrow keys to move, then Enter or Space to choose. Select **All tools** for every
-command. A middle-click in the viewer opens that menu directly.
+Click **Settings** in the top right. Select **All tools** for the full menu.
+Close Settings with the window’s × button. Keyboard shortcuts are optional.
 
-**F2 → Connection** shows the last connection or discovery result for the selected phone.
+**Settings → Connection** shows the last connection or discovery result for the selected phone.
 It distinguishes a missing reply, failed discovery, unreadable pairing, verification failure
 and tunnel timeout. No new probes run just because this panel is open. If a saved phone
 doesn't reply, wake it on the same network and try Refresh or Reconnect before pairing again.
 **Connect by address** uses the experimental single-address option in CONNECTIVITY.md.
 
-The gear stays available while refreshing. The search animation follows the Windows
+**Settings** stays available while refreshing. The search animation follows the Windows
 animation setting.
-On laptops with media keys, hold **Fn** with the function key.
 
 **Prefer Wi-Fi on connect** is on by default, even with a cable attached. To test USB, stop
 viewing, switch this preference off and reconnect. Check for USB in the viewer. For a Wi-Fi
@@ -68,35 +66,33 @@ test, unplug the cable before connecting.
 the same verified iPhone over USB or a saved Wi-Fi pairing. Expect a pause. Connecting a
 cable during a working Wi-Fi session does not interrupt it. Private IP sessions stay on the
 specified address. After a reconnect, check the connection label and restart recording
-and clipboard sync yourself. Turn off switching under **F2 → Connection** while stopped.
+and clipboard sync yourself. Turn off switching under **Settings → Connection** while stopped.
 
-**F2 → Connection** also shows incoming video FPS, missing video packets and frame jitter
+**Settings → Connection** also shows incoming video FPS, missing video packets and frame jitter
 over the most recent sample. Jitter measures the average difference between frame spacing at
 the sender and at the receiver. The last sample can remain visible on a static screen.
-Compare incoming FPS with **F2 → Performance** to distinguish a quiet phone from a busy viewer.
+Compare incoming FPS with **Settings → Performance** to distinguish a quiet phone from a busy viewer.
 
 ## Window and controls
 
-- In **Phone only**, hover at the top center for the drag handle, full viewer, pin, settings
-  and stop controls. The toolbar indicates recording while visible.
+- **Back**, **Home** and **Apps** go back, show the Home Screen and open App Switcher.
+  **Controls** opens Control Center. **Alerts** opens Notification Center.
+- Click **More** for volume, Sleep or Wake, Keyboard and Phone only. Choose **Side** to move
+  the buttons beside the screen or **Bottom** to bring them back. Click **Less** to hide the extra buttons.
+- **More → Phone only** hides the window frame. Hover near the top center of the phone and
+  click **Full viewer** to return. You can also right-click the DeviceSteer icon near the Windows
+  clock and choose **Show full viewer**, or use **Settings → General → Full viewer**.
+  Drag the top handle to move the phone. Drag an edge or corner to resize it.
+- Click the **pushpin** next to the camera to toggle Always on top. Green means pinned.
+  The setting applies in both layouts. Click the phone to start typing again after switching apps.
 - Click the Windows tray icon to restore DeviceSteer. Right-click for Settings, reconnect,
-  stop or exit. **F2 → General → Minimize to system tray** is optional. **Stop viewing when
+  stop or exit. **Settings → General → Minimize to system tray** is optional. **Stop viewing when
   minimized** still ends the session when enabled, even if you hide the window in the tray.
-- **F2 → General → Customize keyboard shortcuts** reassigns the default F3 to F12 actions.
-  F1 starts free. Choosing an occupied key swaps the two actions. F2 always opens Settings.
-  Choose **Restore default keys** to return to the shortcuts in this guide.
-
-- **F11** switches between the full viewer and Phone only. In Phone only, Alt+left-drag
-  anywhere to move the phone. Drag an edge or corner to resize it.
-- Click the **pushpin** next to the camera or press **F10** to toggle Always on top.
-  Green means pinned. The setting starts off after this update and applies in both layouts.
-  Changing layouts no longer changes which app stays in front.
-- In Phone only, middle-click or press **F2 → All tools → Show full viewer** to return to the controls.
-  **Always on top** is near the top of this menu too. Use Alt+Tab or the taskbar to switch
-  apps. Click the phone to start typing again. Drag the top left of the phone to move it.
+- **Settings → General → Keyboard shortcuts** lets you reassign optional shortcuts.
+  Choosing an occupied key swaps the two actions. Choose **Restore default keys** to undo your changes.
 - Minimizing keeps the session running. Any active audio, recording and clipboard sync
   can continue in the background. Use the red Stop button to end the session or check
-  **F2 → All tools → Stops when minimized** to restore the previous behavior. With the bundled decoder
+  **Settings → All tools → Stops when minimized** to restore the previous behavior. With the bundled decoder
   the preview is limited to 15 fps while moving or resizing the window. During a resize
   the surrounding controls may temporarily look softer. Minimizing releases the spare
   picture and rotation buffers. The decoder keeps receiving reference frames but skips
@@ -105,20 +101,17 @@ Compare incoming FPS with **F2 → Performance** to distinguish a quiet phone fr
 - **Left-click** to tap or drag to swipe. A quick right-click holds for about 0.75 seconds.
   Keep the right button down for a longer press or drag before releasing.
 - **Scroll** with the wheel or two fingers. Shift+wheel scrolls sideways. Ctrl+wheel pinches
-  in apps that support zoom. **F7** reverses scrolling and navigation gestures.
+  in apps that support zoom. Use **Settings → All tools → Scrolling and gestures → Reverse scrolling** to change direction.
   With continuous Ctrl + wheel input, the first delta starts a 60 ms timer. Later deltas
   adjust the pending pinch without postponing it. Clicking or switching windows cancels
   a queued zoom. The viewer discards leftover motion at screen edges and pauses briefly before lifting
   to reduce flings. Fast dragging skips stale intermediate points while keeping the release point.
-- **Home** opens the Home Screen. Use the mouse Back button to go back and **F6** for App
-  Switcher. The last dock icon moves the controls beside or below the phone.
-- **All tools → Phone controls** includes Control Center (**F12**), Notification Center (**Shift+F12**), Spotlight, Siri
-  and Toggle Software Keyboard.
+- **Settings → All tools → Phone controls** also includes Spotlight, Siri and Toggle Software Keyboard.
 - **All tools → Scrolling and gestures** adjusts speed from 0.5× to 2×. Turn on **Swipe right to go back** or
   **Swipe up at bottom for apps** to use trackpad navigation. Start the upward swipe with
   the pointer at the bottom center. A wheel there can also trigger App Switcher.
-- **Click a text field** to type. **Ctrl+K** toggles the PC keyboard. Try typing 123 in a blank
-  note, press Escape, then check that typing in a Windows editor stays there.
+- **Click a text field** to type. **More → Keyboard** toggles the PC keyboard. Try typing 123 in a blank
+  note, click **Keyboard** to release input, then check that typing in a Windows editor stays there.
   The viewer forwards Page Up, Page Down, End and numeric keypad arithmetic keys.
   Individual apps decide how to interpret those keys.
 - **Escape** first releases the keyboard, then leaves Phone only, then stops viewing.
@@ -140,7 +133,7 @@ Compare incoming FPS with **F2 → Performance** to distinguish a quiet phone fr
 **From the iPhone to the PC**
 
 1. Copy some text in Notes or choose **Copy Photo** on a small picture in Photos.
-2. Choose **F2 → All tools → Clipboard → Save iPhone copy to Downloads**. The new TXT, PNG, JPG or TIFF goes to
+2. Choose **Settings → All tools → Clipboard → Save iPhone copy to Downloads**. The new TXT, PNG, JPG or TIFF goes to
    **Downloads\\DeviceSteer**. Drag the green strip into File Explorer or a Windows app
    that accepts the file. Click the strip to select the saved file in Explorer.
    Dragging copies it, so the Downloads copy remains until you delete it.
@@ -162,17 +155,17 @@ there sync through your cloud account.
 
 ## iPhone notifications in Windows
 
-1. Choose **F2 → All tools → Phone Link and notifications → Open Phone Link**, select iPhone and
+1. Choose **Settings → All tools → Phone Link and notifications → Open Phone Link**, select iPhone and
    follow the Bluetooth pairing steps. If the shortcut opens Windows settings, open
    Phone Link from Start. Keep both devices nearby with Bluetooth on.
 2. On iPhone, open **Settings → Bluetooth → ⓘ** next to the PC. Turn on **Share System
    Notifications**. This can expose private messages on the PC.
-3. Use **F2 → All tools → Phone Link and notifications → Windows notification settings**. Allow
+3. Use **Settings → All tools → Phone Link and notifications → Windows notification settings**. Allow
    notifications and banners for Phone Link and check Do not disturb. Test with a new
    reminder. Use the same settings to turn banners back off.
 
 Phone Link handles alerts independently. DeviceSteer does not collect them or run a
-notification service. **F2 → All tools → Phone controls → Notification Center** just shows the
+notification service. **Settings → All tools → Phone controls → Notification Center** just shows the
 iPhone's own notification list on the live screen.
 
 [Microsoft file sharing](https://blogs.windows.com/windows-insider/2024/12/11/sharing-files-between-your-iphone-and-windows-pc-rolling-out-to-windows-insiders/)
@@ -182,13 +175,13 @@ iPhone's own notification list on the live screen.
 
 ## Choose an audio output
 
-**F2 → Audio → Laptop** is the default media preference, including when upgrading from
+**Settings → Audio → Laptop** is the default media preference, including when upgrading from
 the older duplicate speaker switch. This uses the laptop as a nearby Bluetooth receiver.
 The picture can still travel over USB or Wi-Fi. Keep Bluetooth on for both devices.
 
 1. Choose **Bluetooth settings** on the Audio tab. Pair your iPhone in Windows and
    confirm the pairing on the iPhone. This is separate from DeviceSteer Wi-Fi pairing.
-2. Start viewing the unlocked phone. Open **F2 → Audio → Choose iPhone…** and select
+2. Start viewing the unlocked phone. Open **Settings → Audio → Choose iPhone…** and select
    your iPhone. Select the correct phone even if two have similar names. Older versions
    remembered a picker position only, so choose once again after upgrading.
 3. Play a local video at low volume. If you hear the phone, open iPhone **Control Center**,
@@ -213,11 +206,11 @@ failure never turns it on automatically. Speaker preferences are separate from M
 
 ## Check sound
 
-1. Start with the PC volume low. Choose **F2 → Audio → Test speakers**. Windows plays
+1. Start with the PC volume low. Choose **Settings → Audio → Test speakers**. Windows plays
    a short tone even without a phone. If you hear nothing, check **Volume mixer**.
 2. To test a copy specifically, choose **Both** while live. Play a local video in Photos
    with sound enabled. Return to **Laptop** afterward for Bluetooth output.
-3. Watch **F2 → Audio** or reopen **F2 → All tools → Audio check** for a fresh reading.
+3. Watch **Settings → Audio** or reopen **Settings → All tools → Audio check** for a fresh reading.
    If the Windows output fails or stalls, the copy can reopen the default device while
    new packets arrive. Automatic retries back off for about ten seconds. Select
    **Restart PC sound** after changing the default device or if the retries finish.
@@ -237,18 +230,18 @@ Some apps may withhold audio. The phone may still play sound. Recording audio ha
 
 ## Capture and clipboard
 
-- **F3** saves a PNG in **Pictures\DeviceSteer**.
-- **F4** starts or stops an MP4 in **Videos\DeviceSteer**. An amber dot means the viewer is
-  waiting for an independent video frame. Red means the file is recording. Press F4 again
-  to cancel while waiting. **F2 → Recording** shows elapsed time, file size and audio activity.
-  **F2 → General** opens the recordings and screenshots folders.
+- The **camera** button saves a PNG in **Pictures\DeviceSteer**.
+- The **red circle** beside the camera starts an MP4 in **Videos\DeviceSteer**. An amber dot means the viewer is
+  waiting for an independent video frame. Red means the file is recording. Click the square in that same button to finish or
+  cancel while waiting. **Settings → Recording** shows elapsed time, file size and audio activity.
+  **Settings → General** opens the recordings and screenshots folders.
 - If Windows reports free space, the viewer warns at about 256 MiB and attempts to finish
   the clip early at about 64 MiB, allowing extra room for the MP4 index. Other programs
   can still fill the disk faster than the viewer checks it. Keep free space for long clips.
-- F4 uses the current connection. If the phone ignores both frame requests, the viewer gives
-  up after six seconds and leaves the live view running. **F2 → Recording → Restart & record**
+- **Start recording** uses the current connection. If the phone ignores both frame requests, the viewer gives
+  up after six seconds and leaves the live view running. **Settings → Recording → Restart & record**
   then offers a one-time reconnect to capture the first frame. Keep one orientation per clip.
-- For a soundtrack, enable **F2 → Recording → Include iPhone audio** before starting.
+- For a soundtrack, enable **Settings → Recording → Include iPhone audio** before starting.
   This saves the available iPhone audio as stereo AAC-LC. It never opens the laptop microphone
   or enables speaker playback. A missing audio stream or encoder leaves video recording available.
   Start a short test clip in Photos and play the saved file to confirm that the app supplies sound.
@@ -259,13 +252,13 @@ Some apps may withhold audio. The phone may still play sound. Recording audio ha
   destination app. **Sync text and images this session** shares new copies both ways.
   Enable it separately each session and turn it off before copying private information.
 
-If the stream pauses to recover from packet loss, **F4** can still stop a recording.
+If the stream pauses to recover from packet loss, choose **Settings → Recording → Stop recording** to finish.
 You can turn off audio duplication, clipboard sync or dimming during recovery. New
 recordings and phone controls remain unavailable until the video recovers.
 
 ## Picture quality and battery
 
-Change the preview size, frame limit and preset in **F2 → Performance** even while live.
+Change the preview size, frame limit and preset in **Settings → Performance** even while live.
 Use the default **D3D11 / CPU** decoder to access all options. Stop viewing before changing
 decoder or GPU modes. These preview controls leave the incoming stream and MP4 size alone.
 
@@ -278,7 +271,7 @@ decoder or GPU modes. These preview controls leave the incoming stream and MP4 s
 
 The phone determines how many frames it sends. A higher limit cannot create additional frames.
 
-- **F2 → Performance** shows live CPU and memory graphs for DeviceSteer and the current
+- **Settings → Performance** shows live CPU and memory graphs for DeviceSteer and the current
   rendering path. The graphs keep up to 46 samples, about 45 seconds, only while visible.
   The frame counter counts previews presented by the viewer. The Windows player
   does not expose that counter.
@@ -308,7 +301,7 @@ The phone determines how many frames it sends. A higher limit cannot create addi
   low battery limit. The separate moving and resizing limit still applies. Existing fixed
   choices survive an upgrade. Auto leaves resolution unchanged and still decodes reference frames.
 - **Direct GPU display (experimental)** is off by default. To try it, stop viewing,
-  select **F2 → All tools → Performance → Direct GPU display**, then reconnect. Look for
+  select **Settings → All tools → Performance → Direct GPU display**, then reconnect. Look for
   **HEVC · D3D11 Direct** in device details. This sends the video processor output to
   Windows Composition and avoids copying every displayed frame back to the CPU.
   If the driver or Windows rejects the display setup, the viewer tries the usual
@@ -323,7 +316,7 @@ The phone determines how many frames it sends. A higher limit cannot create addi
   and final display scanout. The down arrow includes frames skipped for rate limiting.
   Compare the same scrolling list at the same window size with each setting.
 
-For a black picture, stop, press **F8** to select CPU and try View Screen again. F8 cycles
+For a black picture, stop viewing. Click the decoder name under the title until it shows **CPU**, then try **View Screen** again. The name cycles
 through automatic D3D11 / CPU, CPU and the Windows player. The Windows player relies on
 system HEVC support and disables the preview size and frame rate options.
 
@@ -338,10 +331,10 @@ system HEVC support and disables the preview size and frame rate options.
 - **USB** — Open [Apple Devices](https://apps.microsoft.com/detail/9np83lwlpz9k) and check
   that it sees your unlocked phone. Trust your PC on the phone if prompted.
   Windows needs compatible Apple drivers for the computer’s processor.
-- **F9** sends a short Sleep / Wake press. Locking can interrupt control and lock detection
+- **More → Sleep** or **More → Wake** sends a short Sleep / Wake press. Locking can interrupt control and lock detection
   can fail. Unlock on the physical iPhone and reconnect if needed. **Dim iPhone screen**
   changes brightness only. Restoration is approximate, so check brightness afterward.
-- **Away from home** — USB works alongside cellular data. For a nearby phone without a router, see **F2 → Connection → Hotspot help**. Join the iPhone hotspot before choosing **Review gateway**. Verify it belongs to your phone before pressing Connect. A hotspot may only share internet access.
+- **Away from home** — USB works alongside cellular data. For a nearby phone without a router, see **Settings → Connection → Hotspot help**. Join the iPhone hotspot before choosing **Review gateway**. Verify it belongs to your phone before pressing Connect. A hotspot may only share internet access.
   The **Connect by private IP (experimental)** command checks one previously paired phone
   on a private network. A phone alone on cellular may not answer. For tests with a home VPN,
   a hotspot or a second PC, read [CONNECTIVITY.md](CONNECTIVITY.md).
@@ -352,5 +345,5 @@ Settings are in `%LOCALAPPDATA%\local.devicesteer.viewer\preview-settings.json`.
 folder private because it also holds pairing data. Uninstalling via Windows Settings →
 Apps → Installed apps leaves settings, pairings and captures in place.
 
-See `DeviceSteer-Preview14-Source.zip` for source and build scripts and `Licenses\FFmpeg.txt`
+See `DeviceSteer-Preview15-Source.zip` for source and build scripts and `Licenses\FFmpeg.txt`
 for library licensing and rebuild instructions.

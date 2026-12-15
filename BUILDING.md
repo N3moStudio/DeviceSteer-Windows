@@ -11,7 +11,7 @@ cargo test --workspace --locked
 cargo build --locked --bin devicesteer-native
 ```
 
-On Windows, install the Visual Studio C++ build tools and Windows SDK for your architecture. Use the native Rust MSVC toolchain. The executable in target/debug can use the Windows player if you choose it with F8 and have system HEVC support. For the default decoder, put the matching DeviceSteerHEVC.dll beside the executable.
+On Windows, install the Visual Studio C++ build tools and Windows SDK for your architecture. Use the native Rust MSVC toolchain. The executable in target/debug can use the Windows player if you click the decoder name under the viewer title until it says **Windows** and have system HEVC support. For the default decoder, put the matching DeviceSteerHEVC.dll beside the executable.
 
 On Linux the binary renders test images. Create the output directory first.
 
@@ -30,9 +30,9 @@ Use Linux x86-64, Bash, stable Rust with Clippy, [LLVM-MinGW UCRT](https://githu
 rustup target add aarch64-pc-windows-gnullvm x86_64-pc-windows-gnullvm
 rustup component add clippy
 bash scripts/build-native-arm64.sh
-python3 scripts/build-installer.py target/DeviceSteer-Preview14-ARM64.zip
+python3 scripts/build-installer.py target/DeviceSteer-Preview15-ARM64.zip
 bash scripts/build-native-x64.sh
-python3 scripts/build-installer.py target/DeviceSteer-Preview14-x64.zip
+python3 scripts/build-installer.py target/DeviceSteer-Preview15-x64.zip
 ```
 
 Each script builds the native EXE and a separate DLL, checks the architecture and collects license texts. The installer builder extracts the finished installer and compares the payload with the original ZIP. See [installer checks](installer/README.md).

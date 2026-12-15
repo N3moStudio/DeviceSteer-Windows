@@ -102,6 +102,66 @@ impl Rotated {
     }
 }
 
+/// Compare normal output frames from one D3D11 decoder. A single warm-up
+/// frame per path excludes initialization, then each path gets five samples.
+/// No second conversion, retained frame or timer is needed for the trial.
+#[derive(Default)]
+pub struct ConversionTrial {
+    size: Option<(usize, usize)>,
+    cpu: Option<Duration>,
+    frames: usize,
+    costs: [Duration; 5],
+}
+
+#[derive(Debug, PartialEq)]
+pub enum TrialStep {
+    Collect,
+    TryProcessor,
+    KeepProcessor,
+    UseCpu,
+}
+
+impl ConversionTrial {
+    pub fn sample(
+        &mut self,
+        size: (usize, usize),
+        hardware: bool,
+        processor: bool,
+        cost: Duration,
+    ) -> TrialStep {
+        // The adapter already retries this frame on the CPU if the driver
+        // rejects the blit. Never re-enable a failed path or compare sizes.
+        if !hardware || processor != self.cpu.is_some() || *self.size.get_or_insert(size) != size {
+            return TrialStep::UseCpu;
+        }
+        if self.frames > 0 {
+            self.costs[self.frames - 1] = cost;
+        }
+        if self.frames < self.costs.len() {
+            self.frames += 1;
+            return TrialStep::Collect;
+        }
+        self.costs.sort_unstable();
+        let median = self.costs[self.costs.len() / 2];
+        const MIN_SAVING: Duration = Duration::from_micros(250);
+        let Some(cpu) = self.cpu else {
+            if median < MIN_SAVING {
+                return TrialStep::UseCpu;
+            }
+            self.cpu = Some(median);
+            self.frames = 0;
+            return TrialStep::TryProcessor;
+        };
+        // A marginal win doesn't justify retaining two extra GPU textures.
+        let margin = (cpu / 10).max(MIN_SAVING);
+        if cpu.saturating_sub(median) >= margin {
+            TrialStep::KeepProcessor
+        } else {
+            TrialStep::UseCpu
+        }
+    }
+}
+
 // The phone only transmits changed frames. Track the cost of the host output
 // path and a short run of tiny inter frames, without reading back GPU pixels.
 // A small encoded frame is a hint, not proof that the picture is static.
@@ -375,6 +435,77 @@ impl Continuity {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn trial_batch(trial: &mut ConversionTrial, processor: bool, micros: [u64; 6]) -> TrialStep {
+        let mut step = TrialStep::Collect;
+        for cost in micros {
+            assert_eq!(step, TrialStep::Collect);
+            step = trial.sample((1320, 2868), true, processor, Duration::from_micros(cost));
+        }
+        step
+    }
+
+    #[test]
+    fn conversion_trial_ignores_setup_and_outliers_and_finishes_in_twelve_frames() {
+        let mut trial = ConversionTrial::default();
+        assert_eq!(
+            trial_batch(&mut trial, false, [0, 5000, 200, 5000, 5000, 100]),
+            TrialStep::TryProcessor
+        );
+        assert_eq!(
+            trial_batch(&mut trial, true, [90000, 4000, 4000, 80000, 4000, 99000]),
+            TrialStep::KeepProcessor
+        );
+    }
+
+    #[test]
+    fn conversion_trial_requires_both_relative_and_absolute_savings() {
+        // Don't allocate processor surfaces if no result could win.
+        assert_eq!(
+            trial_batch(&mut ConversionTrial::default(), false, [249; 6]),
+            TrialStep::UseCpu
+        );
+        for (cpu, vp, expected) in [
+            (5000, 4500, TrialStep::KeepProcessor),
+            (5000, 4501, TrialStep::UseCpu),
+            (1000, 751, TrialStep::UseCpu),
+            (1000, 750, TrialStep::KeepProcessor),
+            (1000, 1000, TrialStep::UseCpu),
+            (1000, 5000, TrialStep::UseCpu),
+        ] {
+            let mut trial = ConversionTrial::default();
+            assert_eq!(
+                trial_batch(&mut trial, false, [cpu; 6]),
+                TrialStep::TryProcessor
+            );
+            assert_eq!(trial_batch(&mut trial, true, [vp; 6]), expected);
+        }
+    }
+
+    #[test]
+    fn conversion_trial_stops_on_software_decode_failed_blit_or_changed_size() {
+        let mut cpu = ConversionTrial::default();
+        assert_eq!(
+            cpu.sample((1320, 2868), false, false, Duration::ZERO),
+            TrialStep::UseCpu
+        );
+        for (size, hardware, vp) in [
+            ((1320, 2868), false, false),
+            ((1320, 2868), true, false),
+            ((2868, 1320), true, true),
+        ] {
+            let mut trial = ConversionTrial::default();
+            assert_eq!(
+                trial_batch(&mut trial, false, [5000; 6]),
+                TrialStep::TryProcessor
+            );
+            assert_eq!(
+                trial.sample(size, hardware, vp, Duration::from_millis(1)),
+                TrialStep::UseCpu
+            );
+        }
+    }
+
     #[test]
     fn adaptive_keeps_full_speed_for_video_and_backs_off_for_small_changes() {
         let mut pacing = Adaptive::default();

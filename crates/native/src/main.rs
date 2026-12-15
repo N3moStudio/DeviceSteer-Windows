@@ -5,7 +5,7 @@ mod audio;
 mod capture;
 #[cfg(windows)]
 mod codec;
-#[cfg(any(windows, test))]
+#[cfg_attr(not(any(windows, test)), allow(dead_code))]
 mod controls;
 mod draw;
 #[cfg(windows)]
@@ -15,10 +15,11 @@ mod layout;
 mod metrics;
 #[cfg(any(windows, test))]
 mod picture;
-#[cfg(any(windows, test))]
+#[cfg_attr(not(any(windows, test)), allow(dead_code))]
 mod preferences;
 #[cfg(not(windows))]
 mod preview;
+mod settings;
 mod ui;
 #[cfg(any(windows, test))]
 mod updates;
@@ -56,6 +57,7 @@ mod tests {
             new.udid = "second".into();
             new.transports = vec![Transport::Usb];
             DeviceList {
+                discovery: Default::default(),
                 devices: vec![new, old],
                 usbmuxd_missing: None,
                 wifi_saved: vec!["first".into(), "second".into()],
@@ -202,7 +204,16 @@ mod tests {
             "en", "de", "es", "fr", "it", "ja", "ko", "pt-BR", "zh-Hans", "zh-Hant",
         ] {
             let lang = Catalog::load(code);
-            assert_ne!(lang.t("p10.wait"), "—");
+            for key in [
+                "p10.wait",
+                "p12.settings",
+                "p12.tune",
+                "p12.recordAudio",
+                "capture.recordNoAudio",
+                "capture.recordTimeout",
+            ] {
+                assert_ne!(lang.t(key), "—");
+            }
             ui.mode = Mode::Starting;
             ui.waiting_wifi = true;
             let v = ui.render(&mut c, &lang);

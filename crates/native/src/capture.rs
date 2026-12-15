@@ -5,6 +5,8 @@ mod desktop;
 pub mod files;
 #[cfg(windows)]
 mod live;
+#[cfg(any(windows, test))]
+mod recording;
 mod transfer;
 
 #[cfg(windows)]

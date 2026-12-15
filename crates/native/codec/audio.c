@@ -124,6 +124,117 @@ EXPORT int ds_audio_decode(Audio *a, const uint8_t *data, int len, int16_t *pcm,
     return sizeof(PCM);
 }
 
+// Recording uses its own codec contexts and never opens an audio device.
+// The MP4 audio track uses ASC 0x1190 (AAC-LC, 48 kHz, stereo, 1024 samples).
+enum { AAC_SAMPLES = 1024 };
+typedef struct Encoder {
+    AVCodecContext *codec;
+    AVPacket *packet;
+    AVFrame *frame;
+    int64_t submitted;
+    int64_t emitted;
+    int draining;
+} Encoder;
+
+EXPORT void ds_aac_close(Encoder *e) {
+    if (!e) return;
+    avcodec_free_context(&e->codec);
+    av_packet_free(&e->packet);
+    av_frame_free(&e->frame);
+    av_free(e);
+}
+
+EXPORT Encoder *ds_aac_open(void) {
+    const AVCodec *aac = avcodec_find_encoder(AV_CODEC_ID_AAC);
+    if (!aac) return NULL;
+    Encoder *e = av_mallocz(sizeof(*e));
+    if (!e) return NULL;
+    AVCodecContext *c = e->codec = avcodec_alloc_context3(aac);
+    AVFrame *f = e->frame = av_frame_alloc();
+    e->packet = av_packet_alloc();
+    if (!c || !f || !e->packet) goto fail;
+
+    c->profile = AV_PROFILE_AAC_LOW;
+    c->bit_rate = 128000;
+    c->sample_fmt = AV_SAMPLE_FMT_FLTP;
+    c->sample_rate = RATE;
+    c->time_base = (AVRational){1, RATE};
+    av_channel_layout_default(&c->ch_layout, CHANNELS);
+    c->flags |= AV_CODEC_FLAG_GLOBAL_HEADER;
+    if (avcodec_open2(c, aac, NULL) < 0 || c->frame_size != AAC_SAMPLES ||
+        c->initial_padding != AAC_SAMPLES || c->extradata_size < 2 ||
+        c->extradata[0] != 0x11 || c->extradata[1] != 0x90)
+        goto fail;
+    f->format = c->sample_fmt;
+    f->sample_rate = RATE;
+    f->nb_samples = AAC_SAMPLES;
+    if (av_channel_layout_copy(&f->ch_layout, &c->ch_layout) < 0 ||
+        av_frame_get_buffer(f, 0) < 0)
+        goto fail;
+    return e;
+fail:
+    ds_aac_close(e);
+    return NULL;
+}
+
+// Feed one interleaved stereo block, or pass NULL repeatedly to drain.
+// All lengths are bytes. A positive result is one raw AAC access unit.
+// Zero means more input is needed or, while draining, end of stream.
+EXPORT int ds_aac_encode(Encoder *e, const int16_t *pcm, size_t len,
+                         uint8_t *out, size_t capacity) {
+    if (!e || !out || !capacity) return AVERROR(EINVAL);
+    int ret;
+    if (pcm) {
+        if (e->draining || len != AAC_SAMPLES * CHANNELS * sizeof(*pcm))
+            return AVERROR(EINVAL);
+        AVFrame *f = e->frame;
+        ret = av_frame_make_writable(f);
+        if (ret < 0) return ret;
+        float *left = (float *)f->data[0];
+        float *right = (float *)f->data[1];
+        for (int i = 0; i < AAC_SAMPLES; i++) {
+            left[i] = pcm[i * 2] / 32768.f;
+            right[i] = pcm[i * 2 + 1] / 32768.f;
+        }
+        f->pts = e->submitted;
+        ret = avcodec_send_frame(e->codec, f);
+        if (ret < 0) return ret;
+        e->submitted += AAC_SAMPLES;
+    } else if (len) {
+        return AVERROR(EINVAL);
+    } else if (!e->draining) {
+        ret = avcodec_send_frame(e->codec, NULL);
+        if (ret < 0) return ret;
+        e->draining = 1;
+    }
+
+    AVPacket *p = e->packet;
+    for (;;) {
+        ret = avcodec_receive_packet(e->codec, p);
+        if (ret == AVERROR(EAGAIN) && !e->draining) return 0;
+        if (ret == AVERROR_EOF && e->draining && e->emitted == e->submitted)
+            return 0;
+        if (ret < 0) return ret;
+        // Trim the one negative-PTS priming block. A one-block clip can
+        // deliver both the priming and first real packet during drain.
+        if (p->pts == -AAC_SAMPLES) {
+            av_packet_unref(p);
+            continue;
+        }
+        if (p->pts != e->emitted || e->emitted >= e->submitted || p->size <= 0)
+            ret = AVERROR_INVALIDDATA;
+        else if ((size_t)p->size > capacity)
+            ret = AVERROR(ENOSPC);
+        else {
+            ret = p->size;
+            memcpy(out, p->data, p->size);
+            e->emitted += AAC_SAMPLES;
+        }
+        av_packet_unref(p);
+        return ret;
+    }
+}
+
 #ifdef _WIN32
 static MMRESULT open_output(Audio *a) {
     const WAVEFORMATEX format = {

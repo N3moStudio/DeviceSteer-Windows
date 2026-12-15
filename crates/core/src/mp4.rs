@@ -1,8 +1,8 @@
 //! Copied from iphone-cli `src/record/mp4.rs` with small changes, MIT, see
 //! THIRD_PARTY_NOTICES.md.
 //!
-//! A one-track HEVC MP4, written as the frames come: the samples go into
-//! `<file>.part` straight away and only the sample table stays in memory.
+//! A streaming HEVC MP4 with optional AAC-LC audio. Video goes straight into
+//! `<file>.part`. Only the sample table and one small audio chunk stay in memory.
 //! `finish` appends the index (`moov`) and renames the file into place, so
 //! a file without `.part` is always complete.
 
@@ -14,8 +14,9 @@ use std::{
 };
 
 use shiguredo_mp4::{
-    Encode, TrackKind,
-    boxes::SampleEntry,
+    Encode, FixedPointNumber, TrackKind, Uint,
+    boxes::{AudioSampleEntryFields, EsdsBox, HdlrBox, MoovBox, Mp4aBox, SampleEntry},
+    descriptors::{DecoderConfigDescriptor, DecoderSpecificInfo, EsDescriptor, SlConfigDescriptor},
     mux::{Mp4FileMuxer, Mp4FileMuxerOptions, Sample as MuxSample},
 };
 
@@ -24,8 +25,9 @@ use crate::{Rotation, video::{ParameterSets, RTP_CLOCK}};
 /// One frame's entry in the sample table.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Sample {
+    pub track: TrackKind,
     pub size: u32,
-    /// In RTP clock ticks.
+    /// In the track's clock ticks.
     pub duration: u32,
     pub key: bool,
 }
@@ -50,6 +52,42 @@ pub fn seconds(ticks: u64) -> f64 {
 }
 
 const TIMESCALE: NonZeroU32 = NonZeroU32::new(RTP_CLOCK).unwrap();
+const AUDIO_TIMESCALE: NonZeroU32 = NonZeroU32::new(48_000).unwrap();
+// The muxer clones a codec description for every change of track. Group
+// 256 ms of audio at a time to keep the index small even for long recordings.
+const AUDIO_CHUNK_PACKETS: usize = 12;
+
+fn aac_entry() -> SampleEntry {
+    SampleEntry::Mp4a(Mp4aBox {
+        audio: AudioSampleEntryFields {
+            data_reference_index: AudioSampleEntryFields::DEFAULT_DATA_REFERENCE_INDEX,
+            channelcount: 2,
+            samplesize: AudioSampleEntryFields::DEFAULT_SAMPLESIZE,
+            samplerate: FixedPointNumber::new(AUDIO_TIMESCALE.get() as u16, 0),
+        },
+        esds_box: EsdsBox {
+            es: EsDescriptor {
+                es_id: EsDescriptor::MIN_ES_ID,
+                stream_priority: EsDescriptor::LOWEST_STREAM_PRIORITY,
+                depends_on_es_id: None,
+                url_string: None,
+                ocr_es_id: None,
+                dec_config_descr: DecoderConfigDescriptor {
+                    object_type_indication: DecoderConfigDescriptor::OBJECT_TYPE_INDICATION_AUDIO_ISO_IEC_14496_3,
+                    stream_type: DecoderConfigDescriptor::STREAM_TYPE_AUDIO,
+                    up_stream: DecoderConfigDescriptor::UP_STREAM_FALSE,
+                    buffer_size_db: Uint::new(0),
+                    max_bitrate: 0,
+                    avg_bitrate: 0,
+                    // AudioSpecificConfig: AAC-LC, 48 kHz, stereo, 1024 samples per packet.
+                    dec_specific_info: Some(DecoderSpecificInfo { payload: vec![0x11, 0x90] }),
+                },
+                sl_config_descr: SlConfigDescriptor,
+            },
+        },
+        unknown_boxes: Vec::new(),
+    })
+}
 
 /// The track matrix that plays a `width` x `height` frame of a panel the
 /// way the screen looks with the display turned by `turn`. A point (x, y)
@@ -74,6 +112,11 @@ pub struct Writer {
     /// Only used for its box layout: it never touches the file.
     muxer: Mp4FileMuxer,
     samples: Vec<Sample>,
+    /// Audio can keep arriving while a static screen sends no new frame.
+    last_video: Option<usize>,
+    audio_data: Vec<u8>,
+    audio_samples: Vec<Sample>,
+    /// Only video contributes to the recorder's frame rate and elapsed time.
     total_ticks: u64,
 }
 
@@ -93,19 +136,50 @@ impl Writer {
         let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default();
         let muxer = Mp4FileMuxer::with_options(Mp4FileMuxerOptions { creation_timestamp: now, ..Default::default() }).map_err(std::io::Error::other)?;
         file.write_all(muxer.initial_boxes_bytes())?;
-        Ok(Self { path: path.to_path_buf(), part, file, muxer, samples: Vec::new(), total_ticks: 0 })
+        Ok(Self {
+            path: path.to_path_buf(),
+            part,
+            file,
+            muxer,
+            samples: Vec::new(),
+            last_video: None,
+            audio_data: Vec::new(),
+            audio_samples: Vec::new(),
+            total_ticks: 0,
+        })
     }
 
     /// Append a frame's data. Its duration is set when the next one comes.
     pub fn append(&mut self, data: &[u8], key: bool) -> std::io::Result<()> {
         self.file.write_all(data)?;
-        self.samples.push(Sample { size: data.len() as u32, duration: 0, key });
+        self.last_video = Some(self.samples.len());
+        self.samples.push(Sample { track: TrackKind::Video, size: data.len() as u32, duration: 0, key });
+        Ok(())
+    }
+
+    pub fn append_audio(&mut self, data: &[u8], duration: u32) -> std::io::Result<()> {
+        if data.is_empty() || data.len() > 8192 || duration == 0 {
+            return Err(std::io::Error::new(std::io::ErrorKind::InvalidInput, "invalid AAC packet size or duration"));
+        }
+        self.audio_data.extend_from_slice(data);
+        self.audio_samples.push(Sample { track: TrackKind::Audio, size: data.len() as u32, duration, key: true });
+        if self.audio_samples.len() >= AUDIO_CHUNK_PACKETS {
+            self.flush_audio()?;
+        }
+        Ok(())
+    }
+
+    fn flush_audio(&mut self) -> std::io::Result<()> {
+        self.file.write_all(&self.audio_data)?;
+        self.samples.append(&mut self.audio_samples);
+        self.audio_data.clear();
         Ok(())
     }
 
     /// Set the duration of the last frame appended.
     pub fn set_last_duration(&mut self, ticks: u32) {
-        if let Some(s) = self.samples.last_mut() {
+        if let Some(i) = self.last_video {
+            let s = &mut self.samples[i];
             self.total_ticks -= u64::from(s.duration);
             s.duration = ticks.max(1);
             self.total_ticks += u64::from(s.duration);
@@ -114,7 +188,7 @@ impl Writer {
 
     /// Give the last frame `ticks` if nothing set its duration (no frame came after it).
     pub fn set_last_duration_if_unset(&mut self, ticks: u32) {
-        if self.samples.last().is_some_and(|s| s.duration == 0) {
+        if self.last_video.is_some_and(|i| self.samples[i].duration == 0) {
             self.set_last_duration(ticks);
         }
     }
@@ -140,16 +214,22 @@ impl Writer {
     }
 
     fn write_index(mut self, params: &ParameterSets, turn: Rotation) -> std::io::Result<u64> {
+        self.flush_audio()?;
         // The samples sit back to back right after the initial boxes, which
         // is where the muxer expects the first one to start.
         let mut data_offset = self.muxer.initial_boxes_bytes().len() as u64;
-        let entry = SampleEntry::Hvc1(params.entry.clone());
-        for (i, s) in self.samples.iter().enumerate() {
+        let mut video = Some(SampleEntry::Hvc1(params.entry.clone()));
+        let mut audio = self.samples.iter().any(|s| s.track == TrackKind::Audio).then(aac_entry);
+        for s in &self.samples {
+            let (timescale, sample_entry) = match s.track {
+                TrackKind::Video => (TIMESCALE, video.take()),
+                TrackKind::Audio => (AUDIO_TIMESCALE, audio.take()),
+            };
             let sample = MuxSample {
-                track_kind: TrackKind::Video,
-                sample_entry: (i == 0).then(|| entry.clone()),
+                track_kind: s.track,
+                sample_entry,
                 keyframe: s.key,
-                timescale: TIMESCALE,
+                timescale,
                 duration: s.duration,
                 composition_time_offset: None,
                 data_offset,
@@ -159,28 +239,13 @@ impl Writer {
             data_offset += u64::from(s.size);
         }
         let finalized = self.muxer.finalize().map_err(std::io::Error::other)?;
-        // The muxer always writes the identity matrix. Another matrix encodes
-        // to a moov of the same length, written in place of the muxer's.
-        let turned = match turn {
-            Rotation::R0 => None,
-            _ => {
-                let mut moov = finalized.moov_box().clone();
-                for trak in &mut moov.trak_boxes {
-                    trak.tkhd_box.matrix = matrix(turn, params.width, params.height);
-                }
-                let encode = |m: &shiguredo_mp4::boxes::MoovBox| m.encode_to_vec().map_err(std::io::Error::other);
-                Some((encode(finalized.moov_box())?, encode(&moov)?))
-            }
-        };
+        let index = movie_index(finalized.moov_box(), &self.samples, params, turn)?;
         let mut file = self.file.into_inner().map_err(|e| e.into_error())?;
         // Without faststart the moov goes where the samples end. A sample whose
         // write failed half way can lie past that, so the file is cut after it.
         let mut end = 0;
         for (offset, bytes) in finalized.offset_and_bytes_pairs() {
-            let bytes = match &turned {
-                Some((plain, turned)) if bytes == plain.as_slice() => turned.as_slice(),
-                _ => bytes,
-            };
+            let bytes = if offset == data_offset { index.as_deref().unwrap_or(bytes) } else { bytes };
             file.seek(SeekFrom::Start(offset))?;
             file.write_all(bytes)?;
             end = end.max(offset + bytes.len() as u64);
@@ -201,6 +266,33 @@ impl Writer {
     }
 }
 
+fn movie_index(moov: &MoovBox, samples: &[Sample], params: &ParameterSets, turn: Rotation) -> std::io::Result<Option<Vec<u8>>> {
+    if moov.trak_boxes.len() == 1 && turn == Rotation::R0 {
+        return Ok(None);
+    }
+    let mut moov = moov.clone();
+    for trak in &mut moov.trak_boxes {
+        // shiguredo_mp4 2026.3 writes media ticks to tkhd. ISO BMFF requires
+        // movie ticks here, even when the two media clocks are different.
+        let media = &trak.mdia_box.mdhd_box;
+        let scaled = u128::from(media.duration) * u128::from(moov.mvhd_box.timescale.get());
+        trak.tkhd_box.duration = scaled.div_ceil(u128::from(media.timescale.get())) as u64;
+        if trak.mdia_box.hdlr_box.handler_type == HdlrBox::HANDLER_TYPE_VIDE {
+            trak.tkhd_box.matrix = matrix(turn, params.width, params.height);
+            // The same muxer restarts sync sample numbers at each chunk.
+            // Seek points must count video frames across all audio boundaries.
+            if let Some(sync) = &mut trak.mdia_box.minf_box.stbl_box.stss_box {
+                let frames = samples.iter().filter(|s| s.track == TrackKind::Video);
+                sync.sample_numbers.clear();
+                sync.sample_numbers.extend(frames.enumerate().filter_map(|(i, s)| {
+                    s.key.then_some(NonZeroU32::MIN.saturating_add(i as u32))
+                }));
+            }
+        }
+    }
+    moov.encode_to_vec().map(Some).map_err(std::io::Error::other)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -215,10 +307,9 @@ mod tests {
         ParameterSets::from_keyframe(&keyframe_with(sps_nal(w, h))).unwrap()
     }
 
-    /// The matrix of the file's video track, from its index at the end.
-    fn matrix_of(file: &[u8]) -> [i32; 9] {
+    fn moov_of(file: &[u8]) -> MoovBox {
         let at = file.windows(4).rposition(|w| w == b"moov").unwrap() - 4;
-        MoovBox::decode(&file[at..]).unwrap().0.trak_boxes[0].tkhd_box.matrix
+        MoovBox::decode(&file[at..]).unwrap().0
     }
 
     /// Where a matrix plays a point of the frame, in pixels.
@@ -263,7 +354,7 @@ mod tests {
             while let Some(s) = demuxer.next_sample().unwrap() {
                 samples.push((file[s.data_offset as usize..s.data_offset as usize + s.data_size].to_vec(), s.keyframe, s.duration));
             }
-            (file.len(), samples, matrix_of(&file))
+            (file.len(), samples, moov_of(&file).trak_boxes[0].tkhd_box.matrix)
         };
         let (plain_len, plain_samples, plain) = read(Rotation::R0);
         let (turned_len, turned_samples, turned) = read(Rotation::R90);
@@ -271,6 +362,72 @@ mod tests {
         assert_eq!(turned, matrix(Rotation::R90, 1408, 2016));
         assert_eq!((turned_len, turned_samples), (plain_len, plain_samples));
         std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn interleaved_audio_keeps_video_timing_rotation_and_seek_points() {
+        for turn in [Rotation::R0, Rotation::R90] {
+            let path = std::env::temp_dir().join(format!("av-{}.mp4", uuid::Uuid::new_v4()));
+            let mut writer = Writer::create(&path).unwrap();
+            let params = params(320, 240);
+            for i in 0..4 {
+                if i > 0 {
+                    writer.set_last_duration(3072);
+                }
+                writer.append(&[0xa0 + i], i % 2 == 0).unwrap();
+                for j in 0..6 {
+                    writer.append_audio(&[6 * i + j, 0xff], 1024).unwrap();
+                }
+            }
+            // The last video duration is still pending after two full audio
+            // chunks. The final partial chunk must also reach the file.
+            writer.append_audio(&[24, 0xff], 512).unwrap();
+            writer.set_last_duration_if_unset(3328);
+            assert_eq!(writer.total_ticks(), 12_544);
+            writer.finish(&params, turn).unwrap();
+            let file = std::fs::read(&path).unwrap();
+            std::fs::remove_file(&path).unwrap();
+            let moov = moov_of(&file);
+            assert_eq!(moov.trak_boxes.len(), 2);
+            for trak in moov.trak_boxes {
+                let video = trak.mdia_box.hdlr_box.handler_type == HdlrBox::HANDLER_TYPE_VIDE;
+                assert_eq!(trak.tkhd_box.duration, moov.mvhd_box.duration);
+                assert_eq!(trak.tkhd_box.matrix, if video { matrix(turn, 320, 240) } else { TkhdBox::DEFAULT_MATRIX });
+            }
+
+            let mut demuxer = Mp4FileDemuxer::new();
+            demuxer.handle_input(Input { position: 0, data: &file });
+            let (mut v, mut a) = (0, 0);
+            while let Some(s) = demuxer.next_sample().unwrap() {
+                let data = &file[s.data_offset as usize..s.data_offset as usize + s.data_size];
+                match s.track.kind {
+                    TrackKind::Video => {
+                        assert_eq!((s.track.timescale.get(), s.track.duration), (RTP_CLOCK, 12_544));
+                        assert_eq!(s.timestamp, v * 3072);
+                        assert_eq!(s.duration, if v == 3 { 3328 } else { 3072 });
+                        assert_eq!(s.keyframe, v % 2 == 0);
+                        assert_eq!(data, [0xa0 + v as u8]);
+                        v += 1;
+                    }
+                    TrackKind::Audio => {
+                        assert_eq!((s.track.timescale.get(), s.track.duration), (48_000, 25_088));
+                        assert_eq!(s.timestamp, a * 1024);
+                        assert_eq!(s.duration, if a == 24 { 512 } else { 1024 });
+                        assert!(s.keyframe);
+                        assert_eq!(data, [a as u8, 0xff]);
+                        if a == 0 {
+                            let Some(SampleEntry::Mp4a(entry)) = s.sample_entry else { panic!("missing mp4a entry") };
+                            assert_eq!((entry.audio.channelcount, entry.audio.samplerate.integer), (2, 48_000));
+                            let config = &entry.esds_box.es.dec_config_descr;
+                            assert_eq!(config.object_type_indication, 0x40);
+                            assert_eq!(config.dec_specific_info.as_ref().unwrap().payload, [0x11, 0x90]);
+                        }
+                        a += 1;
+                    }
+                }
+            }
+            assert_eq!((v, a), (4, 25));
+        }
     }
 
     #[test]

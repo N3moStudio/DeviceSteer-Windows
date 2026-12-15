@@ -1,4 +1,7 @@
 {
+  "p12.settings": "Réglages et performances",
+  "p12.tune": "Optimisation automatique du GPU",
+  "p12.recordAudio": "Inclure le son de l’iPhone dans les enregistrements",
   "p10.btForget": "Oublier le périphérique audio préféré",
   "p10.btPreferred": "Préféré",
   "p10.btForgotten": "Préférence audio effacée",
@@ -61,9 +64,9 @@
   "p4.audio": "Lire le son de l’iPhone sur le PC",
   "p4.noAudio": "Son de l’iPhone indisponible",
   "p4.shot": "Enregistrer une capture d’écran",
-  "p4.record": "Filmer l’écran (sans son)",
+  "p4.record": "Filmer l’écran",
   "p4.end": "Arrêter l’enregistrement",
-  "p4.auto": "Enregistrer dès la connexion (sans son)",
+  "p4.auto": "Enregistrer dès la connexion",
   "p4.clipboard": "Presse-papiers",
   "p4.send": "Copier sur l’iPhone",
   "p4.receive": "Copier sur le PC",
@@ -101,6 +104,8 @@
   "capture.clipboardError": "Copie impossible. Essayez avec du texte ou une image sans mention de confidentialité.",
   "capture.syncError": "La synchronisation du presse-papiers s’est arrêtée. Réessayez.",
   "capture.screenshotError": "Impossible d’enregistrer la capture d’écran.",
+  "capture.recordNoAudio": "Son indisponible. Seule la vidéo sera enregistrée.",
+  "capture.recordTimeout": "Aucune image clé reçue. Relancez l’enregistrement.",
   "capture.recordError": "Impossible de sauvegarder l’enregistrement.",
 
   "native.back": "Retour",

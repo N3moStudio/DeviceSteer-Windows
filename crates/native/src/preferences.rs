@@ -8,6 +8,8 @@ pub struct Preferences {
     pub auto: bool,
     pub stop_minimized: bool,
     pub audio: bool,
+    pub record_audio: bool,
+    pub tune_gpu: bool,
     pub processor: bool,
     pub direct: bool,
     pub stats: bool,
@@ -29,6 +31,8 @@ impl Preferences {
             auto: flag("auto_record"),
             stop_minimized: flag("stop_minimized"),
             audio: flag("mirror_audio"),
+            record_audio: flag("record_audio"),
+            tune_gpu: v["tune_gpu"].as_bool().unwrap_or(true),
             processor: flag("processor"),
             direct: flag("direct_gpu"),
             stats: flag("stats"),
@@ -65,6 +69,7 @@ impl Preferences {
     }
     pub fn write(&self, window: Value) -> Value {
         json!({"window":window, "stop_minimized":self.stop_minimized, "wifi":self.wifi, "auto_record":self.auto, "mirror_audio":self.audio,
+            "record_audio":self.record_audio,"tune_gpu":self.tune_gpu,
             "processor":self.processor,"direct_gpu":self.direct,"stats":self.stats,"side":self.side,"hidden":self.hidden,
             "adaptive":self.adaptive,"check_updates":self.updates,"sizeChosen":true,"edge":self.edge,"fps":self.fps,"speed":self.wheel.speed,"reverse":self.wheel.reversed,
             "back":self.wheel.back,"switcher":self.wheel.switcher,
@@ -80,6 +85,16 @@ mod tests {
         assert!(!p.direct && p.processor);
         p.direct = true;
         assert!(Preferences::read(&p.write(Value::Null)).direct);
+    }
+    #[test]
+    fn soundtracks_are_independent_of_speakers_and_tuning_is_reversible() {
+        let mut p = Preferences::read(&json!({"mirror_audio":true,"auto_record":true}));
+        assert!(p.tune_gpu && p.audio && !p.record_audio);
+        p.record_audio = true;
+        p.audio = false;
+        p.tune_gpu = false;
+        let p = Preferences::read(&p.write(Value::Null));
+        assert!(p.record_audio && !p.audio && !p.tune_gpu);
     }
     #[test]
     fn duplicate_audio_requires_a_new_opt_in() {

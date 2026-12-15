@@ -1,4 +1,7 @@
 {
+  "p12.settings": "设置与性能",
+  "p12.tune": "自动优化 GPU 性能",
+  "p12.recordAudio": "录制时包含 iPhone 音频",
   "p10.btForget": "清除首选音频设备设置",
   "p10.btPreferred": "首选",
   "p10.btForgotten": "已清除音频偏好设置",
@@ -61,9 +64,9 @@
   "p4.audio": "在电脑上播放 iPhone 音频",
   "p4.noAudio": "iPhone 音频不可用",
   "p4.shot": "保存截屏",
-  "p4.record": "录制视频（无声）",
+  "p4.record": "录制视频",
   "p4.end": "停止录制",
-  "p4.auto": "连接时录制（无声）",
+  "p4.auto": "连接时录制",
   "p4.clipboard": "剪贴板",
   "p4.send": "拷贝到 iPhone",
   "p4.receive": "拷贝到电脑",
@@ -101,6 +104,8 @@
   "capture.clipboardError": "无法拷贝。请尝试未标记为私密的文本或图像。",
   "capture.syncError": "剪贴板同步已停止。请重试。",
   "capture.screenshotError": "无法保存截屏。",
+  "capture.recordNoAudio": "音频不可用，仅录制画面。",
+  "capture.recordTimeout": "未收到关键帧，请重新录制。",
   "capture.recordError": "无法保存录制的视频。",
 
   "native.back": "返回",

@@ -17,6 +17,8 @@
 !crates/native/assets/icon-*.png
 !docs/images/viewer.png
 !docs/images/reconnect.png
+!docs/images/performance.png
+!docs/images/recording.png
 remote-pairing/
 preview-settings.json
 .env

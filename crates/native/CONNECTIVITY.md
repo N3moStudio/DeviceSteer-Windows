@@ -32,7 +32,7 @@ For the first test, keep your iPhone and PC together. Pair over Wi-Fi in DeviceS
 ## Test one private address
 
 1. Start at home with **both devices on the same trusted network**. Stop viewing. Check the iPhone's IPv4 address in **Settings → Wi-Fi → ⓘ**.
-2. In the viewer, open **… → Connect by private IP (experimental)** or press **F2** and choose that item. Enter the phone's address. The viewer checks only that one address. It requires an existing DeviceSteer Wi-Fi pairing. It does not save the IP between launches.
+2. In the viewer, open **F2 → Connection → Connect by address**. Enter the phone's address. The viewer checks only that one address. It requires an existing DeviceSteer Wi-Fi pairing. It does not save the IP between launches.
 3. Check the displayed phone name and **Private network** label before choosing **View Screen**. Click a digit in Calculator, then stop. Press **F5** to return to normal automatic discovery.
 4. If the private address test fails on the home network but F5 works, stay with F5. This result means the phone or network did not complete directed discovery or the connection. A longer-distance attempt is unlikely to improve it.
 
@@ -54,6 +54,6 @@ Use the matching ARM64 or x64 build on your own compatible host. Pair that PC lo
 
 ## How this compares with a Mac
 
-[Apple iPhone Mirroring](https://support.apple.com/en-us/120421) also requires a nearby iPhone for live control. It keeps the phone locked, routes audio and integrates notifications, the clipboard and supported file transfers. Notifications can reach the Mac from farther away. Windows Preview 11 uses developer services, requires Developer Mode and provides local screen control, optional PC sound, text and image clipboard transfer and session recording. For file transfers, drop local files on the viewer or drag an exported clipboard item into Explorer. Other files and Windows notifications can use Microsoft Phone Link on a nearby PC. See START HERE.txt for setup. Arbitrary items inside a mirrored iPhone app cannot be dragged straight into Explorer.
+[Apple iPhone Mirroring](https://support.apple.com/en-us/120421) also requires a nearby iPhone for live control. It keeps the phone locked, routes audio and integrates notifications, the clipboard and supported file transfers. Notifications can reach the Mac from farther away. Windows Preview 12 uses developer services, requires Developer Mode and provides local screen control, optional PC sound, text and image clipboard transfer and session recording. For file transfers, drop local files on the viewer or drag an exported clipboard item into Explorer. Other files and Windows notifications can use Microsoft Phone Link on a nearby PC. See START HERE.txt for setup. Arbitrary items inside a mirrored iPhone app cannot be dragged straight into Explorer.
 
 **Dim iPhone screen** sends six brightness decreases. Turning it off or closing normally attempts the same number of increases. iOS auto-brightness, a minimum level and connection loss can affect the result. Dimming does not lock or secure the physical display.

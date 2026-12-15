@@ -199,7 +199,7 @@ fn native_sample(mut data: &[u8]) -> Result<Vec<u8>> {
     Ok(sample)
 }
 
-/// Writes frames to an MP4 as they come.
+/// Writes HEVC video and optional stereo AAC-LC audio to an MP4 as they come.
 pub struct Recorder {
     writer: Option<Writer>,
     params: Option<Arc<ParameterSets>>,
@@ -268,6 +268,16 @@ impl Recorder {
         Ok(())
     }
 
+    /// Append one raw AAC-LC access unit (no ADTS header), with a duration
+    /// in 48 kHz ticks. Audio starts at the first recorded video keyframe.
+    /// The caller aligns the streams and supplies silence for any gaps.
+    pub fn push_audio(&mut self, aac: &[u8], duration: u32) -> Result<()> {
+        if self.frames > 0 && let Some(writer) = self.writer.as_mut() {
+            writer.append_audio(aac, duration)?;
+        }
+        Ok(())
+    }
+
     pub fn frames(&self) -> u64 {
         self.frames
     }
@@ -333,6 +343,8 @@ mod tests {
         let au = keyframe_with(sps_nal(320, 240));
         let path = std::env::temp_dir().join(format!("native-{}.mp4", uuid::Uuid::new_v4()));
         let mut writer = Recorder::create(&path).unwrap();
+        // Early audio must not create a track before the first video keyframe.
+        writer.push_audio(&[1, 2, 3], 1024).unwrap();
         let mut frame = Frame {
             rtp_ts: 0,
             pts_us: 0,
@@ -344,6 +356,8 @@ mod tests {
             lost: 0,
         };
         writer.push(&frame).unwrap();
+        assert!(writer.push_audio(&[], 1024).is_err());
+        assert!(writer.push_audio(&[1], 0).is_err());
         frame.rtp_ts = RTP_CLOCK;
         frame.annexb = Arc::new(vec![0, 0, 0, 1, 2, 1, 9]);
         frame.keyframe = false;
@@ -353,6 +367,7 @@ mod tests {
         std::fs::remove_file(&path).unwrap();
         assert_eq!((summary.frames, summary.keyframes, summary.seconds), (2, 1, 2.0));
         assert!(bytes.windows(4).any(|w| w == b"moov"));
+        assert!(!bytes.windows(4).any(|w| w == b"mp4a"));
         let first = au.sample();
         assert!(bytes.windows(first.len()).any(|w| w == first));
         assert!(bytes.windows(7).any(|w| w == [0, 0, 0, 3, 2, 1, 9]));

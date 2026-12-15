@@ -1,4 +1,7 @@
 {
+  "p12.settings": "Ajustes e desempenho",
+  "p12.tune": "Otimização automática da GPU",
+  "p12.recordAudio": "Incluir o áudio do iPhone nas gravações",
   "p10.btForget": "Esquecer dispositivo de áudio preferido",
   "p10.btPreferred": "Preferido",
   "p10.btForgotten": "Preferência de áudio removida",
@@ -61,9 +64,9 @@
   "p4.audio": "Reproduzir o áudio do iPhone no PC",
   "p4.noAudio": "Áudio do iPhone indisponível",
   "p4.shot": "Salvar captura de tela",
-  "p4.record": "Gravar vídeo (sem áudio)",
+  "p4.record": "Gravar vídeo",
   "p4.end": "Parar gravação",
-  "p4.auto": "Gravar ao conectar (sem áudio)",
+  "p4.auto": "Gravar ao conectar",
   "p4.clipboard": "Área de transferência",
   "p4.send": "Copiar para o iPhone",
   "p4.receive": "Copiar para o PC",
@@ -101,6 +104,8 @@
   "capture.clipboardError": "Não foi possível copiar. Tente usar texto ou uma imagem sem marcação de conteúdo privado.",
   "capture.syncError": "A sincronização da área de transferência foi interrompida. Tente novamente.",
   "capture.screenshotError": "Não foi possível salvar a captura de tela.",
+  "capture.recordNoAudio": "Áudio indisponível. Apenas o vídeo será gravado.",
+  "capture.recordTimeout": "Nenhum quadro-chave recebido. Tente gravar novamente.",
   "capture.recordError": "Não foi possível salvar a gravação.",
 
   "native.back": "Voltar",

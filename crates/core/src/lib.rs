@@ -19,6 +19,7 @@ pub mod ax;
 mod control;
 mod coredevice;
 mod devices;
+mod diagnostics;
 #[cfg(windows)]
 mod dnssd;
 mod display;
@@ -46,6 +47,7 @@ pub use devices::{
     APPLE_DEVICES_STORE_URL, DeviceInfo, DeviceList, MIN_OS_MAJOR, Transport, UsbmuxdMissing, list_devices,
     unsupported_reason, viewer_devices, viewer_devices_after_setup, wait_for_wifi,
 };
+pub use diagnostics::{ConnectionDiagnostic, Discovery};
 pub use display::{Display, DisplayPoller, Rotation};
 pub use remote::{WifiAnswer, WifiUnanswered, wifi_answer};
 pub use typing::{KeyboardLanguage, Pasted, TypeMethod, Typed};

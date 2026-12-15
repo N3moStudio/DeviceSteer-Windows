@@ -1,4 +1,7 @@
 {
+  "p12.settings": "Ajustes y rendimiento",
+  "p12.tune": "Ajuste automático de la GPU",
+  "p12.recordAudio": "Incluir el audio del iPhone en las grabaciones",
   "p10.btForget": "Olvidar dispositivo de audio preferido",
   "p10.btPreferred": "Preferido",
   "p10.btForgotten": "Preferencia de audio eliminada",
@@ -61,9 +64,9 @@
   "p4.audio": "Reproducir el audio del iPhone en el PC",
   "p4.noAudio": "Audio del iPhone no disponible",
   "p4.shot": "Guardar captura de pantalla",
-  "p4.record": "Grabar vídeo (sin sonido)",
+  "p4.record": "Grabar vídeo",
   "p4.end": "Detener la grabación",
-  "p4.auto": "Grabar al conectar (sin sonido)",
+  "p4.auto": "Grabar al conectar",
   "p4.clipboard": "Portapapeles",
   "p4.send": "Copiar al iPhone",
   "p4.receive": "Copiar al PC",
@@ -101,6 +104,8 @@
   "capture.clipboardError": "No se ha podido copiar. Prueba con texto o una imagen que no se hayan marcado como privados.",
   "capture.syncError": "Se ha detenido la sincronización del portapapeles. Inténtalo de nuevo.",
   "capture.screenshotError": "No se ha podido guardar la captura de pantalla.",
+  "capture.recordNoAudio": "Audio no disponible. Solo se grabará el vídeo.",
+  "capture.recordTimeout": "No se ha recibido ningún fotograma clave. Intenta grabar de nuevo.",
   "capture.recordError": "No se ha podido guardar la grabación.",
 
   "native.back": "Atrás",

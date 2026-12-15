@@ -1,13 +1,16 @@
 use std::{
     io::Write,
     path::PathBuf,
-    sync::Arc,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
     time::{Duration, Instant},
 };
 
 use anyhow::Result;
 use devicesteer_core::{
-    self as ds, ClipboardService, Controller, Frame, FrameStream, Recorder, Rotation,
+    self as ds, ClipboardService, Controller, Frame, FrameStream, MediaPacket, Recorder, Rotation,
 };
 use tokio::{
     sync::{broadcast, mpsc, oneshot},
@@ -16,6 +19,7 @@ use tokio::{
 
 use super::{
     desktop,
+    recording::{Input, Inputs, Soundtrack, first_picture},
     transfer::{State, fingerprint, shareable},
 };
 
@@ -36,6 +40,7 @@ pub enum Update {
     Received,
     Sync(bool),
     Recording(bool),
+    RecordingReady,
     Saved(PathBuf),
     Failed(&'static str),
 }
@@ -60,22 +65,45 @@ impl Capture {
         }
     }
 
-    /// Called before yielding to the fresh stream's producer. The same subscription point
-    /// serves a manual restart and opt-in recording on connect (PITFALLS #11, #13, #28).
-    pub fn auto_record(&mut self, stream: &FrameStream, rotation: Rotation) {
-        match Recording::start(stream.subscribe(), rotation, self.notify.clone()) {
-            Ok(recording) => self.recording = Some(recording),
+    /// The engine requests an independent frame only after this subscription
+    /// exists, so starting a recording never has to restart the viewer.
+    pub fn start_record(
+        &mut self,
+        stream: &FrameStream,
+        rotation: Rotation,
+        audio: Option<broadcast::Receiver<MediaPacket>>,
+    ) -> bool {
+        if self
+            .recording
+            .as_ref()
+            .and_then(|r| r.thread.as_ref())
+            .is_some_and(|thread| !thread.is_finished())
+        {
+            return false;
+        }
+        match Recording::start(stream.subscribe(), rotation, audio, self.notify.clone()) {
+            Ok(recording) => {
+                self.recording = Some(recording);
+                true
+            }
             Err(_) => {
                 (self.notify)(Update::Recording(false));
                 (self.notify)(Update::Failed("capture.recordError"));
+                false
             }
         }
+    }
+
+    pub fn awaiting_keyframe(&self) -> bool {
+        self.recording
+            .as_ref()
+            .is_some_and(|r| r.waiting.load(Ordering::Acquire))
     }
 
     pub async fn execute(&mut self, c: &mut Controller, command: Command) {
         match command {
             Command::Record(false) => self.recording = None,
-            // The engine handles Record(true) by obtaining a fresh stream first.
+            // The engine owns the live stream and starts recording on that subscription.
             Command::Record(true) => {}
             Command::Screenshot => {
                 if self.screenshot.as_ref().is_some_and(|t| !t.is_finished()) {
@@ -140,29 +168,47 @@ fn save_png(png: Vec<u8>) -> Result<PathBuf> {
 }
 
 struct Recording {
-    stop: Option<oneshot::Sender<()>>,
+    waiting: Arc<AtomicBool>,
+    stop: Option<oneshot::Sender<Instant>>,
     thread: Option<std::thread::JoinHandle<()>>,
 }
 
 impl Recording {
     fn start(
-        mut frames: broadcast::Receiver<Frame>,
+        frames: broadcast::Receiver<Frame>,
         rotation: Rotation,
+        audio: Option<broadcast::Receiver<MediaPacket>>,
         notify: Notify,
     ) -> Result<Self> {
-        let runtime = tokio::runtime::Handle::current();
         let (stop, done) = oneshot::channel();
+        let waiting = Arc::new(AtomicBool::new(true));
+        let armed = waiting.clone();
         let thread = std::thread::Builder::new()
             .name("mp4".into())
             .spawn(move || {
-                let result = runtime.block_on(record(&mut frames, done, rotation, &notify));
+                notify(Update::Recording(true));
+                // Closing the viewer joins this thread even if the controller
+                // runtime is no longer driving timers.
+                let result = tokio::runtime::Builder::new_current_thread()
+                    .enable_time()
+                    .build()
+                    .map_err(anyhow::Error::from)
+                    .and_then(|runtime| {
+                        runtime.block_on(async {
+                            let input = Inputs::new(frames, audio, done);
+                            record(input, rotation, &armed, &notify).await
+                        })
+                    });
+                armed.store(false, Ordering::Release);
                 notify(Update::Recording(false));
-                notify(match result {
-                    Ok(path) => Update::Saved(path),
-                    Err(_) => Update::Failed("capture.recordError"),
-                });
+                match result {
+                    Ok(Some(update)) => notify(update),
+                    Ok(None) => {}
+                    Err(_) => notify(Update::Failed("capture.recordError")),
+                }
             })?;
         Ok(Self {
+            waiting,
             stop: Some(stop),
             thread: Some(thread),
         })
@@ -171,9 +217,9 @@ impl Recording {
 
 impl Drop for Recording {
     fn drop(&mut self) {
-        // A runtime shutdown cancels ordinary tasks. This independent writer waits only on
-        // channels and finishes the moov box even when the outer watch future was cancelled.
-        self.stop.take();
+        if let Some(stop) = self.stop.take() {
+            let _ = stop.send(Instant::now());
+        }
         if let Some(thread) = self.thread.take() {
             let _ = thread.join();
         }
@@ -181,40 +227,80 @@ impl Drop for Recording {
 }
 
 async fn record(
-    frames: &mut broadcast::Receiver<Frame>,
-    mut stop: oneshot::Receiver<()>,
+    mut input: Inputs,
     rotation: Rotation,
+    waiting: &AtomicBool,
     notify: &Notify,
-) -> Result<PathBuf> {
+) -> Result<Option<Update>> {
+    use crate::audio::encoder::Encoder;
+    use crate::picture::{Continuity, Decode};
+
+    let first = first_picture(&mut input.frames, &mut input.stop, Duration::from_secs(6)).await;
+    waiting.store(false, Ordering::Release);
+    let first = match first {
+        Ok(Some(f)) => f,
+        Ok(None) => return Ok(None),
+        Err(_) => return Ok(Some(Update::Failed("capture.recordTimeout"))),
+    };
+    // Avoid even a temporary file if the user cancels before a usable picture.
     let mut writer = Recorder::create(&desktop::next_path(true)?)?;
     writer.set_rotation(rotation);
-    let mut continuity = crate::picture::Continuity::default();
-    notify(Update::Recording(true));
-    let mut last = Instant::now();
-    loop {
-        tokio::select! {
-            biased;
-            // Consume queued pictures up to stop. The same thread that signals stop
-            // joins this worker, so the current-thread producer cannot add more.
-            next = frames.recv() => match next {
-                Ok(frame) => {
-                    // Freeze at the last good image if a packet is lost. The next
-                    // independent picture advances MP4 time by the full gap.
-                    if continuity.check(frame.lost, frame.keyframe)==crate::picture::Decode::Skip{ continue; }
-                    writer.push(&frame)?;
-                    last = frame.arrived;
-                }
-                Err(broadcast::error::RecvError::Closed) => break,
-                Err(broadcast::error::RecvError::Lagged(_)) => {
-                    // Remaining delta frames cannot be decoded without the lost pictures.
-                    let _ = writer.finish(last.elapsed());
-                    anyhow::bail!("recording fell behind");
-                }
-            },
-            _ = &mut stop => break,
+    writer.push(&first)?;
+    notify(Update::RecordingReady);
+    let mut last = first.arrived;
+    // Packet loss before a manual recording began must not reject its first IDR.
+    let baseline = first.lost;
+    let mut continuity = Continuity::default();
+    let mut audio = None;
+    if input.audio.is_some() {
+        match Encoder::new() {
+            Ok(codec) => audio = Some(Soundtrack::new(codec, first.arrived)),
+            Err(_) => {
+                input.audio = None;
+                notify(Update::Failed("capture.recordNoAudio"));
+            }
         }
     }
-    Ok(writer.finish(last.elapsed())?.path)
+    drop(first);
+
+    let mut lagged = false;
+    let stop = loop {
+        match input.next().await {
+            Input::Picture(frame) => {
+                // Freeze at the last intact image until an independent frame
+                // resumes the stream. Its RTP time preserves the entire gap.
+                if continuity.check(frame.lost.saturating_sub(baseline), frame.keyframe)
+                    == Decode::Skip
+                {
+                    continue;
+                }
+                writer.push(&frame)?;
+                last = frame.arrived;
+            }
+            Input::Sound(sound) => {
+                if let Some(track) = &mut audio
+                    && !track.process(sound, |bytes, ticks| writer.push_audio(bytes, ticks))?
+                {
+                    input.audio = None;
+                    audio = None;
+                    notify(Update::Failed("capture.recordNoAudio"));
+                }
+            }
+            Input::End(at) => break at,
+            Input::VideoLag => {
+                lagged = true;
+                break Instant::now();
+            }
+        }
+    };
+    if let Some(track) = audio
+        && !track.finish(stop, |bytes, ticks| writer.push_audio(bytes, ticks))?
+    {
+        notify(Update::Failed("capture.recordNoAudio"));
+    }
+    let saved = writer.finish(stop.saturating_duration_since(last))?;
+    anyhow::ensure!(!lagged, "recording fell behind");
+    Ok(Some(Update::Saved(saved.path)))
 }
 
 // One serialized queue for manual copies and background checks. Nothing is read until a

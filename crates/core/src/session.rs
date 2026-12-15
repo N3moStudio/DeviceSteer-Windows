@@ -15,6 +15,7 @@ use idevice::{
 use serde::Serialize;
 
 use crate::{
+    ConnectionDiagnostic as Diagnostic,
     devices::{Transport, mux_addr, mux_devices, transport_of},
     display::{Display, DisplayPoller},
     step,
@@ -88,17 +89,21 @@ impl Session {
                 // that reads like a dropped connection, which the daemon would keep retrying.
                 let provider = device.to_provider(mux_addr(), "devicesteer");
                 if let Some(r) = crate::devices::unsupported_in(&crate::setup::public_values(&provider).await) {
-                    bail!("{r}, so it can't be used: tell the user");
+                    return Err(anyhow::anyhow!("{r}, so it can't be used: tell the user").context(Diagnostic::UnsupportedOs));
                 }
                 let udid = device.udid.clone();
+                let transport = transport_of(&device.connection_type);
                 match Self::open_tunnel(device).await {
                     Ok(s) => Ok(s),
                     // A device that isn't set up fails somewhere along the way with an error
                     // that doesn't say why; the setup state does. The original words stay,
                     // "connection" included.
                     Err(e) => match Box::pin(crate::setup::status(Some(&udid))).await {
-                        Ok(s) if !s.ready => Err(e.context(format!("the device is not set up: {}", s.next))),
-                        _ => Err(e),
+                        Ok(s) if !s.ready => {
+                            let reason = if s.unsupported.is_some() { Diagnostic::UnsupportedOs } else { Diagnostic::SetupRequired };
+                            Err(e.context(reason).context(format!("the device is not set up: {}", s.next)))
+                        }
+                        _ => Err(e.context(Diagnostic::mux_failure(transport))),
                     },
                 }
             }
@@ -174,20 +179,15 @@ impl Session {
 
     async fn finish_remote(udid: &str, tunnel: crate::remote::RemoteTunnel, strict: bool) -> Result<Self> {
         let mut adapter = tunnel.adapter.clone();
-        let stream = step("RSD connection over the tunnel", adapter.connect(tunnel.rsd_port)).await?;
-        let rsd = step("RSD handshake", RsdHandshake::new(stream)).await?;
+        let stream = crate::remote::tunnel_step(adapter.connect(tunnel.rsd_port)).await?;
+        let rsd = crate::remote::tunnel_step(RsdHandshake::new(stream)).await?;
         let prop = |k: &str| rsd.properties.get(k).and_then(|v| v.as_string()).map(str::to_owned);
         // The pairing was matched by its advert's tag; this is the device's own word for it.
         let seen = prop("UniqueDeviceID");
-        if strict && seen.as_deref() != Some(udid) {
-            bail!("Unable to verify the selected iPhone on this network.");
-        }
-        if let Some(seen) = seen && seen != udid {
-            bail!("the device on the network is not {udid} (it says it is {seen}); run `devices` and retry");
-        }
+        verify_remote_identity(udid, seen.as_deref(), strict)?;
         let version = prop("ProductVersion").or_else(|| prop("OSVersion"));
         if let Some(r) = version.as_deref().and_then(|v| crate::devices::unsupported_reason(v, prop("DeviceClass").as_deref())) {
-            bail!("{r}, so it can't be used: tell the user");
+            return Err(anyhow::anyhow!("{r}, so it can't be used: tell the user").context(Diagnostic::UnsupportedOs));
         }
         crate::remote::remember(
             udid,
@@ -503,28 +503,32 @@ pub(crate) async fn pick_target(udid: Option<&str>) -> Result<Target> {
             return Ok(Target::Remote(u.to_string()));
         }
         if let Some(e) = mux_err {
-            return Err(e);
+            return Err(e.context(Diagnostic::UsbUnavailable));
         }
-        bail!("device {u} is not connected (no usbmuxd connection and no Wi-Fi pairing). Run `devices` to see what is");
+        bail!(Diagnostic::NoDevice);
     }
 
     let (stored, unreadable) = crate::remote::pairings();
+    let usable: Vec<&UsbmuxdDevice> = mux.iter().filter(|d| transport_of(&d.connection_type).is_some()).collect();
     let mut remote: Vec<String> = Vec::new();
     if !stored.is_empty() {
-        let adverts = crate::remote::browse(crate::remote::BROWSE_WAIT).await.unwrap_or_default();
+        let adverts = match crate::remote::browse(crate::remote::BROWSE_WAIT).await {
+            Ok(adverts) => adverts,
+            Err(e) if usable.is_empty() => return Err(e),
+            Err(_) => Vec::new(),
+        };
         let (matched, _) = crate::remote::match_adverts(adverts, &stored);
         remote = matched.into_iter().map(|(_, p)| p.udid).collect();
     }
-    let usable: Vec<&UsbmuxdDevice> = mux.iter().filter(|d| transport_of(&d.connection_type).is_some()).collect();
     remote.retain(|u| !usable.iter().any(|d| &d.udid == u));
     let mut all: Vec<String> = usable.iter().map(|d| d.udid.clone()).chain(remote.iter().cloned()).collect();
     all.sort();
     all.dedup();
     match all.len() {
-        0 if !stored.is_empty() => bail!("No saved iPhone answered. Wake and unlock it on the same Wi-Fi and retry."),
-        0 if unreadable => bail!(crate::remote::UNREADABLE),
+        0 if !stored.is_empty() => bail!(Diagnostic::WifiUnanswered),
+        0 if unreadable => bail!(Diagnostic::PairingUnreadable),
         0 => match mux_err {
-            Some(e) => Err(e),
+            Some(e) => Err(e.context(Diagnostic::UsbUnavailable)),
             None => bail!(
                 "no device is connected (usbmuxd lists none, and no Wi-Fi-paired device answers). Connect one over \
                  USB, or pair one over Wi-Fi with `devicesteer setup wifi`"
@@ -533,6 +537,16 @@ pub(crate) async fn pick_target(udid: Option<&str>) -> Result<Target> {
         1 if !remote.is_empty() => Ok(Target::Remote(all.swap_remove(0))),
         1 => Ok(Target::Mux(pick_device(mux, None)?)),
         n => bail!("{n} devices are connected; pass --udid with one of: {}", all.join(", ")),
+    }
+}
+
+/// A private address additionally requires a positive identity in the tunnel.
+/// An explicitly different phone must be refused on every route.
+fn verify_remote_identity(expected: &str, seen: Option<&str>, strict: bool) -> Result<()> {
+    match seen {
+        Some(id) if id == expected => Ok(()),
+        None if !strict => Ok(()),
+        _ => bail!(Diagnostic::IdentityMismatch),
     }
 }
 
@@ -613,6 +627,18 @@ mod tests {
         assert!(!has_usb(&mux, "A"));
         assert!(has_usb(&mux, "B"));
         assert!(!has_usb(&[], "A"));
+    }
+
+    #[test]
+    fn private_ip_requires_positive_identity_and_other_devices_are_always_refused() {
+        assert!(verify_remote_identity("selected", None, false).is_ok());
+        assert!(verify_remote_identity("selected", None, true).is_err());
+        for strict in [true, false] {
+            assert!(verify_remote_identity("selected", Some("selected"), strict).is_ok());
+            let e = verify_remote_identity("selected-id", Some("other-id"), strict).unwrap_err();
+            assert_eq!(Diagnostic::from_error(&e), Some(Diagnostic::IdentityMismatch));
+            assert!(!format!("{e:#}").contains("-id"));
+        }
     }
 
     #[test]

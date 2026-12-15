@@ -132,6 +132,7 @@ pub fn demo() -> Ui {
 pub fn run() {
     let root = std::env::args().nth(1).unwrap_or_else(|| ".".to_string());
     let lang = Catalog::load("en");
+    settings_panels(&root);
     for kind in [
         "ready",
         "live",
@@ -236,5 +237,49 @@ pub fn run() {
             }
         }
         c.p.save_png(format!("{root}/Rust-{kind}.png")).unwrap();
+    }
+}
+
+fn settings_panels(root: &str) {
+    use crate::{preferences::Preferences, settings::*};
+    let mut chart = Chart::default();
+    for n in 0..46 {
+        let t = n as f32;
+        chart.push(
+            Some(
+                2.3 + 0.57 * (t * 0.58).sin()
+                    + 0.4 * (t * 1.91).cos()
+                    + if n == 20 { 1.7 } else { 0. },
+            ),
+            Some(132. + t * 1.05 + 8. * (t * 0.3).sin() + 2. * (t * 2.9).cos()),
+            Some(59.8),
+        );
+    }
+    for (name, page) in [
+        ("performance", Page::Performance),
+        ("sound", Page::Sound),
+        ("connection", Page::Connection),
+    ] {
+        let mut ui = demo();
+        let mut prefs = Preferences::read(&serde_json::Value::Null);
+        if page == Page::Connection {
+            ui.devices[0].transports.clear();
+        } else {
+            ui.mode = Mode::Live;
+            ui.connected = Some(Transport::Wifi);
+            ui.live_codec = Some("HEVC · D3D11 VP");
+            prefs.record_audio = true;
+        }
+        let mut c = Canvas::new((W * 1.5) as u32, (H * 1.5) as u32, 1.5);
+        Panel {
+            ui: &ui,
+            prefs,
+            bluetooth: false,
+            page,
+            focus: None,
+            chart: &chart,
+        }
+        .paint(&mut c);
+        c.p.save_png(format!("{root}/Settings-{name}.png")).unwrap();
     }
 }

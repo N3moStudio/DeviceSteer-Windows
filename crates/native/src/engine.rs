@@ -9,7 +9,7 @@ use crate::{
     ui::Playback,
     video,
 };
-use anyhow::{Result, bail};
+use anyhow::{Context, Result, bail};
 use devicesteer_core::{
     self as ds, Button, Controller, Display, DisplayPoller, FrameStream, MediaMode, Session,
     SetupStep, TouchPhase, setup,
@@ -29,7 +29,7 @@ pub enum Event {
     Paired,
     WaitingWifi,
     Nearby(String),
-    Offline(String),
+    Offline(String, ds::ConnectionDiagnostic),
     Restart,
     Paused(bool),
     Transport(ds::Transport),
@@ -44,6 +44,7 @@ pub enum Event {
     Playing,
     Attach(video::Attach),
     Picture(Mailbox),
+    ConnectionFailed(ds::ConnectionDiagnostic),
     Error(String),
     Done,
 }
@@ -59,6 +60,8 @@ pub enum Input {
     Zoom(ZoomBatch),
     Dim(bool),
     Audio(bool),
+    StartRecording { audio: bool },
+    RestartAndRecord { audio: bool },
     Capture(Command),
     ControlCenter,
     Notifications,
@@ -97,7 +100,7 @@ pub fn listen(udid: String, notify: Notify) -> Option<oneshot::Sender<()>> {
                         biased;
                         _ = &mut cancel => return,
                         nearby = watch_wifi(windows, |wait| ds::wifi_answer(&udid,wait)) => {
-                            if nearby.is_some() {
+                            if nearby.is_ok() {
                                 notify(Event::Nearby(udid.clone()));
                                 return;
                             }
@@ -118,20 +121,25 @@ pub fn listen(udid: String, notify: Notify) -> Option<oneshot::Sender<()>> {
 async fn watch_wifi<T, F: Future<Output = Result<Option<T>>>>(
     windows: [Duration; 4],
     mut find: impl FnMut(Duration) -> F,
-) -> Option<T> {
+) -> std::result::Result<T, ds::ConnectionDiagnostic> {
+    let mut failure = ds::ConnectionDiagnostic::WifiUnanswered;
     for window in windows {
         let end = tokio::time::Instant::now() + window;
         // Give discovery a chance to return a partial (IPv6-only) result
         // at its own deadline, before the outer watchdog cancels the query.
         let budget = window.saturating_sub((window / 10).min(Duration::from_millis(100)));
-        if let Ok(Ok(Some(answer))) = tokio::time::timeout_at(end, find(budget)).await {
-            return Some(answer);
-        }
+        failure = match tokio::time::timeout_at(end, find(budget)).await {
+            Ok(Ok(Some(answer))) => return Ok(answer),
+            Ok(Ok(None)) => ds::ConnectionDiagnostic::WifiUnanswered,
+            Ok(Err(e)) => ds::ConnectionDiagnostic::from_error(&e)
+                .unwrap_or(ds::ConnectionDiagnostic::WifiDiscoveryFailed),
+            Err(_) => ds::ConnectionDiagnostic::WifiDiscoveryFailed,
+        };
         if tokio::time::Instant::now() < end {
             tokio::time::sleep_until(end).await;
         }
     }
-    None
+    Err(failure)
 }
 
 pub struct Worker {
@@ -170,7 +178,10 @@ impl Worker {
                 unsafe { RoUninitialize() };
             }
             if let Err(e) = result {
-                notify(Event::Error(format!("{e:#}")));
+                match ds::ConnectionDiagnostic::from_error(&e) {
+                    Some(reason) => notify(Event::ConnectionFailed(reason)),
+                    None => notify(Event::Error(format!("{e:#}"))),
+                }
             }
             notify(Event::Done);
         });
@@ -193,12 +204,6 @@ impl Drop for Worker {
             let _ = t.join();
         }
     }
-}
-
-/// Requests for a new recording intentionally restart video (PITFALLS #28).
-enum End {
-    Stop,
-    Record,
 }
 
 #[derive(Default)]
@@ -265,7 +270,7 @@ async fn run(
                         },
                     }
                 }) =>
-                    result.map_err(anyhow::Error::from).and_then(|s| s),
+                    result.context(ds::ConnectionDiagnostic::ConnectionTimedOut).and_then(|s| s),
             };
             let mut controller = None;
             let outcome = match opened {
@@ -288,12 +293,18 @@ async fn run(
                             _ = &mut cancel => return Ok(()),
                             seen = watch_wifi(windows, |wait| ds::wifi_answer(&id,wait)) => seen,
                         };
-                        if let Some(answer) = seen {
-                            returning = Some(answer);
-                            continue;
+                        match seen {
+                            Ok(answer) => {
+                                returning = Some(answer);
+                                continue;
+                            }
+                            Err(reason) => {
+                                notify(Event::Offline(id, reason));
+                                return Ok(());
+                            }
                         }
                     }
-                    notify(Event::Offline(id));
+                    notify(Event::Offline(id, ds::ConnectionDiagnostic::WifiUnanswered));
                     return Ok(());
                 }
                 Err(e) => Err(e),
@@ -304,13 +315,7 @@ async fn run(
             }
             let delay = match &outcome {
                 Ok(End::Stop) => None,
-                Ok(End::Record) => {
-                    retries = Retries {
-                        viewed: true,
-                        used: 0,
-                    };
-                    Some(Duration::ZERO)
-                }
+                Ok(End::RestartAndRecord) => Some(Duration::ZERO),
                 Err(_) => {
                     retries.after_failure(started.elapsed(), state.presented.map(|at| at.elapsed()))
                 }
@@ -330,7 +335,7 @@ async fn run(
                     .as_ref()
                     .is_err_and(|e| e.is::<ds::WifiUnanswered>())
                 {
-                    notify(Event::Offline(id));
+                    notify(Event::Offline(id, ds::ConnectionDiagnostic::WifiUnanswered));
                     return Ok(());
                 }
                 return outcome.map(|_| ());
@@ -659,6 +664,26 @@ impl Input {
     }
 }
 
+enum End {
+    Stop,
+    RestartAndRecord,
+}
+
+fn soundtrack(
+    media: &mut ds::MediaSession,
+    enabled: bool,
+    notify: &Notify,
+) -> Option<tokio::sync::broadcast::Receiver<ds::MediaPacket>> {
+    if !enabled {
+        return None;
+    }
+    if !media.has_audio() {
+        notify(Event::Failed("capture.recordNoAudio"));
+        return None;
+    }
+    Some(media.subscribe())
+}
+
 async fn watch(
     c: &mut Controller,
     rx: &mut mpsc::Receiver<(usize, usize, Input)>,
@@ -700,8 +725,13 @@ async fn watch(
     };
     let sid = media.session_token();
     let (stream, frames) = FrameStream::native(media);
+    let mut rotation = display.rotation;
+    let mut record_retry = None;
     if options.auto {
-        cap.auto_record(&stream, display.rotation);
+        let soundtrack = soundtrack(media, options.record_audio, &notify);
+        if cap.start_record(&stream, rotation, soundtrack) {
+            record_retry = Some(Instant::now() + Duration::from_millis(1500));
+        }
         // A reconnect after interruption must not silently start a new recording.
         options.auto = false;
     }
@@ -712,6 +742,10 @@ async fn watch(
         edge: options.edge,
         fps: options.fps,
         processor: options.processor,
+        tune_gpu: options.tune_gpu
+            && backend == Playback::Auto
+            && !options.processor
+            && !options.direct,
         direct: options.direct,
         adaptive: options.adaptive && options.fps == 0,
     };
@@ -809,6 +843,7 @@ async fn watch(
                     gesture.reset();
                     if c.touching() { c.touch(Up, None).await?; }
                     size = d.size();
+                    rotation = d.rotation;
                     if c.set_display(d.clone()).await? { bail!("Display changed. Reconnect to resume.") }
                     // Delayed taps still carry their old coordinate space.
                     // Mark them stale before notifying the UI (PITFALLS #27).
@@ -825,6 +860,12 @@ async fn watch(
                     options.audio = false;
                     notify(Event::Audio(None));
                     notify(Event::Failed("p4.noAudio"));
+                }
+                _ = deadline(record_retry) => {
+                    record_retry = None;
+                    if cap.awaiting_keyframe() && let (Some(ssrc), Some(media)) = (stream.ssrc(), c.media_mut()) {
+                        let _ = timeout(Duration::from_millis(300), media.request_keyframe(ssrc)).await;
+                    }
                 }
                 _ = deadline(gesture.deadline) => gesture.step(c).await?,
                 cmd = rx.recv() => {
@@ -864,9 +905,25 @@ async fn watch(
                                 let at = point.filter(|&p| issued == revision && gesture.drag(p));
                                 if gesture.right_up() { c.touch(Up, at).await?; }
                             }
-                            Input::Capture(Command::Record(true)) => {
-                                options.auto = true;
-                                return Ok(End::Record);
+                            Input::RestartAndRecord { audio } => {
+                                // Explicit, one-time fallback for devices that ignore PLI/FIR.
+                                // Never entered by F4, a timeout or a dropped video packet.
+                                options.record_audio=audio;
+                                options.auto=true;
+                                return Ok(End::RestartAndRecord);
+                            }
+                            Input::StartRecording { audio } => {
+                                // Subscribe first so even the immediate response to a refresh
+                                // request can start the file. Never reopen the viewing session.
+                                if let Some(media) = c.media_mut() {
+                                    let soundtrack = soundtrack(media,audio,&notify);
+                                    if cap.start_record(&stream, rotation, soundtrack) {
+                                        record_retry = Some(Instant::now() + Duration::from_millis(1500));
+                                        if let Some(ssrc) = stream.ssrc() {
+                                            let _ = timeout(Duration::from_millis(300), media.request_keyframe(ssrc)).await;
+                                        }
+                                    }
+                                }
                             }
                             Input::Capture(command) => cap.execute(c, command).await,
                             Input::Dim(on) => {
@@ -988,7 +1045,8 @@ mod tests {
             Input::Dim(true),
             Input::Switcher,
             Input::Capture(Command::Sync(true)),
-            Input::Capture(Command::Record(true)),
+            Input::StartRecording { audio: true },
+            Input::RestartAndRecord { audio: true },
             Input::Capture(Command::Screenshot),
             Input::Capture(Command::Send),
             Input::Zoom(ZoomBatch::default()),
@@ -1011,19 +1069,26 @@ mod tests {
             })
         })
         .await;
-        assert_eq!(result, Some(42));
+        assert_eq!(result, Ok(42));
         assert_eq!(calls, 3);
         assert!(started.elapsed() >= windows[0] * 2);
         let mut calls = 0;
-        assert!(
+        assert_eq!(
             watch_wifi(windows, |_| {
                 calls += 1;
                 std::future::ready(Ok(None::<u8>))
             })
-            .await
-            .is_none()
+            .await,
+            Err(ds::ConnectionDiagnostic::WifiUnanswered)
         );
         assert_eq!(calls, 4);
+        assert_eq!(
+            watch_wifi(windows, |_| std::future::ready(Err::<Option<u8>, _>(
+                anyhow::anyhow!("adapter asleep")
+            )))
+            .await,
+            Err(ds::ConnectionDiagnostic::WifiDiscoveryFailed)
+        );
     }
 
     #[tokio::test]
@@ -1036,7 +1101,7 @@ mod tests {
             std::future::ready(Ok(Some(String::from("matching phone"))))
         })
         .await;
-        assert_eq!(answer.as_deref(), Some("matching phone"));
+        assert_eq!(answer.as_deref(), Ok("matching phone"));
         assert_eq!(probes, 1);
     }
 

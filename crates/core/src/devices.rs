@@ -1,13 +1,13 @@
 //! Device discovery through usbmuxd.
 
-use anyhow::{Result, bail};
+use anyhow::{Context, Result, bail};
 use idevice::{
     IdeviceError,
     usbmuxd::{Connection, UsbmuxdAddr, UsbmuxdConnection, UsbmuxdDevice},
 };
 use serde::Serialize;
 
-use crate::{STEP_TIMEOUT, setup::SetupStep, step};
+use crate::{ConnectionDiagnostic, Discovery, STEP_TIMEOUT, setup::SetupStep, step};
 
 /// How a device is reachable through usbmuxd.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -182,6 +182,9 @@ pub struct DeviceList {
     /// At least one local pairing could not be read. Existing files are left in place.
     #[serde(skip)]
     pub wifi_unreadable: bool,
+    /// A failed lookup is distinct from a completed search with no answer.
+    #[serde(skip)]
+    pub discovery: Discovery,
 }
 
 /// Every device usbmuxd lists, with what lockdown says about it, and every device paired over
@@ -245,30 +248,27 @@ async fn discover(viewer: bool) -> Result<DeviceList> {
     // pairing it could find.
     let adverts = async {
         if stored.is_empty() {
-            Vec::new()
+            Ok(Vec::new())
         } else if viewer && stored.len() == 1 {
             // A reply from the only paired phone completes the search immediately.
             crate::remote::find(crate::remote::BROWSE_WAIT, &stored[0])
                 .await
-                .unwrap_or_default()
-                .into_iter()
-                .collect()
+                .map(|answer| answer.into_iter().collect())
         } else {
-            crate::remote::browse(crate::remote::BROWSE_WAIT)
-                .await
-                .unwrap_or_default()
+            crate::remote::browse(crate::remote::BROWSE_WAIT).await
         }
     };
     let mux = async {
         if viewer && (!stored.is_empty() || wifi_unreadable) {
             // A stalled Apple Devices probe must not hide saved Wi-Fi phones indefinitely.
-            tokio::time::timeout(STEP_TIMEOUT, list_mux_devices()).await?
+            tokio::time::timeout(STEP_TIMEOUT, list_mux_devices(viewer)).await?
         } else {
-            list_mux_devices().await
+            list_mux_devices(viewer).await
         }
     };
     let (mut list, adverts) = tokio::join!(mux, adverts);
-    let (matched, _) = crate::remote::match_adverts(adverts, &stored);
+    let discovery = Discovery { wifi_failed: adverts.is_err(), usb_failed: list.is_err() };
+    let (matched, _) = crate::remote::match_adverts(adverts.unwrap_or_default(), &stored);
     let mut usbmuxd_missing = None;
     if let Err(e) = &list {
         // No usbmuxd at all (Windows without Apple's device support): not a failure of the list,
@@ -281,7 +281,7 @@ async fn discover(viewer: bool) -> Result<DeviceList> {
             list = Ok(Vec::new());
         }
     }
-    let mut list = list?;
+    let mut list = list.context(ConnectionDiagnostic::UsbUnavailable)?;
     for (_, p) in matched {
         match list.iter_mut().find(|i| i.udid == p.udid) {
             Some(info) => {
@@ -301,6 +301,7 @@ async fn discover(viewer: bool) -> Result<DeviceList> {
         usbmuxd_missing,
         wifi_saved,
         wifi_unreadable,
+        discovery,
     })
 }
 
@@ -323,7 +324,7 @@ pub(crate) fn remote_info(p: crate::remote::Pairing) -> DeviceInfo {
     }
 }
 
-async fn list_mux_devices() -> Result<Vec<DeviceInfo>> {
+async fn list_mux_devices(viewer: bool) -> Result<Vec<DeviceInfo>> {
     let raw = mux_devices().await?;
     let mut out: Vec<(DeviceInfo, UsbmuxdDevice)> = Vec::new();
     for d in raw {
@@ -372,6 +373,9 @@ async fn list_mux_devices() -> Result<Vec<DeviceInfo>> {
                 info.device_class = s("DeviceClass");
                 info.os_version = s("ProductVersion");
                 info.build_version = s("BuildVersion");
+            }
+            Err(_) if viewer => {
+                info.error = Some(ConnectionDiagnostic::mux_failure(info.transports.first().copied()).to_string());
             }
             Err(e) => info.error = Some(e.to_string()),
         }
@@ -445,6 +449,56 @@ mod tests {
         assert_eq!(online[1].transports, [Transport::Wifi]);
         assert_eq!(online[2].udid, "late");
         assert!(online[2].transports.is_empty());
+    }
+
+    #[test]
+    fn failed_discovery_and_no_reply_give_distinct_advice_for_the_selected_phone() {
+        use ConnectionDiagnostic::*;
+        let mut usb = device("cable");
+        usb.transports = vec![Transport::Usb];
+        let mut list = DeviceList {
+            devices: vec![usb, device("online")],
+            usbmuxd_missing: None,
+            wifi_saved: vec!["offline".into(), "online".into()],
+            wifi_unreadable: false,
+            discovery: Discovery::default(),
+        };
+        add_saved(&mut list.devices, std::iter::once(device("offline")));
+        assert_eq!(list.diagnostic(0), UsbFound);
+        assert_eq!(list.diagnostic(1), WifiFound);
+        assert_eq!(list.diagnostic(2), WifiUnanswered);
+        list.discovery.wifi_failed = true;
+        assert_eq!(list.diagnostic(0), UsbFound);
+        assert_eq!(list.diagnostic(1), WifiFound);
+        assert_eq!(list.diagnostic(2), WifiDiscoveryFailed);
+        list.discovery.wifi_failed = false;
+        list.wifi_saved.push("cable".into());
+        assert_eq!(list.diagnostic(0), WifiSaved);
+        list.devices[0].error = Some("private Apple driver message".into());
+        assert_eq!(list.diagnostic(0), UsbConnectionFailed);
+        assert!(!list.diagnostic(0).to_string().contains("private Apple"));
+    }
+
+    #[test]
+    fn discovery_keeps_unreadable_records_distinct_from_missing_usb_support() {
+        use ConnectionDiagnostic::*;
+        let mut list = DeviceList {
+            devices: Vec::new(),
+            usbmuxd_missing: None,
+            wifi_saved: Vec::new(),
+            wifi_unreadable: false,
+            discovery: Discovery::default(),
+        };
+        assert_eq!(list.diagnostic(0), NoDevice);
+        list.discovery.usb_failed = true;
+        assert_eq!(list.diagnostic(0), UsbUnavailable);
+        list.wifi_unreadable = true;
+        assert_eq!(list.diagnostic(0), PairingUnreadable);
+        list.wifi_saved.push("offline-id".into());
+        add_saved(&mut list.devices, std::iter::once(device("offline-id")));
+        assert_eq!(list.diagnostic(0), WifiUnanswered);
+        list.devices.clear();
+        assert_eq!(serde_json::to_string(&list).unwrap(), r#"{"devices":[]}"#);
     }
 
     #[test]

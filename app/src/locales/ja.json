@@ -1,4 +1,7 @@
 {
+  "p12.settings": "設定とパフォーマンス",
+  "p12.tune": "GPUの自動最適化",
+  "p12.recordAudio": "録画にiPhoneの音声を含める",
   "p10.btForget": "優先オーディオデバイスの設定を解除",
   "p10.btPreferred": "優先",
   "p10.btForgotten": "オーディオの優先設定を解除しました",
@@ -61,9 +64,9 @@
   "p4.audio": "iPhoneの音声をPCで再生",
   "p4.noAudio": "iPhoneの音声を利用できません",
   "p4.shot": "スクリーンショットを保存",
-  "p4.record": "ビデオを録画（音声なし）",
+  "p4.record": "ビデオを録画",
   "p4.end": "録画を停止",
-  "p4.auto": "接続時に録画（音声なし）",
+  "p4.auto": "接続時に録画",
   "p4.clipboard": "クリップボード",
   "p4.send": "iPhoneにコピー",
   "p4.receive": "PCにコピー",
@@ -101,6 +104,8 @@
   "capture.clipboardError": "コピーできませんでした。非公開に設定されていないテキストまたは画像をお試しください。",
   "capture.syncError": "クリップボードの同期が停止しました。もう一度お試しください。",
   "capture.screenshotError": "スクリーンショットを保存できませんでした。",
+  "capture.recordNoAudio": "音声を取得できないため、映像のみを録画します。",
+  "capture.recordTimeout": "キーフレームを受信できませんでした。もう一度録画してください。",
   "capture.recordError": "録画を保存できませんでした。",
 
   "native.back": "戻る",

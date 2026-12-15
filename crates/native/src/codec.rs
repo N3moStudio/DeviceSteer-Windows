@@ -2,7 +2,9 @@
 //! dedicated blocking thread, never in the window procedure or the device runtime.
 use crate::{
     engine::{Event, Notify},
-    picture::{Adaptive, Continuity, Decode, Mailbox, Picture, output_size},
+    picture::{
+        Adaptive, Continuity, ConversionTrial, Decode, Mailbox, Picture, TrialStep, output_size,
+    },
 };
 use anyhow::{Context, Result, bail, ensure};
 use devicesteer_core::{Display, Frame};
@@ -25,12 +27,14 @@ pub struct Options {
     pub adaptive: bool,
     pub processor: bool,
     pub direct: bool,
+    pub tune_gpu: bool,
 }
 type Open = unsafe extern "C" fn(i32) -> *mut c_void;
 type Close = unsafe extern "C" fn(*mut c_void);
 type Dimensions = unsafe extern "C" fn(*mut c_void, *mut i32, *mut i32);
 type SendPacket = unsafe extern "C" fn(*mut c_void, *const u8, i32) -> i32;
 type Render = unsafe extern "C" fn(*mut c_void, i32, i32, i32, i32, *mut u8, i32, usize) -> i32;
+type SetProcessor = unsafe extern "C" fn(*mut c_void, i32);
 type Present = unsafe extern "C" fn(*mut c_void, i32, i32, i32, i32) -> *mut c_void;
 struct Library(HMODULE);
 impl Drop for Library {
@@ -47,6 +51,7 @@ struct Decoder {
     dimensions: Dimensions,
     send: SendPacket,
     render: Render,
+    trial: Option<(SetProcessor, ConversionTrial)>,
     present: Option<Present>,
     bound: Option<IDXGISwapChain1>,
     ctx: *mut c_void,
@@ -59,7 +64,7 @@ impl Drop for Decoder {
     }
 }
 impl Decoder {
-    fn new(gpu: bool, processor: bool, direct: bool) -> Result<Self> {
+    fn new(gpu: bool, options: Options) -> Result<Self> {
         let path = std::env::current_exe()?.with_file_name("DeviceSteerHEVC.dll");
         // Dynamic entry points match the exported C signatures in codec/decoder.c.
         // The library stays resident until ds_close returns.
@@ -86,14 +91,27 @@ impl Decoder {
             let send = get!("ds_send", SendPacket);
             let render = get!("ds_render", Render);
             // Preserve compatibility with a replaceable Preview 8 decoder.
-            let present = if gpu && direct {
+            let present = if gpu && options.direct {
                 GetProcAddress(lib.0, s!("ds_present")).map(|f| {
                     std::mem::transmute::<unsafe extern "system" fn() -> isize, Present>(f)
                 })
             } else {
                 None
             };
-            let ctx = open(if gpu && (processor || present.is_some()) {
+            // Auto starts with ordinary D3D11 readback. Old, replaceable
+            // decoders without the switch keep that path for the session.
+            let trial = if gpu && options.tune_gpu && !options.processor && !options.direct {
+                GetProcAddress(lib.0, s!("ds_set_processor")).map(|f| {
+                    let set = std::mem::transmute::<
+                        unsafe extern "system" fn() -> isize,
+                        SetProcessor,
+                    >(f);
+                    (set, ConversionTrial::default())
+                })
+            } else {
+                None
+            };
+            let ctx = open(if gpu && (options.processor || present.is_some()) {
                 2
             } else {
                 i32::from(gpu)
@@ -106,6 +124,7 @@ impl Decoder {
                 dimensions,
                 send,
                 render,
+                trial,
                 present,
                 bound: None,
                 ctx,
@@ -164,6 +183,7 @@ impl Decoder {
         &mut self,
         display: &Display,
         edge: usize,
+        hardware: bool,
         mailbox: &Mailbox,
         notify: &Notify,
     ) -> Result<Picture> {
@@ -200,6 +220,11 @@ impl Decoder {
         self.present = None;
         self.bound = None;
         picture.pixels.resize(w * h + 16, 0);
+        // Measure synchronous transfer, scaling and color conversion only.
+        let trial = self
+            .trial
+            .as_mut()
+            .map(|(set, trial)| (*set, trial, Instant::now()));
         let code = unsafe {
             (self.render)(
                 self.ctx,
@@ -214,6 +239,20 @@ impl Decoder {
         };
         ensure!(code >= 0, "HEVC ds_render ({code})");
         picture.processor = code == 1;
+        if let Some((set, trial, start)) = trial {
+            let step = trial.sample((w, h), hardware, picture.processor, start.elapsed());
+            // Keep the D3D11 label stable until the processor wins.
+            picture.processor = step == TrialStep::KeepProcessor;
+            match step {
+                TrialStep::Collect => {}
+                TrialStep::TryProcessor => unsafe { set(self.ctx, 1) },
+                TrialStep::KeepProcessor => self.trial = None,
+                TrialStep::UseCpu => {
+                    unsafe { set(self.ctx, 0) };
+                    self.trial = None;
+                }
+            }
+        }
         Ok(picture)
     }
 }
@@ -224,8 +263,7 @@ pub fn pump(
     gpu: bool,
     options: Options,
 ) -> Result<()> {
-    let mut decoder = Decoder::new(gpu, options.processor, options.direct)
-        .or_else(|_| Decoder::new(false, false, false))?;
+    let mut decoder = Decoder::new(gpu, options).or_else(|_| Decoder::new(false, options))?;
     let mailbox = Mailbox::default();
     let runtime = tokio::runtime::Handle::current();
     let mut continuity = Continuity::default();
@@ -278,7 +316,7 @@ pub fn pump(
                     if pending.take().is_some() {
                         dropped += 1;
                     }
-                    decoder = Decoder::new(false, false, false)?;
+                    decoder = Decoder::new(false, options)?;
                     decoder.decode(&f)?
                 }
                 result => result?,
@@ -301,12 +339,14 @@ pub fn pump(
         let start = Instant::now();
         let first = last.replace(start).is_none();
         let previous = decoder.bound.as_ref().map(Interface::as_raw);
-        let mut picture = match decoder.render(&display, options.edge, &mailbox, &notify) {
+        let tuning = decoder.trial.is_some();
+        let mut picture = match decoder.render(&display, options.edge, mode == 2, &mailbox, &notify)
+        {
             Err(_) if mode == 2 && f.keyframe => {
-                decoder = Decoder::new(false, false, false)?;
+                decoder = Decoder::new(false, options)?;
                 mode = decoder.decode(&f)?;
                 ensure!(mode > 0, "HEVC software fallback");
-                decoder.render(&display, options.edge, &mailbox, &notify)?
+                decoder.render(&display, options.edge, false, &mailbox, &notify)?
             }
             result => result?,
         };
@@ -316,6 +356,7 @@ pub fn pump(
         let rebound = previous != decoder.bound.as_ref().map(Interface::as_raw);
         if !first
             && !rebound
+            && !tuning
             && let Some(pacing) = &mut adaptive
         {
             pacing.converted(start.elapsed());

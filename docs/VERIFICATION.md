@@ -1,6 +1,14 @@
-# Preview 11 verification
+# Preview 12 verification
 
 Local testing used Linux x86-64, a Windows x64 build under Wine, and Windows cross-compilers. No physical iPhone or Windows laptop was attached. See [GitHub Actions](https://github.com/N3moStudio/DeviceSteer-Windows/actions) for the native Windows jobs for each commit.
+
+## Preview 12 changes
+
+- The recording tests use synthetic packets. The x64 worker under Wine wrote 48 HEVC frames and 94 AAC-LC packets. FFmpeg decoded the MP4, and the tracks started at zero with end times within one 48 kHz sample of each other. A leading pause, left channel, gap and right channel were verified. Turning audio off and using the older DLL both produced playable video-only files.
+- Additional tests cover cancellation before the first independent frame, frame timeouts, stereo packing, dropped audio and a sender clock reset. The MP4 tests check track time bases, orientation and seek points across interleaved audio chunks.
+- Simulated conversion times check the automatic GPU decision, including slower hardware paths and inconclusive trials. This does not predict Snapdragon performance.
+- Settings tests exercise keyboard and pointer targets at four scales, the bounded history, disabled options, and a Windows message-only window for tab, hide, show and close events. The checked-in screenshots use generated sample data.
+- Discovery tests separate an unanswered request from failed browsing, validate the selected saved identity and preserve a typed reason without exposing connection details.
 
 ## Preview 11 changes
 
@@ -34,25 +42,27 @@ Motion time runs from the first movement to the last scheduled movement. It excl
 
 | Check | Result |
 | --- | --- |
-| Linux Rust tests | 134 core and 83 viewer tests passed |
-| Windows x64 under Wine | 134 core and 90 viewer tests passed |
+| Linux Rust tests | 140 core and 98 viewer tests passed |
+| Windows x64 under Wine | 140 core and 107 viewer tests passed |
 | ARM64 Windows Clippy | Passed for all targets with warnings denied |
 | Synthetic HEVC | 60 frames passed with 8-bit and 10-bit input, cropping, scaling, flush and buffer guards |
 | Windows x64 decoder DLL under Wine | With software decoding, Direct GPU display returned unavailable. The same 1320 × 2868 visible frame rendered successfully into memory. |
 | AAC-ELD | Left, right and silent fixtures passed |
 | Pairing compatibility | A synthetic pairing serialized by the Preview 8 library was read by the updated library. Its identifier, public key, corresponding signing key and discovery identity matched. |
-| Offline layouts | All 13 rendered sample screens match Preview 10 byte for byte. Minimum-size button tests cover all ten locales. Native menus require Windows. |
+| Offline layouts | The renderer generated 13 viewer screens and three settings views. Minimum-size button tests cover all ten locales. Native menus require Windows. |
 | Dependency audit | [One unresolved advisory](../SECURITY.md) across 252 lockfile entries. No advisories suppressed. |
 | Publication checks | actionlint passed. Gitleaks found no known secret patterns in the source directory. |
 
 ## Checks to repeat on hardware
 
-1. Install over Preview 10 and verify the selected device and settings survive. Follow the [installer checklist](../installer/README.md) for uninstall tests.
+1. Install over Preview 11 and verify the selected device and settings survive. Follow the [installer checklist](../installer/README.md) for uninstall tests.
 2. In Settings on an unlocked phone, scroll one notch, reverse several times and make a slow two-finger drag. Check for accidental taps, missed movements and motion after release. Repeat over USB and Wi-Fi. In Photos, hold Ctrl and rotate the wheel for a second, then switch away and check that zoom stops.
 3. Use [the measurement procedure](../BUILDING.md#measure-the-viewer-on-windows) for the same static, scrolling, resizing and minimized cases. Compare the default path and **Direct GPU display** at the same resolution. Check the codec label, colors, rotation, rounded corners, keyboard focus and a static screen immediately after restoring.
 4. Wake a saved phone after more than a minute and confirm discovery leaves the viewer idle. Choose Reconnect while the phone is asleep, then unlock it on the same Wi-Fi. Verify that viewing starts without a new code. Repeat with Cancel and confirm viewing stays off.
 5. Test Bluetooth with a working device and an unavailable device. Confirm failed connections preserve the previous audio setting. Test a local video and select the PC as the iPhone media output. Check that recordings finish normally when closing the viewer.
-6. Check the **F2 → Updates** status on Windows with and without network access. Verify startup checking remains off until explicitly enabled.
+6. With a local clip playing, enable **Include iPhone audio**, disable speaker duplication and press F4. Verify the viewer keeps its connection, press F4 again, then play the file and check speech synchronization. If the dot stays amber for six seconds, try **Restart & record** and confirm the next session has automatic recording off. Repeat with a silent clip.
+7. Compare the default GPU decision with both fixed conversion modes under the same load. Check the settings window at laptop and external monitor scaling and make sure keyboard input stays local while it has focus.
+8. Check the **F2 → All tools → Updates** status on Windows with and without network access. Verify startup checking remains off until explicitly enabled.
 
 Direct GPU display is experimental and disabled by default. The software fallback check does not exercise a hardware swap chain. No end-to-end CPU, memory, battery, input latency or audio routing improvement has been measured on a Snapdragon laptop.
 

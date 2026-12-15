@@ -2,7 +2,7 @@
 
 Mirror a paired iPhone in a resizable Windows window and control it with a mouse, trackpad or keyboard. The viewer is written in Rust and uses Win32. Native builds are available for Windows 11 on Arm and for Intel or AMD PCs.
 
-**Preview 11** is an independent, community-maintained adaptation of [DeviceSteer by Sunghyun Kim](https://github.com/sunghyun-k/devicesteer/tree/5faf52bcc319f999dbe7baa90d6944480d476c94). The Windows viewer, installer and release process in this repository are separate from the original project. This preview is unaffiliated with Apple and the upstream project.
+**Preview 12** is an independent, community-maintained adaptation of [DeviceSteer by Sunghyun Kim](https://github.com/sunghyun-k/devicesteer/tree/5faf52bcc319f999dbe7baa90d6944480d476c94). The Windows viewer, installer and release process in this repository are separate from the original project. This preview is unaffiliated with Apple and the upstream project.
 
 <p>
   <img src="docs/images/viewer.png" width="265" alt="Compact viewer with a synthetic Calculator screen and phone controls">
@@ -11,14 +11,21 @@ Mirror a paired iPhone in a resizable Windows window and control it with a mouse
 
 *These examples use the viewer's offline renderer and sample data.*
 
-## New in Preview 11
+## New in Preview 12
 
-- When a saved iPhone answers during **Reconnect**, the viewer uses that reply to connect. It checks the current pairing again and still verifies the iPhone before viewing. Passive discovery never starts a session.
-- **Ctrl + wheel** can zoom while the wheel is moving. A busy connection keeps at most one pending zoom behind the current pinch.
-- On a still screen the viewer releases a spare image buffer after a few seconds. At 1320 × 2868 the allocation is about 14.4 MiB. The displayed image remains available.
-- During video recovery, you can stop recording, disable clipboard sync, turn off duplicate audio and restore brightness.
+- **F4** requests a fresh frame without interrupting the live view. If the phone ignores both requests, Settings offers a one-time **Restart & record** fallback.
+- **F2 → Recording & sound → Include iPhone audio** adds optional stereo audio to MP4s. Laptop playback and recording are independent. Both audio switches default to off.
+- **F2 → Performance** displays live CPU and memory graphs. Automatic GPU tuning measures conversion time on up to 12 ordinary frames. Explicit decoder and GPU preferences still take priority.
+- **F2 → Connection** shows the last discovery or connection result, whether the phone has a saved pairing and a suggested next step. A missing reply alone does not mean the pairing was lost.
 
-For an optional experiment, stop viewing, select **F2 → Performance → Direct GPU display**, then reconnect. **HEVC · D3D11 Direct** confirms the new path is active. Keep it off if you see driver or color issues. See the [viewer guide](crates/native/README.md#picture-quality-and-battery) for performance measurements and recovery.
+<p>
+  <img src="docs/images/performance.png" width="355" alt="Performance tab with sample CPU and memory graphs">
+  <img src="docs/images/recording.png" width="355" alt="Recording and laptop audio settings">
+</p>
+
+*Offline renders with simulated readings and example settings.*
+
+For an optional experiment, stop viewing, select **F2 → All tools → Performance → Direct GPU display**, then reconnect. **HEVC · D3D11 Direct** confirms the new path is active. Keep it off if you see driver or color issues. See the [viewer guide](crates/native/README.md#picture-quality-and-battery) for performance measurements and recovery.
 
 ## Get started
 
@@ -36,16 +43,16 @@ For an optional experiment, stop viewing, select **F2 → Performance → Direct
 | Scroll or pinch | Mouse wheel or two fingers, Ctrl + wheel to zoom |
 | Type | Click a text field. Escape releases the keyboard |
 | Move a phone-only window | F11, then Alt + left-drag |
-| Show tools or toggle always on top | F2 or F10 |
+| Settings, All tools, always on top | F2, middle-click, F10 |
 | Open Control Center or Notification Center | F12 or Shift + F12 |
-| Capture a screenshot or start a silent recording | F3 or F4 |
+| Capture a screenshot or toggle MP4 recording | F3 or F4 |
 
-The full-resolution preview uses the incoming image dimensions. Try a smaller preview or Battery saver under **F2 → Performance** if your PC is busy. The [viewer guide](crates/native/README.md) covers clipboard sharing, file transfers, audio and keyboard shortcuts. The [connection guide](crates/native/CONNECTIVITY.md) covers hotspot and private network experiments.
+The full-resolution preview uses the incoming image dimensions. Try a smaller preview in **F2 → Performance** or Battery saver in **All tools → Performance** if your PC is busy. The [viewer guide](crates/native/README.md) covers clipboard sharing, file transfers, audio and keyboard shortcuts. The [connection guide](crates/native/CONNECTIVITY.md) covers hotspot and private network experiments.
 
 ### Limits and privacy
 
 - Keep the phone nearby and unlocked for control. Protected content may be blank. Developer services and gestures can change across iOS versions.
-- Audio playback on Windows can leave the phone's speaker audible. Recordings are silent. Start a new recording after changing orientation.
+- Audio playback on Windows can leave the phone's speaker audible. Recorded sound depends on the app and the available iPhone audio stream. Start a new recording after changing orientation.
 - The app has no hosted relay or unattended access service. Minimized sessions can keep audio, recording and opted-in clipboard sync active. Use **Stop** to end the session.
 - Treat the local settings folder and its pairing records as private. See [security and dependency notes](SECURITY.md).
 

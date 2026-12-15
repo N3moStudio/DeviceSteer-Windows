@@ -1,4 +1,7 @@
 {
+  "p12.settings": "Settings and performance",
+  "p12.tune": "Automatic GPU tuning",
+  "p12.recordAudio": "Include iPhone audio in recordings",
   "p10.btForget": "Forget preferred audio device",
   "p10.btPreferred": "Preferred",
   "p10.btForgotten": "Audio preference cleared",
@@ -61,9 +64,9 @@
   "p4.audio": "Play iPhone audio on PC",
   "p4.noAudio": "iPhone audio unavailable",
   "p4.shot": "Save screenshot",
-  "p4.record": "Record video (silent)",
+  "p4.record": "Record video",
   "p4.end": "Stop recording",
-  "p4.auto": "Record on connect (silent)",
+  "p4.auto": "Record on connect",
   "p4.clipboard": "Clipboard",
   "p4.send": "Copy to iPhone",
   "p4.receive": "Copy to PC",
@@ -101,6 +104,8 @@
   "capture.clipboardError": "Couldn’t copy. Try text or an image that isn’t marked private.",
   "capture.syncError": "Clipboard sync stopped. Try again.",
   "capture.screenshotError": "Couldn’t save the screenshot.",
+  "capture.recordNoAudio": "Audio unavailable. Recording video only.",
+  "capture.recordTimeout": "No keyframe received. Try recording again.",
   "capture.recordError": "Couldn’t save the recording.",
 
   "native.back": "Back",

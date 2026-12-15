@@ -1,6 +1,7 @@
 //! HWND host. The UI thread sleeps in GetMessage between user or connection events.
 mod address;
 mod bluetooth;
+mod panel;
 mod sharing;
 mod tools;
 use crate::{
@@ -33,6 +34,7 @@ use windows::{
 };
 const EDGE_TIMER: usize = 1;
 const WAKE: u32 = WM_APP + 28;
+const SETTINGS: u32 = WM_APP + 34;
 const POPUP: u32 = WM_APP + 29;
 const ADDRESS: u32 = WM_APP + 30;
 const SPEAKERS: u32 = WM_APP + 31;
@@ -104,6 +106,7 @@ struct App {
     prefs: Preferences,
     monitor: Monitor,
     count: u32,
+    frame_number: u64,
     since: Instant,
     latency: crate::metrics::FrameTimes,
     sync: bool,
@@ -168,6 +171,7 @@ impl App {
             prefs,
             monitor: Monitor::default(),
             count: 0,
+            frame_number: 0,
             since: Instant::now(),
             latency: crate::metrics::FrameTimes::default(),
             sync: false,
@@ -246,7 +250,9 @@ impl App {
     }
     fn update_limit(&self) {
         if let Some(mailbox) = &self.mailbox {
-            mailbox.set_statistics(self.prefs.stats && !self.ui.floating && !self.minimized);
+            mailbox.set_statistics(
+                ((self.prefs.stats && !self.ui.floating) || panel::watching()) && !self.minimized,
+            );
             mailbox.set_window_state(self.minimized, self.moving);
         }
     }
@@ -507,6 +513,7 @@ impl App {
             return;
         }
         self.error = None;
+        self.ui.last_failure = None;
         self.epoch = 0;
         self.input_revision = 0;
         self.ui.toast.clear();
@@ -523,6 +530,7 @@ impl App {
             Job::Setup(..) => Mode::Setup,
         };
         self.worker = Some(Worker::start(job, self.notify()));
+        panel::refresh();
         self.sync_animation();
         self.redraw();
     }
@@ -536,6 +544,8 @@ impl App {
         floating::restore(self.hwnd);
         self.ui.toast.clear();
         self.ui.recording = false;
+        self.ui.waiting_for_frame = false;
+        self.ui.recording_timeout = false;
         self.sync = false;
         self.dim = false;
         self.ui.paused = false;
@@ -614,6 +624,8 @@ impl App {
                     self.ui.paused = false;
                     self.ui.locked = false;
                     self.ui.recording = false;
+                    self.ui.waiting_for_frame = false;
+                    self.ui.recording_timeout = false;
                     self.ui.toast.clear();
                     self.sync = false;
                     self.dim = false;
@@ -633,7 +645,8 @@ impl App {
                         self.acknowledge();
                     }
                 }
-                Event::Offline(udid) => {
+                Event::Offline(udid, reason) => {
+                    self.ui.last_failure = Some(reason);
                     if let Some(d) = self
                         .ui
                         .devices
@@ -646,6 +659,7 @@ impl App {
                 Event::Nearby(udid) => {
                     if !self.minimized && self.ui.nearby(&udid) {
                         self.wake_watch.take();
+                        self.ui.last_failure = None;
                         self.ui.hover = None;
                         self.view = View::default();
                     }
@@ -686,14 +700,26 @@ impl App {
                     }
                     Update::Sent => self.note(self.lang.t("p4.sent").into()),
                     Update::Received => self.note(self.lang.t("p4.received").into()),
-                    Update::Recording(on) => self.ui.recording = on,
+                    Update::Recording(on) => {
+                        self.ui.recording = on;
+                        self.ui.waiting_for_frame = on;
+                        self.ui.recording_timeout = false;
+                    }
+                    Update::RecordingReady => self.ui.waiting_for_frame = false,
                     Update::Sync(on) => self.sync = on,
                     Update::Saved(path) => self.note(format!(
                         "{}  ·  {}",
                         self.lang.t("p4.saved"),
                         path.file_name().unwrap_or_default().to_string_lossy()
                     )),
-                    Update::Failed(key) => self.note(self.lang.t(key).into()),
+                    Update::Failed(key) => {
+                        if key == "capture.recordTimeout" {
+                            self.ui.recording_timeout = true;
+                            self.note("No keyframe. Open F2 → Recording & sound.".into());
+                        } else {
+                            self.note(self.lang.t(key).into());
+                        }
+                    }
                 },
                 Event::Located(ip, d) => {
                     self.ui.private = Some(ip);
@@ -815,6 +841,7 @@ impl App {
                         if self.minimized {
                             continue;
                         }
+                        self.frame_number = self.frame_number.wrapping_add(1);
                         if self.prefs.stats {
                             self.count = self.count.saturating_add(1);
                             if let Some(t) = self.picture.as_ref().and_then(|p| p.arrived) {
@@ -840,6 +867,10 @@ impl App {
                             }
                         }
                     }
+                }
+                Event::ConnectionFailed(reason) => {
+                    self.ui.last_failure = Some(reason);
+                    self.fail(format!("{}. {}", reason.title(), reason.advice()));
                 }
                 Event::Error(e) => {
                     let e = if e.starts_with("Windows HEVC") {
@@ -867,6 +898,7 @@ impl App {
                 }
             }
             self.sync_animation();
+            panel::refresh();
             self.redraw();
         }
     }
@@ -895,6 +927,9 @@ impl App {
             // A slow Wi-Fi link needs only the newest drag point. Never
             // coalesce across a key, button, release, or another command.
             let input = match input {
+                Input::Capture(Command::Record(true)) => Input::StartRecording {
+                    audio: self.prefs.record_audio,
+                },
                 Input::Touch(TouchPhase::Move, None) => return,
                 Input::Touch(TouchPhase::Move, Some(point)) => {
                     if !self.drag.add(point) {
@@ -953,7 +988,7 @@ impl App {
                 self.disarm();
                 self.cut_wheel();
                 unsafe {
-                    let _ = PostMessageW(Some(self.hwnd), POPUP, WPARAM(0), LPARAM(0));
+                    let _ = PostMessageW(Some(self.hwnd), SETTINGS, WPARAM(0), LPARAM(0));
                 }
             }
             Pin => self.toggle_pin(),
@@ -986,6 +1021,7 @@ impl App {
             }
             Next if self.ui.idle() && !self.ui.devices.is_empty() => {
                 self.wake_watch.take();
+                self.ui.last_failure = None;
                 self.ui.selected = (self.ui.selected + 1) % self.ui.devices.len();
                 self.ui.mode = Mode::Idle;
                 self.watch_saved();
@@ -1007,6 +1043,7 @@ impl App {
             Lock => self.send(Input::Button(Button::Lock)),
             _ => {}
         }
+        panel::refresh();
         self.redraw()
     }
     // An older queued wake must never consume a new scroll after a tap or focus change.
@@ -1487,6 +1524,12 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> 
                 bluetooth::ready(hwnd);
                 return LRESULT(0);
             }
+            SETTINGS => {
+                if panel::open(hwnd).is_err() {
+                    tools::show(hwnd);
+                }
+                return LRESULT(0);
+            }
             POPUP => {
                 tools::show(hwnd);
                 return LRESULT(0);
@@ -1649,7 +1692,11 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> 
                 WM_MOUSEMOVE | WM_LBUTTONDOWN | WM_LBUTTONUP | WM_RBUTTONDOWN | WM_RBUTTONUP => {
                     a.pointer(msg, lp)
                 }
-                WM_MBUTTONUP => a.activate(Action::Tools),
+                WM_MBUTTONUP if !a.finger && !a.right && a.ui.tools_available() => {
+                    a.disarm();
+                    a.cut_wheel();
+                    let _ = PostMessageW(Some(hwnd), POPUP, WPARAM(0), LPARAM(0));
+                }
                 // Keep Windows app switching local, including translated key messages.
                 WM_KEYDOWN | WM_KEYUP | WM_SYSKEYDOWN | WM_SYSKEYUP
                     if is_switch_key(wp.0, lp.0, GetKeyState(VK_MENU.0 as i32)) =>
@@ -1710,13 +1757,14 @@ pub fn run() -> Result<()> {
         if RegisterClassW(&wc) == 0 {
             return Err(windows::core::Error::from_thread());
         }
+        panel::register(instance)?;
         let scale = GetDpiForSystem() as f32 / 96.;
         let width = ((394. * scale) as i32).min(GetSystemMetrics(SM_CXSCREEN) - 56);
         let height = ((832. * scale) as i32).min(GetSystemMetrics(SM_CYSCREEN) - 92);
         let hwnd = CreateWindowExW(
             WINDOW_EX_STYLE::default(),
             class,
-            w!("DeviceSteer · Preview 11"),
+            w!("DeviceSteer · Preview 12"),
             WS_OVERLAPPEDWINDOW,
             CW_USEDEFAULT,
             CW_USEDEFAULT,

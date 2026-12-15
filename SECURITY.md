@@ -2,7 +2,7 @@
 
 Pair only on a network you trust. Keep physical access to the phone. This viewer uses iOS developer services and can send input to a paired device. Remove unused pairings on the phone. Do not expose developer services directly to the internet.
 
-Never post the contents of `%LOCALAPPDATA%\local.devicesteer.viewer`. It can contain pairing keys. Uninstall keeps this state, your preferences and saved captures. Clipboard sync is optional per session. A minimized session may keep running.
+Never post the contents of `%LOCALAPPDATA%\local.devicesteer.viewer`. It can contain pairing keys. Uninstall keeps this state, your preferences and saved captures. Clipboard sync is optional per session. A minimized session may keep running. Including audio in MP4 files is opt-in. If enabled with automatic recording, starting a viewing session can save screen contents and phone audio without another prompt. The viewer never opens the PC microphone.
 
 Use GitHub's private vulnerability reporting feature if available. If it is unavailable, ask the maintainer for a private reporting channel without posting sensitive details publicly.
 
@@ -10,7 +10,7 @@ The viewer stages a new Wi-Fi credential file before replacing the previous file
 
 The optional update check contacts the GitHub Releases API over HTTPS. Like any website, GitHub receives the connection's network address. The request includes no phone identifiers or pairing data. Checking on startup is disabled by default. The viewer only opens the fixed project releases page on request. It never installs code from a release response.
 
-## Dependency review for Preview 11
+## Dependency review for Preview 12
 
 The [pinned idevice update](https://github.com/jkcoxson/idevice/commit/49e95846aede47a819177fcd51fcfbf92f1087a1) brings in curve25519-dalek 5.1.0. This resolves [RUSTSEC-2026-0620](https://rustsec.org/advisories/RUSTSEC-2026-0620.html). A locally generated Preview 8 pairing record loaded in the updated library with the same identity and matching keys. Physical pairing and reconnect tests remain necessary.
 

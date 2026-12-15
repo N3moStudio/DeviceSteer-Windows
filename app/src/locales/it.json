@@ -1,4 +1,7 @@
 {
+  "p12.settings": "Impostazioni e prestazioni",
+  "p12.tune": "Ottimizzazione automatica della GPU",
+  "p12.recordAudio": "Includi l’audio di iPhone nelle registrazioni",
   "p10.btForget": "Dimentica il dispositivo audio preferito",
   "p10.btPreferred": "Preferito",
   "p10.btForgotten": "Preferenza audio rimossa",
@@ -61,9 +64,9 @@
   "p4.audio": "Riproduci l’audio di iPhone sul PC",
   "p4.noAudio": "Audio di iPhone non disponibile",
   "p4.shot": "Salva screenshot",
-  "p4.record": "Registra video (senza audio)",
+  "p4.record": "Registra video",
   "p4.end": "Interrompi registrazione",
-  "p4.auto": "Registra alla connessione (senza audio)",
+  "p4.auto": "Registra alla connessione",
   "p4.clipboard": "Appunti",
   "p4.send": "Copia su iPhone",
   "p4.receive": "Copia sul PC",
@@ -101,6 +104,8 @@
   "capture.clipboardError": "Impossibile copiare. Prova con testo o immagini senza contrassegno di riservatezza.",
   "capture.syncError": "Sincronizzazione degli appunti interrotta. Riprova.",
   "capture.screenshotError": "Impossibile salvare lo screenshot.",
+  "capture.recordNoAudio": "Audio non disponibile. Verrà registrato solo il video.",
+  "capture.recordTimeout": "Nessun fotogramma chiave ricevuto. Riprova a registrare.",
   "capture.recordError": "Impossibile salvare la registrazione.",
 
   "native.back": "Indietro",

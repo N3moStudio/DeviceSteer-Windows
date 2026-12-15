@@ -1,5 +1,7 @@
 //! Listen to the active session only. Dropping the async forwarder closes the
 //! worker's channel even when the phone is silent and the session stays alive.
+#[cfg(windows)]
+pub(crate) mod encoder;
 use anyhow::Result;
 use devicesteer_core::{MediaPacket, StreamKind};
 use std::{
@@ -130,7 +132,7 @@ mod winmm {
     type TestFn = unsafe extern "C" fn() -> i32;
     type Close = unsafe extern "C" fn(*mut c_void);
 
-    struct Library(HMODULE);
+    pub(super) struct Library(pub(super) HMODULE);
     impl Drop for Library {
         fn drop(&mut self) {
             unsafe {
@@ -155,7 +157,7 @@ mod winmm {
     }
 
     impl Library {
-        fn load() -> Result<Self> {
+        pub(super) fn load() -> Result<Self> {
             let path = std::env::current_exe()?.with_file_name("DeviceSteerHEVC.dll");
             unsafe {
                 Ok(Self(

@@ -3,7 +3,10 @@
 use super::*;
 use crate::capture::Command;
 #[derive(Clone)]
-enum Tool {
+pub(super) enum Tool {
+    Settings,
+    RecordAudio,
+    Tune,
     PhoneLink,
     Notices,
     Address,
@@ -136,6 +139,13 @@ impl App {
             floating::pinned(self.hwnd),
             true,
         )?;
+        add(
+            m,
+            Settings,
+            &format!("{}\tF2", t("p12.settings")),
+            false,
+            true,
+        )?;
         add(m, StopMinimized, t("native.eco"), p.stop_minimized, true)?;
         root.separator()?;
         let access = !u.locked && !u.paused;
@@ -239,6 +249,13 @@ impl App {
         let links = root.sub(t("p5.link"))?;
         add(links, PhoneLink, t("p5.open"), false, true)?;
         add(links, Notices, t("p5.settings"), false, true)?;
+        add(
+            m,
+            RecordAudio,
+            t("p12.recordAudio"),
+            p.record_audio,
+            !u.recording,
+        )?;
         add(m, Auto, t("p4.auto"), p.auto, true)?;
         root.separator()?;
         let gestures = root.sub(t("p4.gestures"))?;
@@ -279,6 +296,13 @@ impl App {
             can_set,
         )?;
         let automatic = can_set && u.backend == Playback::Auto;
+        add(
+            perf,
+            Tune,
+            t("p12.tune"),
+            p.tune_gpu && !p.direct && !p.processor,
+            automatic && !p.direct && !p.processor,
+        )?;
         add(perf, DirectGpu, t("p9.direct"), p.direct, automatic)?;
         add(
             perf,
@@ -344,9 +368,16 @@ impl App {
             session: self.session_key(),
         })
     }
-    fn run_tool(&mut self, tool: Tool) {
+    pub(super) fn run_tool(&mut self, tool: Tool) {
         use Tool::*;
         match tool {
+            Settings => self.activate(Action::Tools),
+            RecordAudio => {
+                if !self.ui.recording {
+                    self.prefs.record_audio = !self.prefs.record_audio;
+                }
+            }
+            Tune => self.prefs.tune_gpu = !self.prefs.tune_gpu,
             PhoneLink => {
                 if !sharing::shell(
                     self.hwnd,
@@ -463,6 +494,7 @@ impl App {
             Reverse => self.ui.reversed = !self.ui.reversed,
             Speed(n) => self.prefs.wheel.speed = n,
         }
+        panel::refresh();
         self.pan = Pan::default();
         self.save();
         self.redraw();

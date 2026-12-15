@@ -28,7 +28,7 @@ use idevice::{
 use serde::{Deserialize, Serialize};
 use tokio::net::TcpStream;
 
-use crate::step;
+use crate::ConnectionDiagnostic as Diagnostic;
 
 mod directed;
 
@@ -97,10 +97,18 @@ pub(crate) async fn find(wait: Duration, pairing: &Pairing) -> Result<Option<Adv
 
 /// [`browse`], stopping early at the first advert `done` accepts.
 async fn browse_until(wait: Duration, done: impl Fn(&Advert) -> bool) -> Result<Vec<Advert>> {
-    let mut answers = Answers::start()?;
+    let mut answers = Answers::start().context(Diagnostic::WifiDiscoveryFailed)?;
     let mut out: Vec<Advert> = Vec::new();
     let end = tokio::time::Instant::now() + wait;
-    while let Ok(Some((txt, addrs))) = tokio::time::timeout_at(end, answers.next()).await {
+    while let Ok(answer) = tokio::time::timeout_at(end, answers.next()).await {
+        let Some((txt, addrs)) = answer else {
+            // A closed resolver is different from an ordinary browse deadline.
+            answers.stop();
+            if out.is_empty() {
+                bail!(Diagnostic::WifiDiscoveryFailed);
+            }
+            return Ok(out);
+        };
         if let Some(a) = Advert::from_txt(&txt, addrs) {
             // One device answers on every interface it shares with us, under one identifier.
             match out.iter_mut().find(|o| o.identifier == a.identifier) {
@@ -215,8 +223,6 @@ fn valid_udid(udid: &str) -> bool {
     !udid.is_empty() && udid.len() <= 64 && udid.chars().all(|c| c.is_ascii_alphanumeric() || c == '-')
 }
 
-pub(crate) const UNREADABLE: &str = "Could not read a saved Wi-Fi pairing. Check your Windows account and access to DeviceSteer's local data.";
-
 fn usable(file: &RpPairingFile) -> bool {
     !file.identifier().trim().is_empty()
         && file.alt_irk().is_some_and(|irk| irk.len() == 16)
@@ -239,9 +245,9 @@ fn pairing_in(dir: &Path, udid: &str) -> Result<Option<Pairing>> {
     let bytes = match std::fs::read(&path) {
         Ok(bytes) => bytes,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-        Err(_) => bail!(UNREADABLE),
+        Err(_) => bail!(Diagnostic::PairingUnreadable),
     };
-    let file = RpPairingFile::from_bytes(&bytes).ok().filter(usable).context(UNREADABLE)?;
+    let file = RpPairingFile::from_bytes(&bytes).ok().filter(usable).context(Diagnostic::PairingUnreadable)?;
     Ok(Some(Pairing { udid: udid.to_owned(), file, about: read_about(&path) }))
 }
 
@@ -283,10 +289,10 @@ fn pairings_in(dir: &Path) -> (Vec<Pairing>, bool) {
 
 fn save_in(dir: &Path, udid: &str, file: &RpPairingFile, about: &About) -> Result<()> {
     if !valid_udid(udid) || !usable(file) {
-        bail!("The iPhone sent incomplete pairing information. No saved pairing was changed.");
+        bail!(Diagnostic::PairingIncomplete);
     }
     let path = dir.join(format!("{udid}.plist"));
-    write_private(&path, &file.to_bytes()).context("Could not save the Wi-Fi pairing. Check local storage and permissions.")?;
+    write_private(&path, &file.to_bytes()).context(Diagnostic::PairingWriteFailed)?;
     // The optional name/model cache must never turn an accepted code into a pairing failure.
     let _ = save_about(&path, about);
     Ok(())
@@ -385,11 +391,11 @@ pub(crate) struct RemoteTunnel {
 /// A known phone did not advertise during discovery. Pair verification
 /// and tunnel failures must remain separate so they can still be diagnosed.
 #[derive(Debug)]
-pub struct WifiUnanswered(String);
+pub struct WifiUnanswered;
 
 impl std::fmt::Display for WifiUnanswered {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "device {} is not on the network (no USB connection, and no Wi-Fi answer from it). Ask the user to wake and unlock it on the same network as this computer, then retry", self.0)
+        write!(f, "Wi-Fi connection unavailable. {}", Diagnostic::WifiUnanswered)
     }
 }
 
@@ -404,9 +410,9 @@ pub struct WifiAnswer {
 
 impl WifiAnswer {
     fn recheck(self, udid: &str, current: Option<Pairing>) -> Result<(Pairing, Advert)> {
-        let p = current.context("Saved Wi-Fi pairing is no longer available. Refresh devices.")?;
+        let p = current.context(Diagnostic::NoPairing)?;
         if self.udid != udid || p.udid != udid || !self.advert.matches(&p) {
-            bail!("The saved phone changed during discovery. Refresh devices and try again.");
+            bail!(Diagnostic::IdentityMismatch);
         }
         Ok((p, self.advert))
     }
@@ -427,11 +433,9 @@ pub(crate) async fn open_answer(udid: &str, answer: WifiAnswer) -> Result<Remote
 
 /// Opens a tunnel to `udid` over the network with its stored pairing.
 pub(crate) async fn open(udid: &str) -> Result<RemoteTunnel> {
-    let pairing = pairing(udid)?.with_context(|| {
-        format!("device {udid} is not connected (no usbmuxd connection and no Wi-Fi pairing). Run `devices` to see what is")
-    })?;
+    let pairing = pairing(udid)?.context(Diagnostic::NoPairing)?;
     let Some(advert) = find(BROWSE_WAIT, &pairing).await? else {
-        return Err(WifiUnanswered(udid.to_owned()).into());
+        return Err(WifiUnanswered.into());
     };
 
     open_verified(pairing, advert).await
@@ -441,11 +445,9 @@ pub(crate) async fn open(udid: &str) -> Result<RemoteTunnel> {
 /// valid response from another paired phone must not redirect a reconnect.
 fn match_one(advert: &Advert, stored: Vec<Pairing>, expected: Option<&str>) -> Result<Pairing> {
     let mut matched = stored.into_iter().filter(|p| advert.matches(p));
-    let Some(p) = matched.next() else {
-        bail!("No matching saved iPhone answered. Check the phone’s private address and retry.");
-    };
+    let p = matched.next().context(Diagnostic::IdentityMismatch)?;
     if matched.next().is_some() || expected.is_some_and(|id| p.udid != id) {
-        bail!("The paired iPhone changed. Check the address and select your phone again.");
+        bail!(Diagnostic::IdentityMismatch);
     }
     Ok(p)
 }
@@ -453,12 +455,12 @@ fn match_one(advert: &Advert, stored: Vec<Pairing>, expected: Option<&str>) -> R
 pub(crate) async fn at_address(ip: std::net::Ipv4Addr, expected: Option<&str>) -> Result<(Pairing, Advert)> {
     let (stored, unreadable) = pairings();
     if unreadable && (stored.is_empty() || expected.is_some_and(|id| !stored.iter().any(|p| p.udid == id))) {
-        bail!(UNREADABLE);
+        bail!(Diagnostic::PairingUnreadable);
     }
     if stored.is_empty() {
-        bail!("First pair your iPhone with DeviceSteer on the same Wi-Fi network.");
+        bail!(Diagnostic::NoPairing);
     }
-    let advert = directed::discover(ip).await?;
+    let advert = directed::discover(ip).await.context(Diagnostic::AddressFailed)?;
     let p = match_one(&advert, stored, expected)?;
     Ok((p, advert))
 }
@@ -468,32 +470,49 @@ pub(crate) async fn open_at(ip: std::net::Ipv4Addr, udid: &str) -> Result<Remote
     open_verified(pairing, advert).await
 }
 
-fn verification_failure(error: &idevice::IdeviceError) -> &'static str {
+fn verification_failure(error: &idevice::IdeviceError) -> Diagnostic {
     use idevice::remote_pairing::errors::RemotePairingError;
     match error {
-        idevice::IdeviceError::RemotePairing(RemotePairingError::PairVerifyFailed) =>
-            "The iPhone rejected the saved Wi-Fi pairing. Unlock it and retry. Pair again only if it keeps rejecting this computer.",
-        _ => "Wi-Fi connection interrupted during verification. Your pairing is still saved. Unlock the iPhone and retry.",
+        idevice::IdeviceError::RemotePairing(RemotePairingError::PairVerifyFailed) => Diagnostic::PairingRejected,
+        idevice::IdeviceError::Socket(e) if e.kind() == std::io::ErrorKind::TimedOut => Diagnostic::WifiHandshakeTimeout,
+        _ => Diagnostic::WifiInterrupted,
+    }
+}
+
+async fn verify_step<T>(fut: impl Future<Output = Result<T, idevice::IdeviceError>>) -> Result<T> {
+    match tokio::time::timeout(crate::STEP_TIMEOUT, fut).await {
+        Ok(Ok(value)) => Ok(value),
+        Ok(Err(e)) => bail!(verification_failure(&e)),
+        Err(_) => bail!(Diagnostic::WifiHandshakeTimeout),
+    }
+}
+
+/// After pair verification, protect the diagnostic from tunnel library errors
+/// that can carry addresses or data returned by the device.
+pub(crate) async fn tunnel_step<T, E>(fut: impl Future<Output = Result<T, E>>) -> Result<T> {
+    match tokio::time::timeout(crate::STEP_TIMEOUT, fut).await {
+        Ok(Ok(value)) => Ok(value),
+        Ok(Err(_)) => bail!(Diagnostic::WifiTunnelFailed),
+        Err(_) => bail!(Diagnostic::WifiTunnelTimeout),
     }
 }
 
 async fn open_verified(mut pairing: Pairing, advert: Advert) -> Result<RemoteTunnel> {
     let (stream, reachable) = connect_any(&advert.addrs).await?;
     let mut control = RemotePairingClient::new(RpPairingSocket::new(stream), HOST_NAME);
-    step("pairing handshake", control.attempt_pair_verify()).await?;
-    match tokio::time::timeout(crate::STEP_TIMEOUT, control.validate_pairing(&mut pairing.file)).await {
-        Ok(Ok(())) => {}
-        Ok(Err(e)) => bail!(verification_failure(&e)),
-        Err(_) => bail!("Wi-Fi connection timed out during verification. Your pairing is still saved. Unlock the iPhone and retry."),
-    }
-    let port = step("tunnel listener request", control.create_tcp_listener()).await?;
+    verify_step(control.attempt_pair_verify()).await?;
+    verify_step(control.validate_pairing(&mut pairing.file)).await?;
+    let port = tunnel_step(control.create_tcp_listener()).await?;
     // The verified control connection already found a working interface.
     // Avoid waiting on a stale route twice, especially after laptop sleep.
     let routes = tunnel_routes(&advert.addrs, reachable, port);
-    let (stream, _) = connect_any(&routes).await?;
-    let tunnel = step("tunnel TLS handshake", connect_tls_psk_tunnel_native(stream, control.encryption_key())).await?;
-    let client: IpAddr = tunnel.info.client_address.parse().context("tunnel setup failed: bad client address")?;
-    let server: IpAddr = tunnel.info.server_address.parse().context("tunnel setup failed: bad server address")?;
+    let (stream, _) = connect_any(&routes).await.map_err(|e| match e {
+        Diagnostic::WifiReachTimeout => Diagnostic::WifiTunnelTimeout,
+        _ => Diagnostic::WifiTunnelFailed,
+    })?;
+    let tunnel = tunnel_step(connect_tls_psk_tunnel_native(stream, control.encryption_key())).await?;
+    let client: IpAddr = tunnel.info.client_address.parse().context(Diagnostic::WifiTunnelFailed)?;
+    let server: IpAddr = tunnel.info.server_address.parse().context(Diagnostic::WifiTunnelFailed)?;
     let rsd_port = tunnel.info.server_rsd_port;
     let adapter = Adapter::new(Box::new(tunnel.into_inner()), client, server).to_async_handle();
     Ok(RemoteTunnel { adapter, rsd_port, _control: control })
@@ -511,19 +530,19 @@ fn tunnel_routes(addrs: &[SocketAddr], reachable: SocketAddr, port: u16) -> Vec<
 }
 
 /// Return the working address including its IPv6 interface scope.
-async fn connect_any(addrs: &[SocketAddr]) -> Result<(TcpStream, SocketAddr)> {
-    let mut last = None;
+async fn connect_any(addrs: &[SocketAddr]) -> Result<(TcpStream, SocketAddr), Diagnostic> {
+    let mut timed_out = false;
     for &a in addrs {
         match tokio::time::timeout(Duration::from_secs(5), TcpStream::connect(a)).await {
             Ok(Ok(s)) => {
                 let _ = s.set_nodelay(true);
                 return Ok((s, a));
             }
-            Ok(Err(e)) => last = Some(e.to_string()),
-            Err(_) => last = Some("timed out".into()),
+            Ok(Err(e)) => timed_out |= e.kind() == std::io::ErrorKind::TimedOut,
+            Err(_) => timed_out = true,
         }
     }
-    bail!("Wi-Fi connection to the device failed ({})", last.unwrap_or_else(|| "it has no address".into()))
+    Err(if timed_out { Diagnostic::WifiReachTimeout } else { Diagnostic::WifiUnreachable })
 }
 
 // ---------- pairing ----------
@@ -549,8 +568,8 @@ pub(crate) async fn pair(wait: Duration, events: impl Fn(PairEvent) + Send) -> R
     // on Windows, where IPv4 connections were refused (PITFALLS #59).
     let v4 = tokio::net::TcpListener::bind((std::net::Ipv4Addr::UNSPECIFIED, 0))
         .await
-        .context("could not open a port for the device to connect to")?;
-    let port = v4.local_addr()?.port();
+        .context(Diagnostic::PairingUnavailable)?;
+    let port = v4.local_addr().context(Diagnostic::PairingUnavailable)?.port();
     let v6 = match tokio::net::TcpListener::bind(std::net::SocketAddrV6::new(std::net::Ipv6Addr::UNSPECIFIED, port, 0, 0))
         .await
     {
@@ -577,25 +596,25 @@ pub(crate) async fn pair(wait: Duration, events: impl Fn(PairEvent) + Send) -> R
     let info = PairableHostInfo::generate(HOST_NAME, host_model());
     let sid = file.identifier.clone();
 
-    let mdns = mdns_sd::ServiceDaemon::new().context("could not start mDNS")?;
+    let mdns = mdns_sd::ServiceDaemon::new().context(Diagnostic::PairingUnavailable)?;
     // The service type's name, `remotepairing-pairable-host`, is past mdns-sd's limit of 15
     // (RFC 6335's); with the default the daemon drops the registration and says nothing
     // (PITFALLS #59). 30 is the most it takes.
-    mdns.set_service_name_len_max(30).context("could not advertise this computer")?;
+    mdns.set_service_name_len_max(30).context(Diagnostic::PairingUnavailable)?;
     // Loopback addresses in the advert only send the device to itself.
     let _ = mdns.disable_interface(vec![mdns_sd::IfKind::LoopbackV4, mdns_sd::IfKind::LoopbackV6]);
     let txt = info.mdns_txt_records(&sid);
     let props: Vec<(&str, &str)> = txt.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect();
     let host = format!("devicesteer-{}.local.", sid[..8].to_lowercase());
     let service = mdns_sd::ServiceInfo::new(PAIRABLE_HOST_SERVICE_TYPE, &sid, &host, "", port, &props[..])
-        .context("could not advertise this computer")?
+        .context(Diagnostic::PairingUnavailable)?
         .enable_addr_auto();
-    mdns.register(service).context("could not advertise this computer")?;
+    mdns.register(service).context(Diagnostic::PairingUnavailable)?;
     events(PairEvent::Advertising);
 
     let result = async {
         let (stream, _) = match tokio::time::timeout(wait, accept).await {
-            Ok(r) => r.context("the device's pairing connection failed")?,
+            Ok(r) => r.context(Diagnostic::PairingUnavailable)?,
             Err(_) => bail!(
                 "no device asked to pair within {}s. On the device, pick \"{HOST_NAME}\" where it lists computers \
                  to pair with, then run `devicesteer setup wifi` again{FIREWALL_HINT}",
@@ -605,8 +624,8 @@ pub(crate) async fn pair(wait: Duration, events: impl Fn(PairEvent) + Send) -> R
         let mut host = PairableHost::new(RpPairingSocket::new_device(stream), info);
         let peer = tokio::time::timeout(wait, host.accept(&mut file, |code| async { events(PairEvent::Code(code)) }))
             .await
-            .map_err(|_| anyhow::anyhow!("nobody entered the code on the device within {}s", wait.as_secs()))?
-            .map_err(|e| anyhow::anyhow!("pairing failed: {e:?}. Run `devicesteer setup wifi` again"))?;
+            .map_err(|_| Diagnostic::PairingFailed)?
+            .map_err(|_| Diagnostic::PairingFailed)?;
         let about = About { name: Some(peer.name.clone()), product_type: Some(peer.model.clone()), ..About::default() };
         save_in(&store_dir(), &peer.remotepairing_udid, &file, &about)?;
         Ok(peer.remotepairing_udid)
@@ -739,12 +758,39 @@ mod tests {
         let refused = idevice::remote_pairing::errors::RemotePairingError::PairVerifyFailed.into();
         let reset = idevice::IdeviceError::Socket(std::io::ErrorKind::ConnectionReset.into());
         let unexpected = idevice::IdeviceError::UnexpectedResponse("private details".into());
-        assert!(verification_failure(&refused).contains("rejected"));
+        assert_eq!(verification_failure(&refused), Diagnostic::PairingRejected);
+        assert!(verification_failure(&refused).advice().contains("Pair again"));
         for e in [reset, unexpected] {
-            let msg = verification_failure(&e);
+            let msg = verification_failure(&e).to_string();
             assert!(msg.contains("still saved"));
             assert!(!msg.contains("Pair again"));
             assert!(!msg.contains("private details"));
+        }
+    }
+
+    #[tokio::test]
+    async fn connection_errors_keep_the_failed_stage_without_private_details() {
+        let timeout = idevice::IdeviceError::Socket(std::io::ErrorKind::TimedOut.into());
+        let err = verify_step(async { Err::<(), _>(timeout) }).await.unwrap_err();
+        assert_eq!(Diagnostic::from_error(&err), Some(Diagnostic::WifiHandshakeTimeout));
+        assert_eq!(connect_any(&[]).await.unwrap_err(), Diagnostic::WifiUnreachable);
+        let err = tunnel_step(async { Err::<(), _>("private details") }).await.unwrap_err();
+        assert_eq!(Diagnostic::from_error(&err), Some(Diagnostic::WifiTunnelFailed));
+        assert!(!format!("{err:#}").contains("private details"));
+    }
+
+    #[test]
+    fn discovery_diagnostics_preserve_wait_behavior_and_ignore_arbitrary_error_text() {
+        let waiting = anyhow::Error::new(WifiUnanswered).context("while reconnecting");
+        assert!(waiting.is::<WifiUnanswered>());
+        assert_eq!(Diagnostic::from_error(&waiting), Some(Diagnostic::WifiUnanswered));
+        let raw = anyhow::anyhow!("pairing rejected at 192.0.2.1 by private-device");
+        assert_eq!(Diagnostic::from_error(&raw), None);
+        let failure = raw.context(Diagnostic::WifiDiscoveryFailed).context("private details");
+        let diagnostic = Diagnostic::from_error(&failure).unwrap();
+        assert_eq!(diagnostic, Diagnostic::WifiDiscoveryFailed);
+        for fragment in ["192.0.2.1", "private", "rejected", "Pair again"] {
+            assert!(!diagnostic.to_string().contains(fragment));
         }
     }
 
@@ -767,7 +813,8 @@ mod tests {
         invalid.e_public_key = pairing_with([1; 16], "other").file.e_public_key;
         assert!(save_in(&dir, &p.udid, &invalid, &p.about).is_err());
         std::fs::write(dir.join("bad.plist"), invalid.to_bytes()).unwrap();
-        assert!(pairing_in(&dir, "bad").is_err());
+        let err = pairing_in(&dir, "bad").err().unwrap();
+        assert_eq!(Diagnostic::from_error(&err), Some(Diagnostic::PairingUnreadable));
         assert!(pairings_in(&dir).1);
         assert!(dir.join("bad.plist").is_file());
         assert!(pairing_in(&dir, "phone").unwrap().is_some());

@@ -1,4 +1,7 @@
 {
+  "p12.settings": "Einstellungen und Leistung",
+  "p12.tune": "Automatische GPU-Optimierung",
+  "p12.recordAudio": "iPhone-Ton mit aufzeichnen",
   "p10.btForget": "Bevorzugtes Audiogerät vergessen",
   "p10.btPreferred": "Bevorzugt",
   "p10.btForgotten": "Audiopräferenz gelöscht",
@@ -61,9 +64,9 @@
   "p4.audio": "iPhone-Ton auf dem PC wiedergeben",
   "p4.noAudio": "iPhone-Ton nicht verfügbar",
   "p4.shot": "Bildschirmfoto sichern",
-  "p4.record": "Video aufnehmen (ohne Ton)",
+  "p4.record": "Video aufnehmen",
   "p4.end": "Aufnahme stoppen",
-  "p4.auto": "Bei Verbindung aufnehmen (ohne Ton)",
+  "p4.auto": "Bei Verbindung aufnehmen",
   "p4.clipboard": "Zwischenablage",
   "p4.send": "Auf das iPhone kopieren",
   "p4.receive": "Auf den PC kopieren",
@@ -101,6 +104,8 @@
   "capture.clipboardError": "Kopieren fehlgeschlagen. Versuche es mit Text oder einem Bild ohne Markierung als privat.",
   "capture.syncError": "Synchronisierung der Zwischenablage gestoppt. Versuche es erneut.",
   "capture.screenshotError": "Das Bildschirmfoto konnte nicht gesichert werden.",
+  "capture.recordNoAudio": "Kein Ton verfügbar. Nur das Video wird aufgenommen.",
+  "capture.recordTimeout": "Kein Schlüsselbild empfangen. Starte die Aufnahme erneut.",
   "capture.recordError": "Die Aufnahme konnte nicht gesichert werden.",
 
   "native.back": "Zurück",

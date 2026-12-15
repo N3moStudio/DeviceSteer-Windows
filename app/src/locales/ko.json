@@ -1,4 +1,7 @@
 {
+  "p12.settings": "설정 및 성능",
+  "p12.tune": "GPU 자동 최적화",
+  "p12.recordAudio": "녹화에 iPhone 오디오 포함",
   "p10.btForget": "기본 오디오 기기 설정 해제",
   "p10.btPreferred": "기본",
   "p10.btForgotten": "오디오 기기 기본 설정 해제됨",
@@ -61,9 +64,9 @@
   "p4.audio": "PC에서 iPhone 오디오 재생",
   "p4.noAudio": "iPhone 오디오를 사용할 수 없음",
   "p4.shot": "스크린샷 저장",
-  "p4.record": "동영상 녹화(소리 없음)",
+  "p4.record": "동영상 녹화",
   "p4.end": "녹화 중단",
-  "p4.auto": "연결 시 녹화(소리 없음)",
+  "p4.auto": "연결 시 녹화",
   "p4.clipboard": "클립보드",
   "p4.send": "iPhone으로 복사",
   "p4.receive": "PC로 복사",
@@ -101,6 +104,8 @@
   "capture.clipboardError": "복사하지 못했습니다. 비공개로 표시되지 않은 텍스트나 이미지로 시도하세요.",
   "capture.syncError": "클립보드 동기화가 중단되었습니다. 다시 시도하세요.",
   "capture.screenshotError": "스크린샷을 저장하지 못했습니다.",
+  "capture.recordNoAudio": "오디오를 사용할 수 없어 영상만 녹화합니다.",
+  "capture.recordTimeout": "키 프레임을 받지 못했습니다. 다시 녹화해 보세요.",
   "capture.recordError": "녹화 파일을 저장하지 못했습니다.",
 
   "native.back": "뒤로",

@@ -147,6 +147,19 @@ static int scale(Decoder *d, const AVFrame *f, int visible_w,int visible_h, int 
 }
 
 #ifdef _WIN32
+// Change conversion for the next ds_render, retaining the decoder's reference
+// frames. The caller runs one trial on the decoder thread, never on Direct.
+EXPORT void ds_set_processor(Decoder *d, int enabled) {
+    if (!d || !d->context->hw_device_ctx) return;
+    d->try_processor=enabled!=0;
+    if (d->try_processor) {
+        sws_freeContext(d->scaler);
+        d->scaler=NULL;
+    } else {
+        vp_clear(&d->processor);
+    }
+}
+
 // A successful call transfers one reference to the viewer. On failure the
 // same AVFrame remains available for ds_render, even for a stationary phone.
 EXPORT IDXGISwapChain1 *ds_present(Decoder *d, int visible_w,int visible_h,int w,int h) {

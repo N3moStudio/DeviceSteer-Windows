@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Optional LGPL HEVC and AAC-ELD decoders in one DLL, with no network or file I/O.
+# LGPL HEVC and AAC-ELD decoding and AAC-LC encoding, with no network or file I/O.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 root=$PWD
@@ -15,7 +15,7 @@ test -d "$ver" || tar -xf "$ver.tar.xz"
 mode=${1:-arm64}
 mkdir -p "$mode"
 cd "$mode"
-args=(--disable-everything --disable-autodetect --disable-network --disable-programs --disable-doc --disable-avformat --disable-avdevice --disable-avfilter --disable-swresample --disable-debug --disable-shared --enable-static --enable-pic --enable-decoder=hevc,aac --enable-small --enable-swscale)
+args=(--disable-everything --disable-autodetect --disable-network --disable-programs --disable-doc --disable-avformat --disable-avdevice --disable-avfilter --disable-swresample --disable-debug --disable-shared --enable-static --enable-pic --enable-decoder=hevc,aac --enable-encoder=aac --enable-small --enable-swscale)
 case "$mode" in
  arm64|x64)
   arch=aarch64
@@ -30,9 +30,11 @@ case "$mode" in
  *) exit 1;;
 esac
 if [[ ! -f ffbuild/config.mak || "$root/scripts/build-hevc.sh" -nt ffbuild/config.mak ]] ||
-   ! grep -q '^CONFIG_AAC_DECODER=yes' ffbuild/config.mak; then
+   ! grep -qx 'CONFIG_AAC_DECODER=yes' ffbuild/config.mak ||
+   ! grep -qx 'CONFIG_AAC_ENCODER=yes' ffbuild/config.mak; then
   "../$ver/configure" "${args[@]}"
 fi
+grep -qx 'CONFIG_AAC_ENCODER=yes' ffbuild/config.mak
 make -j"${JOBS:-4}" libavcodec/libavcodec.a libswscale/libswscale.a libavutil/libavutil.a
 src="$root/crates/native/codec"
 opts=(-O3 -Wall -Wextra -Werror -I. -I"../$ver" "$src/decoder.c" "$src/audio.c" libavcodec/libavcodec.a libswscale/libswscale.a libavutil/libavutil.a)

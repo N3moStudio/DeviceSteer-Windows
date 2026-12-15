@@ -69,6 +69,8 @@ pub struct Ui {
     pub stop_minimized: bool,
     pub exported: Option<std::path::PathBuf>,
     pub recording: bool,
+    pub waiting_for_frame: bool,
+    pub recording_timeout: bool,
     pub paused: bool,
     pub locked: bool,
     pub private: Option<std::net::Ipv4Addr>,
@@ -82,6 +84,8 @@ pub struct Ui {
     pub no_usb: bool,
     pub wifi_saved: Vec<String>,
     pub wifi_unreadable: bool,
+    pub discovery: devicesteer_core::Discovery,
+    pub last_failure: Option<devicesteer_core::ConnectionDiagnostic>,
     pub waiting_wifi: bool,
     pub mode: Mode,
     pub keyboard: bool,
@@ -204,6 +208,8 @@ impl Ui {
         self.no_usb = list.usbmuxd_missing.is_some();
         self.wifi_saved = list.wifi_saved;
         self.wifi_unreadable = list.wifi_unreadable;
+        self.discovery = list.discovery;
+        self.last_failure = None;
     }
     pub fn offline(&self) -> bool {
         self.device().is_some_and(|d| d.transports.is_empty())
@@ -493,7 +499,7 @@ impl Ui {
         let hint = if self.live() {
             use Action::*;
             match self.hover {
-                Some(Tools) => Some(("p4.tools", "  ·  F2")),
+                Some(Tools) => Some(("p12.settings", "  ·  F2")),
                 Some(Pin) => Some(("p4.pin", "  ·  F10")),
                 Some(Shot) => Some(("p4.shot", "  ·  F3")),
                 Some(Stop) => Some(("session.stop", "  ·  Esc")),
@@ -518,7 +524,7 @@ impl Ui {
                 _ => None,
             }
         } else if self.tools_available() && self.hover == Some(Action::Tools) {
-            Some(("p4.tools", "  ·  F2"))
+            Some(("p12.settings", "  ·  F2"))
         } else {
             None
         };
@@ -585,7 +591,17 @@ impl Ui {
         );
         if self.live() {
             if self.recording {
-                c.circle(sw + 47., 19., 5., 0xff676f, 0.);
+                c.circle(
+                    sw + 47.,
+                    19.,
+                    5.,
+                    if self.waiting_for_frame {
+                        0xffca89
+                    } else {
+                        0xff676f
+                    },
+                    0.,
+                );
             } else {
                 c.circle(
                     sw + 46.,
@@ -893,8 +909,10 @@ impl Ui {
             let busy = !self.idle();
             let (head, body, label, action) = if self.mode == Mode::Error {
                 (
-                    t("info.streamError"),
-                    self.detail.as_str(),
+                    self.last_failure
+                        .map_or(t("info.streamError"), |r| r.title()),
+                    self.last_failure
+                        .map_or(self.detail.as_str(), |r| r.advice()),
                     t("common.tryAgain"),
                     if saved && unsupported.is_none() {
                         Action::View

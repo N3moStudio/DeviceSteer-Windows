@@ -43,7 +43,7 @@ if [[ "$mode" == arm64 || "$mode" == x64 ]]; then
   else
     grep -q '^HAVE_X86ASM=yes' ffbuild/config.mak
   fi
-  "$cc" -shared -o DeviceSteerHEVC.dll "${opts[@]}" -lole32 -luuid -lbcrypt -lwinmm -lm -Wl,--gc-sections -s
+  "$cc" -shared -o DeviceSteerHEVC.dll "${opts[@]}" -lole32 -luuid -ldxguid -lbcrypt -lwinmm -lm -Wl,--gc-sections -s
 else
   gcc -fPIC -Wl,-Bsymbolic -shared -o libhevc.so "${opts[@]}" -pthread -lm
 fi

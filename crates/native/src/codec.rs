@@ -12,9 +12,10 @@ use tokio::time::Instant;
 use windows::{
     Win32::{
         Foundation::{FreeLibrary, HMODULE},
+        Graphics::Dxgi::IDXGISwapChain1,
         System::LibraryLoader::*,
     },
-    core::{HSTRING, s},
+    core::{HSTRING, Interface, s},
 };
 
 #[derive(Clone, Copy, Debug, Default)]
@@ -22,12 +23,14 @@ pub struct Options {
     pub edge: usize,
     pub fps: u32,
     pub processor: bool,
+    pub direct: bool,
 }
 type Open = unsafe extern "C" fn(i32) -> *mut c_void;
 type Close = unsafe extern "C" fn(*mut c_void);
 type Dimensions = unsafe extern "C" fn(*mut c_void, *mut i32, *mut i32);
 type SendPacket = unsafe extern "C" fn(*mut c_void, *const u8, i32) -> i32;
 type Render = unsafe extern "C" fn(*mut c_void, i32, i32, i32, i32, *mut u8, i32, usize) -> i32;
+type Present = unsafe extern "C" fn(*mut c_void, i32, i32, i32, i32) -> *mut c_void;
 struct Library(HMODULE);
 impl Drop for Library {
     fn drop(&mut self) {
@@ -43,6 +46,8 @@ struct Decoder {
     dimensions: Dimensions,
     send: SendPacket,
     render: Render,
+    present: Option<Present>,
+    bound: Option<IDXGISwapChain1>,
     ctx: *mut c_void,
 }
 impl Drop for Decoder {
@@ -53,7 +58,7 @@ impl Drop for Decoder {
     }
 }
 impl Decoder {
-    fn new(gpu: bool, processor: bool) -> Result<Self> {
+    fn new(gpu: bool, processor: bool, direct: bool) -> Result<Self> {
         let path = std::env::current_exe()?.with_file_name("DeviceSteerHEVC.dll");
         // Dynamic entry points match the exported C signatures in codec/decoder.c.
         // The library stays resident until ds_close returns.
@@ -79,7 +84,19 @@ impl Decoder {
             let dimensions = get!("ds_dimensions", Dimensions);
             let send = get!("ds_send", SendPacket);
             let render = get!("ds_render", Render);
-            let ctx = open(if gpu && processor { 2 } else { i32::from(gpu) });
+            // Preserve compatibility with a replaceable Preview 8 decoder.
+            let present = if gpu && direct {
+                GetProcAddress(lib.0, s!("ds_present")).map(|f| {
+                    std::mem::transmute::<unsafe extern "system" fn() -> isize, Present>(f)
+                })
+            } else {
+                None
+            };
+            let ctx = open(if gpu && (processor || present.is_some()) {
+                2
+            } else {
+                i32::from(gpu)
+            });
             ensure!(!ctx.is_null(), "HEVC ds_open");
             Ok(Self {
                 _module: lib,
@@ -88,6 +105,8 @@ impl Decoder {
                 dimensions,
                 send,
                 render,
+                present,
+                bound: None,
                 ctx,
             })
         }
@@ -100,7 +119,53 @@ impl Decoder {
         ensure!(mode >= 0, "HEVC ds_send ({mode})");
         Ok(mode)
     }
-    fn render(&mut self, display: &Display, edge: usize, mailbox: &Mailbox) -> Result<Picture> {
+    fn present_direct(
+        &mut self,
+        visible: (usize, usize),
+        size: (usize, usize),
+        notify: &Notify,
+    ) -> bool {
+        let Some(present) = self.present else {
+            return false;
+        };
+        // A non-null return owns one reference. Adopt it even on the fast path.
+        let raw = unsafe {
+            present(
+                self.ctx,
+                visible.0 as i32,
+                visible.1 as i32,
+                size.0 as i32,
+                size.1 as i32,
+            )
+        };
+        if raw.is_null() {
+            return false;
+        }
+        let chain = unsafe { IDXGISwapChain1::from_raw(raw) };
+        if self.bound.as_ref().is_some_and(|old| old.as_raw() == raw) {
+            return true;
+        }
+        // Only the initial bind or a changed output needs a round trip.
+        // Never wait indefinitely on a busy, closing, or unsupported UI.
+        let (result, reply) = std::sync::mpsc::channel();
+        notify(Event::Attach(crate::video::Attach {
+            chain: chain.clone(),
+            result,
+        }));
+        if reply.recv_timeout(std::time::Duration::from_millis(600)) == Ok(true) {
+            self.bound = Some(chain);
+            true
+        } else {
+            false
+        }
+    }
+    fn render(
+        &mut self,
+        display: &Display,
+        edge: usize,
+        mailbox: &Mailbox,
+        notify: &Notify,
+    ) -> Result<Picture> {
         let (mut dw, mut dh) = (0, 0);
         unsafe { (self.dimensions)(self.ctx, &mut dw, &mut dh) };
         ensure!(dw > 0 && dh > 0, "HEVC dimensions");
@@ -116,6 +181,17 @@ impl Decoder {
         // Give the UI the entire decode interval to return its previous buffer.
         // The final 64 bytes are SIMD padding.
         let mut picture = mailbox.buffer();
+        picture.w = w;
+        picture.h = h;
+        picture.decoded = (dw as usize, dh as usize);
+        picture.direct = self.present_direct(visible, (w, h), notify);
+        if picture.direct {
+            picture.processor = true;
+            return Ok(picture);
+        }
+        // Do not retry a failed driver or composition binding every frame.
+        self.present = None;
+        self.bound = None;
         picture.pixels.resize(w * h + 16, 0);
         let code = unsafe {
             (self.render)(
@@ -130,9 +206,6 @@ impl Decoder {
             )
         };
         ensure!(code >= 0, "HEVC ds_render ({code})");
-        picture.w = w;
-        picture.h = h;
-        picture.decoded = (dw as usize, dh as usize);
         picture.processor = code == 1;
         Ok(picture)
     }
@@ -144,8 +217,8 @@ pub fn pump(
     gpu: bool,
     options: Options,
 ) -> Result<()> {
-    let mut decoder =
-        Decoder::new(gpu, options.processor).or_else(|_| Decoder::new(false, false))?;
+    let mut decoder = Decoder::new(gpu, options.processor, options.direct)
+        .or_else(|_| Decoder::new(false, false, false))?;
     let mailbox = Mailbox::default();
     let runtime = tokio::runtime::Handle::current();
     let mut continuity = Continuity::default();
@@ -192,7 +265,7 @@ pub fn pump(
                     if pending.take().is_some() {
                         dropped += 1;
                     }
-                    decoder = Decoder::new(false, false)?;
+                    decoder = Decoder::new(false, false, false)?;
                     decoder.decode(&f)?
                 }
                 result => result?,
@@ -210,12 +283,12 @@ pub fn pump(
         let (mut mode, f) = pending.take().context("HEVC pending picture")?;
         // Start the next interval before scaling to include the transfer cost.
         last = Some(Instant::now());
-        let mut picture = match decoder.render(&display, options.edge, &mailbox) {
+        let mut picture = match decoder.render(&display, options.edge, &mailbox, &notify) {
             Err(_) if mode == 2 && f.keyframe => {
-                decoder = Decoder::new(false, false)?;
+                decoder = Decoder::new(false, false, false)?;
                 mode = decoder.decode(&f)?;
                 ensure!(mode > 0, "HEVC software fallback");
-                decoder.render(&display, options.edge, &mailbox)?
+                decoder.render(&display, options.edge, &mailbox, &notify)?
             }
             result => result?,
         };

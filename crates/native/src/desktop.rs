@@ -67,6 +67,7 @@ struct App {
     worker: Option<Worker>,
     exiting: bool,
     video: Option<Video>,
+    direct: Option<crate::video::Direct>,
     picture: Option<Picture>,
     mailbox: Option<crate::picture::Mailbox>,
     moving: bool,
@@ -95,7 +96,7 @@ struct App {
     monitor: Monitor,
     count: u32,
     since: Instant,
-    latency: u128,
+    latency: crate::metrics::FrameTimes,
     sync: bool,
     dim: bool,
     right: bool,
@@ -125,6 +126,7 @@ impl App {
             worker: None,
             exiting: false,
             video: None,
+            direct: None,
             picture: None,
             mailbox: None,
             moving: false,
@@ -153,7 +155,7 @@ impl App {
             monitor: Monitor::default(),
             count: 0,
             since: Instant::now(),
-            latency: 0,
+            latency: crate::metrics::FrameTimes::default(),
             sync: false,
             dim: false,
             right: false,
@@ -235,6 +237,7 @@ impl App {
     }
     fn reset_stats(&mut self) {
         self.ui.stats.clear();
+        self.latency = crate::metrics::FrameTimes::default();
         self.monitor = Monitor::default();
         self.since = Instant::now();
         self.count = 0;
@@ -264,11 +267,10 @@ impl App {
         self.count = 0;
         self.ui.stats = format!("CPU {cpu}   ·   {mem}");
         if let Some(p) = &self.picture {
-            let latency = if fps > 0. {
-                format!("{} ms", self.latency)
-            } else {
-                "—".into()
-            };
+            let latency = self
+                .latency
+                .take_p95()
+                .map_or_else(|| "—".into(), |ms| format!("p95 {ms} ms"));
             self.ui.stats.push_str(&format!(
                 "   ·   {fps:.0} FPS   ·   {latency}   ·   ↓{}",
                 p.dropped
@@ -455,6 +457,7 @@ impl App {
             job.stop();
         }
         self.video.take();
+        self.direct.take();
         self.mailbox = None;
         self.picture = None;
         self.turned = Rotated::default();
@@ -502,6 +505,7 @@ impl App {
                     self.mailbox = None;
                     self.picture = None;
                     self.video = None;
+                    self.direct = None;
                     self.turned = Rotated::default();
                     self.ui.live_codec = None;
                     self.ui.paused = false;
@@ -624,6 +628,19 @@ impl App {
                     floating::aspect(self.hwnd, self.ui.aspect);
                     self.display = Some(d);
                 }
+                Event::Attach(request) => {
+                    // Clear the old root before attaching its replacement.
+                    self.direct = None;
+                    let bound = (|| -> Result<crate::video::Direct> {
+                        if self.layer.is_none() {
+                            self.layer = Some(Layer::new(self.hwnd)?);
+                        }
+                        self.layer.as_ref().unwrap().attach(&request.chain)
+                    })();
+                    if request.result.send(bound.is_ok()).is_ok() {
+                        self.direct = bound.ok();
+                    }
+                }
                 Event::Start(stream) => {
                     let result = (|| -> Result<Video> {
                         if self.layer.is_none() {
@@ -662,13 +679,18 @@ impl App {
                     self.picture = mailbox.take(self.picture.take());
                     self.turned.invalidate();
                     if let Some(p) = self.picture.as_ref() {
-                        let codec = if p.processor {
+                        let codec = if p.direct {
+                            "HEVC · D3D11 Direct"
+                        } else if p.processor {
                             "HEVC · D3D11 VP"
                         } else if p.gpu {
                             "HEVC · D3D11"
                         } else {
                             "HEVC · CPU"
                         };
+                        if !p.direct {
+                            self.direct = None;
+                        }
                         self.ui.mode = Mode::Live;
                         if !was_live {
                             self.end_animation();
@@ -687,10 +709,15 @@ impl App {
                         if self.prefs.stats {
                             self.count = self.count.saturating_add(1);
                             if let Some(t) = self.picture.as_ref().and_then(|p| p.arrived) {
-                                self.latency = t.elapsed().as_millis();
+                                self.latency.record(t.elapsed());
                             }
                         }
                         if was_live && !changed && self.view.screen.is_some() {
+                            // The swap chain has already presented. Only a layout
+                            // change needs to reposition the composition visual.
+                            if self.direct.is_some() {
+                                return;
+                            }
                             // Bypass full-window rendering for video-only updates.
                             unsafe {
                                 let dc = GetDC(Some(self.hwnd));
@@ -1110,6 +1137,14 @@ impl App {
         else {
             return;
         };
+        if p.direct {
+            if let Some(surface) = &self.direct
+                && let Err(e) = surface.place(screen, d, self.scale, self.ui.floating)
+            {
+                self.fail(e.to_string());
+            }
+            return;
+        }
         let (w, h, ptr) = if d.rotation == devicesteer_core::Rotation::R0 {
             (p.w, p.h, p.pixels.as_ptr())
         } else {
@@ -1192,7 +1227,10 @@ impl App {
             return;
         }
         // A very large external monitor shouldn't require a full-resolution UI scratch buffer.
-        let raster = (3_200_000. / (w as f32 * h as f32)).sqrt().min(1.);
+        // Shrink only the surrounding controls during an interactive resize.
+        // The phone always has its own full-quality presentation and hit box.
+        let budget = if self.moving { 1_100_000. } else { 3_200_000. };
+        let raster = (budget / (w as f32 * h as f32)).sqrt().min(1.);
         let (rw, rh) = (
             (w as f32 * raster).ceil() as i32,
             (h as f32 * raster).ceil() as i32,
@@ -1367,6 +1405,13 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> 
                     a.watch_saved();
                     return false;
                 }
+                WM_POWERBROADCAST if wp.0 == PBT_APMRESUMEAUTOMATIC as usize => {
+                    // The old discovery handle may refer to a previous network.
+                    // Only restart detection for an idle, selected saved phone.
+                    a.wake_watch.take();
+                    a.watch_saved();
+                    return false;
+                }
                 WM_SETTINGCHANGE => {
                     a.end_animation();
                     a.sync_animation();
@@ -1399,7 +1444,7 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> 
                 }
                 WM_TIMER if wp.0 == USB_TIMER => {
                     let _ = KillTimer(Some(hwnd), USB_TIMER);
-                    if a.ui.idle() {
+                    if a.ui.idle() && !a.minimized && a.ui.private.is_none() {
                         a.begin(Job::List);
                     }
                 }
@@ -1500,7 +1545,7 @@ pub fn run() -> Result<()> {
         let hwnd = CreateWindowExW(
             WINDOW_EX_STYLE::default(),
             class,
-            w!("DeviceSteer · Preview 8"),
+            w!("DeviceSteer · Preview 9"),
             WS_OVERLAPPEDWINDOW,
             CW_USEDEFAULT,
             CW_USEDEFAULT,

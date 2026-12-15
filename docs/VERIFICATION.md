@@ -1,23 +1,45 @@
-# Preview 8 verification
+# Preview 9 verification
 
-This is a record of local checks for the Windows preview. The test machine was a Linux x86-64 cloud computer. No personal phone or physical Windows laptop was attached.
+Local testing used Linux x86-64, a Windows x64 build under Wine, and Windows cross-compilers. No physical iPhone or Windows laptop was attached. See [GitHub Actions](https://github.com/N3moStudio/DeviceSteer-Windows/actions) for the native Windows jobs for each commit.
 
-## Functional checks
+## Scroll behavior
 
-| Check | Result | What it establishes |
-| --- | --- | --- |
-| Rust tests in this repository | 126 core tests and 55 Linux viewer tests passed | Device logic, pairing fixtures, capture rules, layout, gestures, buffering and rotation |
-| Windows x64 test binary under Wine | 126 core tests and 56 viewer tests passed | Windows-specific logic including focus, capture, the close path and stale discovery responses. Some tests also run on Linux. |
-| ARM64 Windows Clippy | Passed with warnings denied | Type checks and lints for all native Rust targets |
-| HEVC decoder on Linux | 60 synthetic frames passed | Six input and output combinations, including padded 8-bit and 10-bit 1328 × 2880 frames cropped to 1320 × 2868. Checks include flush, distinct output and buffer boundaries. |
-| AAC-ELD decoder on Linux | Left, right and silent fixtures passed | Correct channel and sample counts. No Windows speaker was attached. |
-| Workflow validation | actionlint passed | Workflow syntax and static checks. This is separate from executing a hosted runner. |
+The same simulated wheel notch was passed to Preview 8 and Preview 9 at the center of a 440 × 956 point display, with default speed and a wheel delta of −120. Both traveled 124.28 points. The first movement decreased from 36.04 to 14.91 points. The new algorithm spaces updates from the start of each step, includes the time spent sending the previous step and limits how much a late update can move.
 
-The RustSec review covered 246 dependency entries. The [two remaining advisories](../SECURITY.md) include one flagged in the Windows ARM64 target check. The 8.30.1 Gitleaks scan found no known secret patterns in the publication directory. Neither check proves that all defects are absent.
+| Simulated work per step | Preview 8 motion | Preview 9 motion | Largest step in Preview 8 | Largest step in Preview 9 |
+| --- | ---: | ---: | ---: | ---: |
+| 0 ms | 126 ms | 144 ms | 36.04 pt | 22.74 pt |
+| 6 ms | 180 ms | 144 ms | 36.04 pt | 22.74 pt |
+| 20 ms | 306 ms | 198 ms | 36.04 pt | 31.36 pt |
 
-Both per-user installers were cross-built on Linux. The installer builder checked each EXE and decoder's target machine, SHA-256 manifest and all extracted payload files. Installation, uninstallation and upgrade on Windows hardware remain untested.
+Motion time runs from the first movement to the last scheduled movement. It excludes the final pause before lifting, network jitter, Windows scheduling and iOS processing. The zero-delay case takes 18 ms longer for a gentler start. These are deterministic timing simulations. They cannot predict the actual frame rate or input latency on a laptop.
 
-## Rotation benchmark
+## Local checks
+
+| Check | Result |
+| --- | --- |
+| Linux Rust tests | 127 core and 61 viewer tests passed |
+| Windows x64 under Wine | 127 core and 64 viewer tests passed |
+| ARM64 Windows Clippy | Passed for all targets with warnings denied |
+| Synthetic HEVC | 60 frames passed with 8-bit and 10-bit input, cropping, scaling, flush and buffer guards |
+| Windows x64 decoder DLL under Wine | With software decoding, Direct GPU display returned unavailable. The same 1320 × 2868 visible frame rendered successfully into memory. |
+| AAC-ELD | Left, right and silent fixtures passed |
+| Pairing compatibility | A synthetic pairing serialized by the Preview 8 library was read by the updated library. Its identifier, public key, corresponding signing key and discovery identity matched. |
+| Offline layouts | All ten generated sample images matched Preview 8 byte for byte. These samples exclude native menus. |
+| Dependency audit | [One unresolved advisory](../SECURITY.md) across 252 lockfile entries. No advisories suppressed. |
+| Publication checks | actionlint passed. Gitleaks found no known secret patterns in the source directory. |
+
+## Checks to repeat on hardware
+
+1. Install over Preview 8 and verify the selected device and settings survive. Follow the [installer checklist](../installer/README.md) for uninstall tests.
+2. In Settings on an unlocked phone, scroll one notch, reverse several times and make a slow two-finger drag. Check for accidental taps, missed movements and motion after release. Repeat over USB and Wi-Fi.
+3. Use [the measurement procedure](../BUILDING.md#measure-the-viewer-on-windows) for the same static, scrolling, resizing and minimized cases. Compare the default path and **Direct GPU display** at the same resolution. Check the codec label, colors, rotation, rounded corners, keyboard focus and a static screen immediately after restoring.
+4. Wake a saved phone after the laptop sleeps. Check discovery before viewing. Confirm the viewer never starts a session by itself.
+5. Test Bluetooth with a working device and an unavailable device. Confirm failed connections preserve the previous audio setting. Test a local video and select the PC as the iPhone media output. Check that recordings finish normally when closing the viewer.
+
+Direct GPU display is experimental and disabled by default. The software fallback check does not exercise a hardware swap chain. No end-to-end CPU, memory, battery, input latency or audio routing improvement has been measured on a Snapdragon laptop.
+
+## Earlier rotation benchmark from Preview 8
 
 The previous renderer wrote pixels a full row apart. The replacement processes 8 × 8 tiles, handles partial tiles and reuses a rotated image for repaints until another frame arrives. It releases this scratch buffer on minimize. At 1320 × 2868 a single 32-bit rotation buffer occupies about 14.4 MiB.
 
@@ -30,11 +52,3 @@ The table shows one run of the rotation function on synthetic 32-bit pixels. Bot
 | 180° | 3.487 | 1.323 |
 
 This measures CPU image rotation alone. The normal portrait path skips this operation. No claim about end-to-end latency, frame rate, CPU percentage or battery life on Snapdragon follows from this benchmark.
-
-## Checks to repeat on real hardware
-
-1. On Windows on Arm and Intel/AMD, [install, update and uninstall](../installer/README.md) the matching package using test data. Verify that user settings survive.
-2. With an unlocked test phone, open Calculator. Check USB and Wi-Fi separately. Wake a saved device after a missed search and confirm that the app waits for an explicit viewing action.
-3. Rotate during a scroll or a drag. Verify that a stale tap does not hit the next screen. Switch applications while typing, then close during a recording. Confirm that keys release and the MP4 opens.
-4. Compare static, scrolling and minimized runs using [the measurement procedure](../BUILDING.md#measure-the-viewer-on-windows). Check whether audio duplicates on the phone and PC.
-5. Review [dependency limitations](../SECURITY.md) before distributing builds. The unsigned preview and the media adapter still require hardware and driver testing.

@@ -1,19 +1,19 @@
-# DeviceSteer Native · Preview 8 · Windows 11 ARM64 and x64
+# DeviceSteer Native · Preview 9 · Windows 11 ARM64 and x64
 
 ## Install or update
 
 Close all copies of DeviceSteer. Choose one package. The viewer can reuse your existing DeviceSteer Wi-Fi pairing on the same Windows account.
 
-- **ARM64 setup for Windows on Arm** — Run `DeviceSteer-Preview8-Setup-ARM64.exe`, then open DeviceSteer from Start.
-- **x64 setup for Intel and AMD** — Run `DeviceSteer-Preview8-Setup-x64.exe`.
+- **ARM64 setup for Windows on Arm** — Run `DeviceSteer-Preview9-Setup-ARM64.exe`, then open DeviceSteer from Start.
+- **x64 setup for Intel and AMD** — Run `DeviceSteer-Preview9-Setup-x64.exe`.
 
   Both installers update the app for your Windows account in
   `%LOCALAPPDATA%\Programs\DeviceSteer`. For future updates, close the app and run the new Setup.
-- **Portable ZIP** — Use Extract All on `DeviceSteer-Preview8-ARM64.zip` in a new folder on ARM64.
-  Use `DeviceSteer-Preview8-x64.zip` on an Intel or AMD PC.
+- **Portable ZIP** — Use Extract All on `DeviceSteer-Preview9-ARM64.zip` in a new folder on ARM64.
+  Use `DeviceSteer-Preview9-x64.zip` on an Intel or AMD PC.
   Run `devicesteer-native.exe` with its matching `DeviceSteerHEVC.dll` beside it.
 
-Check that the title says Preview 8. This prototype is unsigned. Keep Windows protections enabled.
+Check that the title says Preview 9. This prototype is unsigned. Keep Windows protections enabled.
 
 ## Connect and check the picture
 
@@ -26,7 +26,9 @@ Check that the title says Preview 8. This prototype is unsigned. Keep Windows pr
 
 Your Wi-Fi pairing stays visible when a search times out. While the selected phone
 is offline, the viewer listens for its return for up to a minute. Minimizing pauses
-discovery. Restore the app or press **F5** to search again. Discovery never starts
+discovery. When Windows resumes from sleep, the viewer restarts the search for
+the selected offline phone and allows time for the Wi-Fi adapter to wake up.
+Restore the app or press **F5** to search again. Discovery never starts
 screen sharing. USB trust alone does not create a DeviceSteer Wi-Fi pairing.
 
 Open **Tools** with the gear at the top right, **F2** or a middle-click in the viewer.
@@ -51,13 +53,17 @@ test, unplug the cable before connecting.
 - Minimizing keeps the session running. Any active audio, recording and clipboard sync
   can continue in the background. Use the red Stop button to end the session or check
   **F2 → Stops when minimized** to restore the previous behavior. With the bundled decoder
-  the preview is limited to 15 fps during moves and resizes, and 4 fps while minimized.
-  Hidden frames skip onscreen drawing. The phone still sends video and the decoder
-  still processes reference frames. The optional Windows decoder manages its own rate.
+  the preview is limited to 15 fps while moving or resizing the window. During a resize
+  the surrounding controls may temporarily look softer. Minimizing releases the spare
+  picture and rotation buffers. The decoder keeps receiving reference frames but skips
+  routine display conversion until you restore the window. Startup and recovery frames
+  still pass through. The optional Windows player manages its own rate.
 - **Left-click** to tap or drag to swipe. A quick right-click holds for about 0.75 seconds.
   Keep the right button down for a longer press or drag before releasing.
 - **Scroll** with the wheel or two fingers. Shift+wheel scrolls sideways. Ctrl+wheel pinches
   in apps that support zoom. **F7** reverses scrolling and navigation gestures.
+  Preview 9 starts wheel movements more gently, smooths small trackpad updates and
+  discards leftover movement when you reverse direction. This works automatically.
 - **Home** opens the Home Screen. Use the mouse Back button to go back and **F6** for App
   Switcher. The last dock icon moves the controls beside or below the phone.
 - **Tools → Phone controls** includes Control Center, Notification Center, Spotlight, Siri
@@ -128,7 +134,7 @@ iPhone's own notification list on the live screen.
 
 ## Choose an audio output
 
-**iPhone only** is the default after this update. Leave both PC playback options off.
+**iPhone only** is the default on a fresh installation. Leave both PC playback options off.
 
 **PC as the media speaker (experimental)** uses Windows Bluetooth audio reception.
 The screen still uses USB or Wi-Fi. Pair the iPhone with Windows under **Settings →
@@ -136,7 +142,10 @@ Bluetooth & devices**. While viewing, choose **F2 → Use PC as Bluetooth speake
 Select the paired iPhone by name. If necessary, choose your PC in the iPhone
 Control Center media output picker. Play a local video with the volume low.
 
-Selecting a device turns off the duplicate audio stream. Use **F2 → Disconnect
+Once the Bluetooth connection opens, the viewer turns off duplicate audio.
+If it fails to open, the existing audio setting stays in effect. **F2 → Audio check**
+shows a connected Bluetooth receiver. Confirm the media output on the iPhone too.
+Use **F2 → Disconnect
 Bluetooth audio** to release the receiver. Ending the session also releases it.
 This route depends on Windows Bluetooth support and iOS output selection and can
 add delay. Calls, alerts and some apps can use a different route. If the device
@@ -196,10 +205,21 @@ Stop viewing before changing video settings in **Tools → Performance**. Use th
 - **Frame rate** offers 15, 24, 30, 60 fps or Unlimited (default). These limits apply to
   the preview. Recording uses the incoming video.
 - **Battery saver** selects 720 pixels and 24 fps. Turning it off restores Full resolution and Unlimited.
-- **GPU scaling** is experimental. Turn it off if the picture looks wrong.
+- **Direct GPU display (experimental)** is off by default. To try it, stop viewing,
+  select **F2 → Performance → Direct GPU display**, then reconnect. Look for
+  **HEVC · D3D11 Direct** in device details. This sends the video processor output to
+  Windows Composition and avoids copying every displayed frame back to the CPU.
+  If the driver or Windows rejects the display setup, the viewer tries the usual
+  display path on the same frame. If the image is blank or colors look wrong, stop,
+  uncheck the option and reconnect. This option includes GPU scaling.
+- **GPU scaling** alone uses the video processor but still copies pixels back to Windows
+  for display. The earlier scaling preference is preserved when you try Direct GPU display.
 - **Show statistics** reports viewer CPU as a share of the whole machine, RAM working set,
-  preview fps and local frame delay. The delay covers processing on the PC only. Compare
-  the same scrolling list at the same window size with and without Battery saver.
+  preview fps and local frame delay. The p95 value is the delay that 95% of sampled
+  frames met or beat in the last refresh, up to 256 samples. It measures arrival on
+  the PC to processing by the window thread. It excludes phone capture, network travel
+  and final display scanout. The down arrow includes frames skipped for rate limiting.
+  Compare the same scrolling list at the same window size with each setting.
 
 For a black picture, stop, press **F8** to select CPU and try View Screen again. F8 cycles
 through automatic D3D11 / CPU, CPU and the Windows player. The Windows player relies on
@@ -228,5 +248,5 @@ Settings are in `%LOCALAPPDATA%\local.devicesteer.viewer\preview-settings.json`.
 folder private because it also holds pairing data. Uninstalling via Windows Settings →
 Apps → Installed apps leaves settings, pairings and captures in place.
 
-See `DeviceSteer-Preview8-Source.zip` for source and build scripts and `Licenses\FFmpeg.txt`
+See `DeviceSteer-Preview9-Source.zip` for source and build scripts and `Licenses\FFmpeg.txt`
 for library licensing and rebuild instructions.

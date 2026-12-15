@@ -64,6 +64,7 @@
   "p4.native": "完整分辨率",
   "p4.fps": "帧率",
   "p4.max": "不限",
+  "p9.direct": "GPU 直接显示（实验性）",
   "p4.gpu": "GPU 缩放（实验性）",
   "p4.stats": "显示统计信息",
   "p4.gestures": "滚动与手势",

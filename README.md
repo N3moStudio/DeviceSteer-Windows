@@ -2,7 +2,7 @@
 
 Mirror a paired iPhone in a resizable Windows window and control it with a mouse, trackpad or keyboard. The viewer is written in Rust and uses Win32. Native builds are available for Windows 11 on Arm and for Intel or AMD PCs.
 
-**Preview 8** is an independent, community-maintained adaptation of [DeviceSteer by Sunghyun Kim](https://github.com/sunghyun-k/devicesteer/tree/5faf52bcc319f999dbe7baa90d6944480d476c94). The Windows viewer, installer and release process in this repository are separate from the original project. This preview is unaffiliated with Apple and the upstream project.
+**Preview 9** is an independent, community-maintained adaptation of [DeviceSteer by Sunghyun Kim](https://github.com/sunghyun-k/devicesteer/tree/5faf52bcc319f999dbe7baa90d6944480d476c94). The Windows viewer, installer and release process in this repository are separate from the original project. This preview is unaffiliated with Apple and the upstream project.
 
 <p>
   <img src="docs/images/viewer.png" width="265" alt="Compact viewer with a synthetic Calculator screen and phone controls">
@@ -10,6 +10,12 @@ Mirror a paired iPhone in a resizable Windows window and control it with a mouse
 </p>
 
 *These examples use the viewer's offline renderer and sample data.*
+
+## New in Preview 9
+
+Mouse wheels and precision touchpads start scrolling more gently and respond to direction changes. The viewer also retries discovery when Wi-Fi is slow to wake up. Minimizing releases spare image buffers and skips most display conversions.
+
+For an optional experiment, stop viewing, select **F2 → Performance → Direct GPU display**, then reconnect. **HEVC · D3D11 Direct** confirms the new path is active. Keep it off if you see driver or color issues. See the [viewer guide](crates/native/README.md#picture-quality-and-battery) for performance measurements and recovery.
 
 ## Get started
 

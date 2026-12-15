@@ -17,6 +17,35 @@ pub struct Monitor {
     usage: Usage,
 }
 
+// One bounded sample window per statistics refresh. A percentile highlights
+// local stalls that the single most recent frame could hide.
+pub struct FrameTimes {
+    ms: [u16; 256],
+    count: usize,
+}
+impl Default for FrameTimes {
+    fn default() -> Self {
+        Self {
+            ms: [0; 256],
+            count: 0,
+        }
+    }
+}
+impl FrameTimes {
+    pub fn record(&mut self, elapsed: Duration) {
+        self.ms[self.count % self.ms.len()] = elapsed.as_millis().min(u16::MAX as u128) as u16;
+        self.count += 1;
+    }
+    pub fn take_p95(&mut self) -> Option<u16> {
+        let n = std::mem::take(&mut self.count).min(self.ms.len());
+        if n == 0 {
+            return None;
+        }
+        let rank = (n * 95).div_ceil(100) - 1;
+        Some(*self.ms[..n].select_nth_unstable(rank).1)
+    }
+}
+
 impl Monitor {
     pub fn sample(&mut self) -> Usage {
         let now = Instant::now();
@@ -77,6 +106,25 @@ fn cpu_percent(ticks: u64, elapsed: Duration, processors: u32) -> Option<f32> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn latency_uses_a_bounded_recent_window_and_resets_when_idle() {
+        let mut t = FrameTimes::default();
+        for i in (1..=100).rev() {
+            t.record(Duration::from_millis(i));
+        }
+        assert_eq!(t.take_p95(), Some(95));
+        assert_eq!(t.take_p95(), None);
+        for _ in 0..300 {
+            t.record(Duration::from_secs(2));
+        }
+        for _ in 0..256 {
+            t.record(Duration::from_millis(4));
+        }
+        assert_eq!(t.take_p95(), Some(4));
+        t.record(Duration::MAX);
+        assert_eq!(t.take_p95(), Some(u16::MAX));
+    }
 
     #[test]
     fn cpu_is_a_share_of_the_whole_machine() {

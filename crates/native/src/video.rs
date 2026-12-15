@@ -11,7 +11,11 @@ use windows::{
     Media::{Core::*, MediaProperties::VideoEncodingProperties, Playback::*},
     Security::Cryptography::CryptographicBuffer,
     UI::Composition::{Desktop::DesktopWindowTarget, *},
-    Win32::{Foundation::HWND, System::WinRT::Composition::ICompositorDesktopInterop},
+    Win32::{
+        Foundation::HWND,
+        Graphics::Dxgi::IDXGISwapChain1,
+        System::WinRT::Composition::{ICompositorDesktopInterop, ICompositorInterop},
+    },
     core::{Interface, Result},
 };
 use windows_numerics::{Vector2, Vector3};
@@ -69,6 +73,47 @@ pub async fn pump(mut frames: broadcast::Receiver<Frame>, notify: Notify) -> any
     }
 }
 
+// Only the window thread binds and positions visuals. The decoder owns
+// Present and retains the same swap chain across frames and rotations.
+pub struct Attach {
+    pub chain: IDXGISwapChain1,
+    pub result: std::sync::mpsc::Sender<bool>,
+}
+
+pub struct Direct {
+    target: DesktopWindowTarget,
+    sprite: SpriteVisual,
+    corners: CompositionRoundedRectangleGeometry,
+}
+impl Direct {
+    pub fn place(&self, rect: Box2, display: &Display, scale: f32, floating: bool) -> Result<()> {
+        let (x, y, w, h, angle) = placement(rect, display.rotation);
+        let size = Vector2 {
+            X: w * scale,
+            Y: h * scale,
+        };
+        let r = if floating {
+            0.
+        } else {
+            size.X.min(size.Y) * 0.077
+        };
+        self.corners.SetSize(size)?;
+        self.corners.SetCornerRadius(Vector2 { X: r, Y: r })?;
+        self.sprite.SetSize(size)?;
+        self.sprite.SetRotationAngleInDegrees(angle)?;
+        self.sprite.SetOffset(Vector3 {
+            X: x * scale,
+            Y: y * scale,
+            Z: 0.,
+        })
+    }
+}
+impl Drop for Direct {
+    fn drop(&mut self) {
+        let _ = self.target.SetRoot(None);
+    }
+}
+
 pub struct Layer {
     target: DesktopWindowTarget,
     compositor: Compositor,
@@ -80,6 +125,23 @@ impl Layer {
         // The target is owned by the HWND's dispatcher thread.
         let target = unsafe { interop.CreateDesktopWindowTarget(hwnd, true) }?;
         Ok(Self { target, compositor })
+    }
+    pub fn attach(&self, chain: &IDXGISwapChain1) -> Result<Direct> {
+        let interop: ICompositorInterop = self.compositor.cast()?;
+        // The decoder transferred an owned, free-threaded DXGI reference.
+        let surface = unsafe { interop.CreateCompositionSurfaceForSwapChain(chain)? };
+        let brush = self.compositor.CreateSurfaceBrushWithSurface(&surface)?;
+        brush.SetStretch(CompositionStretch::Fill)?;
+        let sprite = self.compositor.CreateSpriteVisual()?;
+        sprite.SetBrush(&brush)?;
+        let corners = self.compositor.CreateRoundedRectangleGeometry()?;
+        sprite.SetClip(&self.compositor.CreateGeometricClipWithGeometry(&corners)?)?;
+        self.target.SetRoot(&sprite)?;
+        Ok(Direct {
+            target: self.target.clone(),
+            sprite,
+            corners,
+        })
     }
     pub fn play(&self, start: Start, notify: Notify) -> Result<Video> {
         let (w, h) = start.coded;

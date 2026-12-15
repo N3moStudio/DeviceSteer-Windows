@@ -146,6 +146,22 @@ static int scale(Decoder *d, const AVFrame *f, int visible_w,int visible_h, int 
     return n==h ? 0 : (n<0?n:AVERROR(EIO));
 }
 
+#ifdef _WIN32
+// A successful call transfers one reference to the viewer. On failure the
+// same AVFrame remains available for ds_render, even for a stationary phone.
+EXPORT IDXGISwapChain1 *ds_present(Decoder *d, int visible_w,int visible_h,int w,int h) {
+    if (!d || !d->try_processor || d->frame->format!=AV_PIX_FMT_D3D11 ||
+        visible_w<=0 || visible_h<=0 || w<=0 || h<=0 || w>4096 || h>4096) return NULL;
+    if (!vp_render(&d->processor,d->frame,visible_w,visible_h,w,h,NULL,0)) {
+        vp_clear(&d->processor);
+        return NULL;
+    }
+    d->rendered=1;
+    IDXGISwapChain1_AddRef(d->processor.chain);
+    return d->processor.chain;
+}
+#endif
+
 // Resize the visible, unpadded rectangle. The caller supplies 64 bytes of tail
 // padding for SIMD stores. Return 1 for a GPU blit or 0 for CPU conversion.
 EXPORT int ds_render(Decoder *d, int visible_w,int visible_h, int w,int h,

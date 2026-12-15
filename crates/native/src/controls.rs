@@ -118,6 +118,7 @@ impl WheelBatch {
         // momentum instead of applying it to the other axis.
         if let Some(old) = *q
             && old.horizontal == event.horizontal
+            && old.delta.signum() == event.delta.signum()
         {
             event.delta += old.delta;
         }
@@ -138,6 +139,8 @@ pub struct Scroll {
     anchor: Point,
     pending: f64,
     extent: f64,
+    last_step: Option<Instant>,
+    previous_distance: f64,
 }
 #[derive(Debug, PartialEq)]
 pub enum Step {
@@ -158,6 +161,11 @@ impl Scroll {
             self.pending = 0.;
             self.horizontal = w.horizontal;
         }
+        // Never make the user unwind the old tail to reverse direction.
+        if self.pending * w.delta < 0. {
+            self.pending = 0.;
+            self.last_step = None;
+        }
         let (width, extent) = self.orient(size);
         let (x, y) = self.orient(w.at);
         self.extent = extent;
@@ -168,12 +176,25 @@ impl Scroll {
     }
     pub fn reset(&mut self) -> bool {
         self.pending = 0.;
-        std::mem::take(&mut self.lift) || self.pos.take().is_some()
+        self.last_step = None;
+        self.previous_distance = 0.;
+        let contact = self.pos.take().is_some();
+        std::mem::take(&mut self.lift) || contact
     }
     pub fn moving(&self) -> bool {
         self.lift || self.pending.abs() >= if self.pos.is_some() { 0.5 } else { 14. }
     }
-    pub fn step(&mut self) -> Step {
+    // Start-to-start pacing counts time spent sending HID. If a send overruns
+    // the slot, yield before continuing instead of replaying a burst of ticks.
+    pub const TICK: Duration = Duration::from_millis(12);
+    pub fn next_tick(start: Instant, finished: Instant) -> Instant {
+        (start + Self::TICK).max(finished + Duration::from_millis(2))
+    }
+    // Resume a resting drag promptly but coalesce sub-tick trackpad input.
+    pub fn ready_at(&self, now: Instant) -> Instant {
+        self.last_step.map_or(now, |at| now.max(at + Self::TICK))
+    }
+    pub fn step(&mut self, now: Instant) -> Step {
         if std::mem::take(&mut self.lift) {
             if !self.moving() {
                 self.pending = 0.;
@@ -184,17 +205,29 @@ impl Scroll {
             return if self.reset() { Step::Lift } else { Step::Idle };
         }
         let h = self.extent;
-        let amount = self
-            .pending
-            .abs()
-            .min((self.pending.abs() * 0.29).clamp(4., h * 0.06))
-            * self.pending.signum();
+        // Ease according to elapsed time, including Windows timer jitter. Cap
+        // compensation after a stall. A one-notch start must cross the iOS
+        // drag threshold without jumping a third of the requested distance.
+        let elapsed = self
+            .last_step
+            .replace(now)
+            .map_or(Self::TICK, |t| now.saturating_duration_since(t));
+        let dt = elapsed.as_secs_f64().clamp(0.008, 0.024);
+        let fraction = 1. - (-dt / 0.040).exp();
+        let remaining = self.pending.abs();
+        // Limit acceleration as well as speed so an overdue tick cannot
+        // undo the gentle start. A fresh notch may follow a tiny trackpad step.
+        let cap = (self.previous_distance.max(14.) * 1.45)
+            .min(h * 0.035)
+            .max(3.);
+        let amount = remaining.min((remaining * fraction).clamp(2.75, cap)) * self.pending.signum();
         if let Some((x, y)) = self.pos {
             let next = (y + amount).clamp(h * 0.055, h * 0.945);
             if (next - y).abs() < 0.25 {
                 self.pos = None;
                 return Step::Lift;
             }
+            self.previous_distance = (next - y).abs();
             self.pending -= next - y;
             self.pos = Some((x, next));
             return Step::Move(self.orient((x, next)));
@@ -207,7 +240,8 @@ impl Scroll {
         } else {
             y.clamp(h * 0.37, h * 0.92)
         };
-        let dy = amount.abs().max(14.).min(self.pending.abs()) * amount.signum();
+        let dy = (remaining * 0.12).clamp(14., 24.).min(remaining) * amount.signum();
+        self.previous_distance = dy.abs();
         self.pending -= dy;
         self.pos = Some((x, y + dy));
         Step::Begin(self.orient((x, y)), self.orient((x, y + dy)))
@@ -289,13 +323,21 @@ impl Pan {
             // Windows reports each axis separately. Keep both until the intended
             // motion clears startup noise, then replay all of the winning delta.
             let axis = usize::from(horizontal);
+            let continuing = self.net[axis] * delta.signum() > 0;
             self.net[axis] = (self.net[axis] + delta).clamp(-720, 720);
             delta = self.net[axis];
             let other = self.net[1 - axis].abs();
             // A near-diagonal pan can stay ambiguous. After a full notch, let
             // the larger component scroll, but never navigate on a close call.
             let dominant = delta.abs() * 2 >= other * 3;
-            if delta.abs() < 32 || (!dominant && delta.abs() < 120.max(other)) {
+            // Pure vertical travel is the common case. Keep extra hysteresis
+            // for diagonal motion, sideways drift and navigation commands.
+            let threshold = if !horizontal && continuing && other == 0 {
+                18
+            } else {
+                32
+            };
+            if delta.abs() < threshold || (!dominant && delta.abs() < 120.max(other)) {
                 return Route::Ignore;
             }
             // Shift always requests sideways scrolling. Speed affects distance
@@ -537,7 +579,7 @@ mod tests {
         assert!(!batch.add(w));
         let mut s = Scroll::default();
         s.add(batch.take().unwrap(), SIZE);
-        assert_eq!(s.step(), Step::Idle);
+        assert_eq!(s.step(Instant::now()), Step::Idle);
         assert!(batch.take().is_none());
         for i in 0..1000 {
             assert_eq!(batch.add(w), i == 0);
@@ -561,14 +603,128 @@ mod tests {
         assert!(!batch.add(h));
         let mut s = Scroll::default();
         s.add(v, SIZE);
-        assert!(matches!(s.step(), Step::Begin(..)));
+        assert!(matches!(s.step(Instant::now()), Step::Begin(..)));
         s.add(batch.take().unwrap(), SIZE);
-        assert_eq!(s.step(), Step::Lift);
+        assert_eq!(s.step(Instant::now()), Step::Lift);
         assert!(s.moving());
-        assert!(matches!(s.step(), Step::Begin((x, y), (xx, yy)) if y == yy && xx - x >= 14.));
+        assert!(
+            matches!(s.step(Instant::now()), Step::Begin((x, y), (xx, yy)) if y == yy && xx - x >= 14.)
+        );
         s.add(v, SIZE);
         assert!(s.reset());
-        assert_eq!(s.step(), Step::Idle);
+        assert_eq!(s.step(Instant::now()), Step::Idle);
+    }
+    #[test]
+    fn precision_start_keeps_small_vertical_deltas_without_tapping() {
+        let t = Instant::now();
+        let mut p = Pan::default();
+        let mut s = Scroll::default();
+        for i in 1..=6 {
+            let route = p.feed(t, false, false, -3, false, WheelOptions::default());
+            if i < 6 {
+                assert_eq!(route, Route::Ignore);
+            } else {
+                assert_eq!(
+                    route,
+                    Route::Scroll {
+                        horizontal: false,
+                        delta: -18.
+                    }
+                );
+                s.add(
+                    Wheel {
+                        at: (120., 420.),
+                        horizontal: false,
+                        delta: -18.,
+                    },
+                    SIZE,
+                );
+                assert!(matches!(s.step(t),Step::Begin((_,y),(_,z)) if y-z>=14.));
+            }
+        }
+    }
+    #[test]
+    fn reversal_discards_both_queued_and_in_flight_momentum() {
+        let batch = WheelBatch::default();
+        let mut s = Scroll::default();
+        let t = Instant::now();
+        let down = Wheel {
+            at: (190., 480.),
+            delta: -480.,
+            horizontal: false,
+        };
+        s.add(down, SIZE);
+        let Step::Begin(_, (_, y)) = s.step(t) else {
+            panic!()
+        };
+        assert!(batch.add(down));
+        assert!(!batch.add(Wheel { delta: 30., ..down }));
+        let up = batch.take().unwrap();
+        assert_eq!(up.delta, 30.);
+        s.add(up, SIZE);
+        assert!(matches!(s.step(t+Scroll::TICK), Step::Move((_,z)) if z>y));
+    }
+    #[test]
+    fn high_rate_trackpad_resumes_without_spamming_or_lifting() {
+        let mut s = Scroll::default();
+        let start = Instant::now();
+        let w = Wheel {
+            at: (120., 480.),
+            delta: 14.,
+            horizontal: false,
+        };
+        s.add(w, SIZE);
+        assert!(matches!(s.step(start), Step::Begin(..)));
+        assert!(!s.moving());
+        for ms in 1..=10 {
+            let at = start + Duration::from_millis(ms);
+            s.add(Wheel { delta: 1., ..w }, SIZE);
+            assert_eq!(s.ready_at(at), start + Scroll::TICK);
+        }
+        assert!(matches!(s.step(start + Scroll::TICK), Step::Move(..)));
+        let after_idle = start + Duration::from_millis(50);
+        assert_eq!(s.ready_at(after_idle), after_idle);
+        assert!(s.reset());
+        assert_eq!(s.step(after_idle), Step::Idle);
+    }
+    #[test]
+    fn paced_notch_preserves_distance_and_lifts_once_despite_jitter() {
+        for send_ms in [0, 6, 17, 95] {
+            let mut t = Instant::now();
+            let mut s = Scroll::default();
+            s.add(
+                Wheel {
+                    at: (190., 480.),
+                    delta: -120.,
+                    horizontal: false,
+                },
+                SIZE,
+            );
+            let Step::Begin((_, start), (_, mut y)) = s.step(t) else {
+                panic!()
+            };
+            assert!((14.0..=16.).contains(&(start - y)));
+            let mut moves = 0;
+            while s.moving() {
+                let end = t + Duration::from_millis(send_ms);
+                let next = Scroll::next_tick(t, end);
+                assert!(next > end);
+                if send_ms <= 6 {
+                    assert_eq!(next - t, Scroll::TICK);
+                }
+                t = next;
+                let Step::Move((_, z)) = s.step(t) else {
+                    panic!()
+                };
+                assert!(z < y && y - z <= SIZE.1 * 0.035 + 0.001);
+                y = z;
+                moves += 1;
+                assert!(moves < 30);
+            }
+            assert!((start - y - SIZE.1 * 0.13).abs() < 0.5);
+            assert_eq!(s.step(t), Step::Lift);
+            assert_eq!(s.step(t), Step::Idle);
+        }
     }
     #[test]
     fn scroll_bounds_both_directions_and_lifts() {
@@ -587,7 +743,7 @@ mod tests {
                     let mut down = false;
                     let mut lifts = 0;
                     for _ in 0..100 {
-                        match s.step() {
+                        match s.step(Instant::now()) {
                             Step::Begin((x, y), (xx, yy)) => {
                                 assert!(!down && x > 0. && x < SIZE.0 && y > 0. && y < SIZE.1);
                                 if horizontal {

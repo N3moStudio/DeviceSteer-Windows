@@ -17,7 +17,7 @@ tracing.workspace = true
 uuid.workspace = true
 # Checks the downloaded Developer Disk Image against pinned hashes.
 sha2 = "0.10"
-# MP4 boxes for recordings (Apache-2.0). 2026.4+ needs rustc 1.93; the workspace builds on 1.88.
+# MP4 boxes for recordings (Apache-2.0). 2026.4+ needs rustc 1.93; the locked uuid dependency requires at least 1.89.
 shiguredo_mp4 = "=2026.3.0"
 # Screenshots: the device's 16-bit PNG is saved 8-bit (PITFALLS #63).
 png = "0.18"

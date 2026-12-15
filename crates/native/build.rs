@@ -38,7 +38,7 @@ fn main() {
     fs::write(&path, ico).unwrap();
     tauri_winres::WindowsResource::new()
         .set("ProductName", "DeviceSteer")
-        .set("FileDescription", "DeviceSteer · Preview 8")
+        .set("FileDescription", "DeviceSteer · Preview 9")
         .set("OriginalFilename", "devicesteer-native.exe")
         .set_icon_with_id(path.to_str().unwrap(), "101")
         .compile()

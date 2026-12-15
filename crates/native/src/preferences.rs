@@ -9,6 +9,7 @@ pub struct Preferences {
     pub stop_minimized: bool,
     pub audio: bool,
     pub processor: bool,
+    pub direct: bool,
     pub stats: bool,
     pub edge: usize,
     pub fps: u32,
@@ -27,6 +28,7 @@ impl Preferences {
             stop_minimized: flag("stop_minimized"),
             audio: flag("mirror_audio"),
             processor: flag("processor"),
+            direct: flag("direct_gpu"),
             stats: flag("stats"),
             side: flag("side"),
             hidden: v["hidden"].as_bool().unwrap_or(true),
@@ -58,7 +60,7 @@ impl Preferences {
     }
     pub fn write(&self, window: Value) -> Value {
         json!({"window":window, "stop_minimized":self.stop_minimized, "wifi":self.wifi, "auto_record":self.auto, "mirror_audio":self.audio,
-            "processor":self.processor,"stats":self.stats,"side":self.side,"hidden":self.hidden,
+            "processor":self.processor,"direct_gpu":self.direct,"stats":self.stats,"side":self.side,"hidden":self.hidden,
             "sizeChosen":true,"edge":self.edge,"fps":self.fps,"speed":self.wheel.speed,"reverse":self.wheel.reversed,
             "back":self.wheel.back,"switcher":self.wheel.switcher,
             "decoder":match self.backend{Playback::Auto=>"auto", Playback::Cpu=>"cpu",Playback::Windows=>"windows"}})
@@ -67,6 +69,13 @@ impl Preferences {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn direct_display_is_separate_from_older_scaling_preference() {
+        let mut p = Preferences::read(&json!({"processor":true}));
+        assert!(!p.direct && p.processor);
+        p.direct = true;
+        assert!(Preferences::read(&p.write(Value::Null)).direct);
+    }
     #[test]
     fn duplicate_audio_requires_a_new_opt_in() {
         let mut p = Preferences::read(&json!({"audio":true}));

@@ -4,7 +4,7 @@ Use the checked-in Cargo.lock. The pinned idevice git dependency requires Git an
 
 ## Run the Rust tests
 
-With stable Rust and Cargo installed, run these commands in the repository root.
+With current stable Rust and Cargo installed (at least Rust 1.89), run these commands in the repository root.
 
 ```sh
 cargo test --workspace --locked
@@ -30,9 +30,9 @@ Use Linux x86-64, Bash, stable Rust with Clippy, [LLVM-MinGW UCRT](https://githu
 rustup target add aarch64-pc-windows-gnullvm x86_64-pc-windows-gnullvm
 rustup component add clippy
 bash scripts/build-native-arm64.sh
-python3 scripts/build-installer.py target/DeviceSteer-Preview8-ARM64.zip
+python3 scripts/build-installer.py target/DeviceSteer-Preview9-ARM64.zip
 bash scripts/build-native-x64.sh
-python3 scripts/build-installer.py target/DeviceSteer-Preview8-x64.zip
+python3 scripts/build-installer.py target/DeviceSteer-Preview9-x64.zip
 ```
 
 Each script builds the native EXE and a separate DLL, checks the architecture and collects license texts. The installer builder extracts the finished installer and compares the payload with the original ZIP. See [installer checks](installer/README.md).
@@ -58,4 +58,4 @@ Start one copy of the viewer. In PowerShell, run the read-only measurement scrip
 ./crates/native/Measure-DeviceSteer.ps1 -Scenario Scrolling -Seconds 30
 ```
 
-Repeat at the same window size with a static screen and while minimized. Note the connection, decoder and preview size for each measurement. The on-screen delay measures local processing. It excludes the time spent capturing and transporting the frame.
+Repeat at the same window size with a static screen and while minimized. Note the connection, decoder and preview size for each measurement. The on-screen p95 delay measures local processing. It excludes capture, network transit and display scanout. For a GPU comparison, keep the same preview size, decoder and frame limit, and record the displayed codec name for each run. Test with Direct GPU display off first, then enable it while stopped and reconnect.

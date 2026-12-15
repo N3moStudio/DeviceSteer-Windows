@@ -19,6 +19,8 @@ pub struct Picture {
     pub h: usize,
     pub gpu: bool,
     pub processor: bool,
+    #[cfg(windows)]
+    pub direct: bool,
     pub decoded: (usize, usize),
     pub arrived: Option<std::time::Instant>,
     pub dropped: u64,
@@ -113,23 +115,30 @@ struct Queue {
 #[derive(Clone, Default)]
 pub struct Mailbox(Arc<Mutex<Queue>>, Arc<AtomicU32>, Arc<tokio::sync::Notify>);
 impl Mailbox {
+    const HIDDEN: u32 = u32::MAX;
     // Keep decoding references for seamless restore. Reduce conversion and UI
     // wakeups while the window is being repositioned or is off the desktop.
     pub fn set_window_state(&self, minimized: bool, moving: bool) {
-        self.1.store(
+        let limit = if minimized {
+            Self::HIDDEN
+        } else if moving {
+            15
+        } else {
+            0
+        };
+        if self.1.swap(limit, Ordering::AcqRel) != limit {
             if minimized {
-                4
-            } else if moving {
-                15
-            } else {
-                0
-            },
-            Ordering::Relaxed,
-        );
+                self.0.lock().unwrap().spare = None;
+            }
+            self.2.notify_waiters();
+        }
+    }
+    fn hidden(&self) -> bool {
+        self.1.load(Ordering::Acquire) == Self::HIDDEN
     }
     pub fn fps(&self, requested: u32) -> u32 {
         match (self.1.load(Ordering::Relaxed), requested) {
-            (0, rate) | (rate, 0) => rate,
+            (0 | Self::HIDDEN, rate) | (rate, 0) => rate,
             (limit, rate) => rate.min(limit),
         }
     }
@@ -138,7 +147,7 @@ impl Mailbox {
         let wake = q.latest.is_none();
         if !wake {
             q.replaced += 1;
-            q.spare = q.latest.take();
+            q.spare = q.latest.take().filter(|_| !self.hidden());
         }
         p.dropped += q.replaced;
         q.latest = Some(p);
@@ -147,7 +156,7 @@ impl Mailbox {
     pub fn take(&self, previous: Option<Picture>) -> Option<Picture> {
         let mut q = self.0.lock().unwrap();
         if let Some(p) = q.latest.take() {
-            q.spare = previous;
+            q.spare = previous.filter(|_| !self.hidden());
             drop(q);
             self.2.notify_waiters();
             Some(p)
@@ -165,6 +174,19 @@ impl Mailbox {
         last: Option<Instant>,
         requested: u32,
     ) -> Result<Option<T>, RecvError> {
+        // Keep the newest decoded reference while hidden. Wake on restore
+        // even if a static phone never sends another packet. The first frame
+        // after startup or loss must pass through to acknowledge recovery.
+        if last.is_some() {
+            let changed = self.2.notified();
+            if self.hidden() {
+                return tokio::select! {
+                    biased;
+                    _ = changed => Ok(None),
+                    next = frames.recv() => next.map(Some),
+                };
+            }
+        }
         let fps = self.fps(requested);
         if fps == 0
             && let Some(t) = last
@@ -272,9 +294,44 @@ mod tests {
         assert_eq!(decoder.fps(0), 15);
         assert_eq!(decoder.fps(10), 10);
         window.set_window_state(true, true);
-        assert_eq!(decoder.fps(60), 4);
+        assert!(decoder.hidden());
         window.set_window_state(false, false);
         assert_eq!(decoder.fps(60), 60);
+    }
+    #[tokio::test]
+    async fn minimized_keeps_references_and_wakes_on_restore_even_if_phone_is_quiet() {
+        let q = Mailbox::default();
+        let (tx, mut rx) = tokio::sync::broadcast::channel(4);
+        let last = Some(Instant::now() - Duration::from_secs(1));
+        q.publish(Picture::default());
+        q.take(Some(Picture {
+            w: 1320,
+            ..Default::default()
+        }));
+        q.set_window_state(true, false);
+        assert_eq!(q.buffer().w, 0);
+        assert_eq!(q.next(&mut rx, None, 0).await, Ok(None));
+        tx.send(8).unwrap();
+        assert_eq!(q.next(&mut rx, last, 0).await, Ok(Some(8)));
+        {
+            let pending = q.next(&mut rx, last, 0);
+            tokio::pin!(pending);
+            tokio::select! {
+                biased;
+                _ = &mut pending => panic!("unnecessary conversion while hidden"),
+                _ = tokio::task::yield_now() => {}
+            }
+            q.set_window_state(false, false);
+            assert_eq!(
+                tokio::time::timeout(Duration::from_secs(1), pending)
+                    .await
+                    .unwrap(),
+                Ok(None)
+            );
+        }
+        q.set_window_state(true, false);
+        drop(tx);
+        assert_eq!(q.next(&mut rx, last, 60).await, Err(RecvError::Closed));
     }
     #[test]
     fn rotation_matches_hid() {

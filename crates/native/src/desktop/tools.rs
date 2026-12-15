@@ -24,6 +24,7 @@ enum Tool {
     StopMinimized,
     Float,
     Stats,
+    DirectGpu,
     Gpu,
     Edge(usize),
     Rate(u32),
@@ -207,8 +208,12 @@ impl App {
             )?;
         }
         let check = root.sub(t("p5.audioCheck"))?;
-        if let Some(meter) = &self.meter {
-            let key = meter.key(Instant::now());
+        let status = if self.bt.enabled() && !self.bt.pending() {
+            Some("p6.btReady")
+        } else {
+            self.meter.as_ref().map(|m| m.key(Instant::now()))
+        };
+        if let Some(key) = status {
             unsafe {
                 AppendMenuW(check, MF_STRING | MF_GRAYED, 0, &HSTRING::from(t(key)))?;
             }
@@ -257,12 +262,14 @@ impl App {
             p.edge == 720 && p.fps == 24,
             can_set,
         )?;
+        let automatic = can_set && u.backend == Playback::Auto;
+        add(perf, DirectGpu, t("p9.direct"), p.direct, automatic)?;
         add(
             perf,
             Gpu,
             t("p4.gpu"),
-            p.processor,
-            (u.idle() || u.mode == Mode::List) && u.backend == Playback::Auto,
+            p.processor || p.direct,
+            automatic && !p.direct,
         )?;
         for edge in [0, 1440, 960, 720] {
             let option = if edge == 0 {
@@ -394,6 +401,7 @@ impl App {
                 self.prefs.stats = !self.prefs.stats;
                 self.reset_stats();
             }
+            DirectGpu => self.prefs.direct = !self.prefs.direct,
             Gpu => self.prefs.processor = !self.prefs.processor,
             Edge(n) => self.prefs.edge = n,
             Rate(n) => self.prefs.fps = n,

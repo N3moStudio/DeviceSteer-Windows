@@ -1,16 +1,18 @@
 // SPDX-License-Identifier: LGPL-2.1-or-later
-// Experimental D3D11VA -> cropped BGRA -> CPU readback for the GDI viewer.
-// The decoder and processor share FFmpeg's device. No COM objects cross threads.
+// The decoder thread owns FFmpeg's device and video processor. Only an owned
+// swap chain reference crosses to the UI, for binding to Windows Composition.
 #ifndef DEVICESTEER_VIDEO_PROCESSOR_H
 #define DEVICESTEER_VIDEO_PROCESSOR_H
 
 #include <libavutil/hwcontext_d3d11va.h>
+#include <dxgi1_2.h>
 
 typedef struct VideoProcessor {
     ID3D11VideoProcessorEnumerator *enumerator;
     ID3D11VideoProcessor *processor;
     ID3D11VideoProcessorOutputView *output;
     ID3D11Texture2D *target, *staging;
+    IDXGISwapChain1 *chain;
     // FFmpeg's D3D11VA pool uses one array texture. Each view holds a reference
     // to that texture, so it cannot be replaced behind this cache.
     ID3D11Texture2D *source;
@@ -27,14 +29,39 @@ static void vp_clear(VideoProcessor *v) {
     }
     if (v->output) ID3D11VideoProcessorOutputView_Release(v->output);
     if (v->target) ID3D11Texture2D_Release(v->target);
+    if (v->chain) IDXGISwapChain1_Release(v->chain);
     if (v->staging) ID3D11Texture2D_Release(v->staging);
     if (v->processor) ID3D11VideoProcessor_Release(v->processor);
     if (v->enumerator) ID3D11VideoProcessorEnumerator_Release(v->enumerator);
     *v=(VideoProcessor){0};
 }
 
+// Flip directly from the processor's cropped output. D3D11 keeps buffer
+// zero as the render target across presents. The compositor scales and rotates.
+static int vp_swap_chain(VideoProcessor *v, ID3D11Device *device, UINT w, UINT h) {
+    IDXGIDevice *dxgi=NULL;
+    IDXGIAdapter *adapter=NULL;
+    IDXGIFactory2 *factory=NULL;
+    DXGI_SWAP_CHAIN_DESC1 desc={
+        .Width=w, .Height=h, .Format=DXGI_FORMAT_B8G8R8A8_UNORM, .SampleDesc={1,0},
+        .BufferUsage=DXGI_USAGE_RENDER_TARGET_OUTPUT, .BufferCount=2,
+        .Scaling=DXGI_SCALING_STRETCH, .SwapEffect=DXGI_SWAP_EFFECT_FLIP_SEQUENTIAL,
+        .AlphaMode=DXGI_ALPHA_MODE_IGNORE
+    };
+    int ok=SUCCEEDED(ID3D11Device_QueryInterface(device,&IID_IDXGIDevice,(void **)&dxgi)) &&
+           SUCCEEDED(IDXGIDevice_GetAdapter(dxgi,&adapter)) &&
+           SUCCEEDED(IDXGIAdapter_GetParent(adapter,&IID_IDXGIFactory2,(void **)&factory)) &&
+           SUCCEEDED(IDXGIFactory2_CreateSwapChainForComposition(factory,(IUnknown *)device,
+                                                                &desc,NULL,&v->chain)) &&
+           SUCCEEDED(IDXGISwapChain1_GetBuffer(v->chain,0,&IID_ID3D11Texture2D,(void **)&v->target));
+    if (factory) IDXGIFactory2_Release(factory);
+    if (adapter) IDXGIAdapter_Release(adapter);
+    if (dxgi) IDXGIDevice_Release(dxgi);
+    return ok;
+}
+
 static int vp_init(VideoProcessor *v, AVD3D11VADeviceContext *dev,
-                   ID3D11Texture2D *src, UINT w, UINT h) {
+                   ID3D11Texture2D *src, UINT w, UINT h, int direct) {
     vp_clear(v);
     D3D11_TEXTURE2D_DESC desc;
     ID3D11Texture2D_GetDesc(src,&desc);
@@ -71,7 +98,9 @@ static int vp_init(VideoProcessor *v, AVD3D11VADeviceContext *dev,
         .Width=w, .Height=h, .MipLevels=1, .ArraySize=1, .Format=bgra,
         .SampleDesc={1,0}, .Usage=D3D11_USAGE_DEFAULT, .BindFlags=D3D11_BIND_RENDER_TARGET
     };
-    if (FAILED(ID3D11Device_CreateTexture2D(dev->device,&dst,NULL,&v->target))) return 0;
+    if (direct) {
+        if (!vp_swap_chain(v,dev->device,w,h)) return 0;
+    } else if (FAILED(ID3D11Device_CreateTexture2D(dev->device,&dst,NULL,&v->target))) return 0;
     D3D11_VIDEO_PROCESSOR_OUTPUT_VIEW_DESC view={.ViewDimension=D3D11_VPOV_DIMENSION_TEXTURE2D};
     if (FAILED(ID3D11VideoDevice_CreateVideoProcessorOutputView(video,(ID3D11Resource *)v->target,
                                                               v->enumerator,&view,&v->output)))
@@ -79,7 +108,7 @@ static int vp_init(VideoProcessor *v, AVD3D11VADeviceContext *dev,
     dst.Usage=D3D11_USAGE_STAGING;
     dst.BindFlags=0;
     dst.CPUAccessFlags=D3D11_CPU_ACCESS_READ;
-    if (FAILED(ID3D11Device_CreateTexture2D(dev->device,&dst,NULL,&v->staging))) return 0;
+    if (!direct && FAILED(ID3D11Device_CreateTexture2D(dev->device,&dst,NULL,&v->staging))) return 0;
     ID3D11VideoContext *ctx=dev->video_context;
     RECT target={0,0,(LONG)w,(LONG)h};
     ID3D11VideoContext_VideoProcessorSetOutputTargetRect(ctx,v->processor,TRUE,&target);
@@ -103,7 +132,9 @@ static int vp_render(VideoProcessor *v, const AVFrame *frame, int visible_w, int
     uintptr_t slice=(uintptr_t)frame->data[1];
     int ok=0;
     dev->lock(dev->lock_ctx);
-    if ((src!=v->source || w!=v->width || h!=v->height) && !vp_init(v,dev,src,w,h))
+    const int direct=out==NULL;
+    if ((src!=v->source || w!=v->width || h!=v->height || direct!=(v->chain!=NULL)) &&
+        !vp_init(v,dev,src,w,h,direct))
         goto done;
     if (slice>=v->slices) goto done;
     if (!v->inputs[slice]) {
@@ -128,6 +159,10 @@ static int vp_render(VideoProcessor *v, const AVFrame *frame, int visible_w, int
     D3D11_VIDEO_PROCESSOR_STREAM stream={.Enable=TRUE, .pInputSurface=v->inputs[slice]};
     if (FAILED(ID3D11VideoContext_VideoProcessorBlt(ctx,v->processor,v->output,0,1,&stream))) goto done;
 
+    if (direct) {
+        ok=SUCCEEDED(IDXGISwapChain1_Present(v->chain,0,0));
+        goto done;
+    }
     // The mapped pitch belongs to the driver, while the viewer uses packed rows.
     ID3D11DeviceContext *dc=dev->device_context;
     ID3D11Resource *staging=(ID3D11Resource *)v->staging;

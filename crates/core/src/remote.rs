@@ -374,7 +374,7 @@ pub(crate) async fn open_at(ip: std::net::Ipv4Addr, udid: &str) -> Result<Remote
 
 async fn open_verified(mut pairing: Pairing, advert: Advert) -> Result<RemoteTunnel> {
     let udid = &pairing.udid;
-    let stream = connect_any(&advert.addrs, None).await?;
+    let (stream, reachable) = connect_any(&advert.addrs).await?;
     let mut control = RemotePairingClient::new(RpPairingSocket::new(stream), HOST_NAME);
     step("pairing handshake", control.attempt_pair_verify()).await?;
     match tokio::time::timeout(crate::STEP_TIMEOUT, control.validate_pairing(&mut pairing.file)).await {
@@ -386,7 +386,10 @@ async fn open_verified(mut pairing: Pairing, advert: Advert) -> Result<RemoteTun
         Err(_) => bail!("pair-verify timed out (connection stalled)"),
     }
     let port = step("tunnel listener request", control.create_tcp_listener()).await?;
-    let stream = connect_any(&advert.addrs, Some(port)).await?;
+    // The verified control connection already found a working interface.
+    // Avoid waiting on a stale route twice, especially after laptop sleep.
+    let routes = tunnel_routes(&advert.addrs, reachable, port);
+    let (stream, _) = connect_any(&routes).await?;
     let tunnel = step("tunnel TLS handshake", connect_tls_psk_tunnel_native(stream, control.encryption_key())).await?;
     let client: IpAddr = tunnel.info.client_address.parse().context("tunnel setup failed: bad client address")?;
     let server: IpAddr = tunnel.info.server_address.parse().context("tunnel setup failed: bad server address")?;
@@ -395,18 +398,25 @@ async fn open_verified(mut pairing: Pairing, advert: Advert) -> Result<RemoteTun
     Ok(RemoteTunnel { adapter, rsd_port, _control: control })
 }
 
-/// A TCP connection to the first address that answers (`port` replaces the advert's).
-async fn connect_any(addrs: &[SocketAddr], port: Option<u16>) -> Result<TcpStream> {
-    let mut last = None;
-    for a in addrs {
-        let mut a = *a;
-        if let Some(p) = port {
-            a.set_port(p);
+fn tunnel_routes(addrs: &[SocketAddr], reachable: SocketAddr, port: u16) -> Vec<SocketAddr> {
+    let mut routes = Vec::with_capacity(addrs.len());
+    for mut addr in std::iter::once(reachable).chain(addrs.iter().copied()) {
+        addr.set_port(port);
+        if !routes.contains(&addr) {
+            routes.push(addr);
         }
+    }
+    routes
+}
+
+/// Return the working address including its IPv6 interface scope.
+async fn connect_any(addrs: &[SocketAddr]) -> Result<(TcpStream, SocketAddr)> {
+    let mut last = None;
+    for &a in addrs {
         match tokio::time::timeout(Duration::from_secs(5), TcpStream::connect(a)).await {
             Ok(Ok(s)) => {
                 let _ = s.set_nodelay(true);
-                return Ok(s);
+                return Ok((s, a));
             }
             Ok(Err(e)) => last = Some(e.to_string()),
             Err(_) => last = Some("timed out".into()),
@@ -536,6 +546,20 @@ mod tests {
 
     fn txt(pairs: &[(&str, &str)]) -> HashMap<String, String> {
         pairs.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect()
+    }
+
+    #[test]
+    fn tunnel_prefers_verified_interface_and_keeps_distinct_scopes() {
+        let stale = "192.0.2.7:123".parse().unwrap();
+        let reachable = "[fe80::1%3]:123".parse().unwrap();
+        let other = "[fe80::1%4]:123".parse().unwrap();
+        let addresses = [stale, other, reachable, stale, "[fe80::1%3]:321".parse().unwrap()];
+        let routes = tunnel_routes(&addresses, reachable, 9000);
+        assert_eq!(routes, vec![
+            "[fe80::1%3]:9000".parse::<SocketAddr>().unwrap(),
+            "192.0.2.7:9000".parse().unwrap(),
+            "[fe80::1%4]:9000".parse().unwrap(),
+        ]);
     }
 
     #[test]

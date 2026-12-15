@@ -64,6 +64,7 @@
   "p4.native": "Full resolution",
   "p4.fps": "Frame rate",
   "p4.max": "Unlimited",
+  "p9.direct": "Direct GPU display (experimental)",
   "p4.gpu": "GPU scaling (experimental)",
   "p4.stats": "Show statistics",
   "p4.gestures": "Scrolling and gestures",

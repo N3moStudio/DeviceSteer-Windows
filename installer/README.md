@@ -3,8 +3,8 @@
 Build the native viewer ZIP first. On Linux, install NSIS 3.11, 7-Zip and Python 3.11 or later. Run this from the repository root with the matching ZIP path.
 
 ```sh
-python3 scripts/build-installer.py /path/to/DeviceSteer-Preview8-ARM64.zip
-python3 scripts/build-installer.py /path/to/DeviceSteer-Preview8-x64.zip
+python3 scripts/build-installer.py /path/to/DeviceSteer-Preview9-ARM64.zip
+python3 scripts/build-installer.py /path/to/DeviceSteer-Preview9-x64.zip
 ```
 
 The builder reads the preview number from the archive name and checks it against the app. It verifies the checksums and PE machine types for both the viewer and decoder, builds the app icon, compiles the setup wizard and extracts the result to compare every payload file against the ZIP. The verified installer lands beside the archive.

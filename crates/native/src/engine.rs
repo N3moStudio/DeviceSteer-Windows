@@ -40,6 +40,7 @@ pub enum Event {
     Display(Display, usize),
     Start(video::Start),
     Playing,
+    Attach(video::Attach),
     Picture(Mailbox),
     Error(String),
     Done,
@@ -86,25 +87,39 @@ pub fn listen(udid: String, notify: Notify) -> Option<oneshot::Sender<()>> {
                 return;
             };
             rt.block_on(async move {
-                for seconds in [5, 10, 15, 30] {
-                    let reply = tokio::select! {
-                        biased;
-                        _ = &mut cancel => return,
-                        result = ds::wait_for_wifi(&udid, Duration::from_secs(seconds)) => result,
-                    };
-                    match reply {
-                        Ok(true) => {
-                            notify(Event::Nearby(udid));
-                            return;
-                        }
-                        Ok(false) => {}
-                        Err(_) => return,
+                let windows = [5, 10, 15, 30].map(Duration::from_secs);
+                tokio::select! {
+                    biased;
+                    _ = &mut cancel => {},
+                    nearby = watch_wifi(windows, |wait| ds::wait_for_wifi(&udid,wait)) => {
+                        if nearby { notify(Event::Nearby(udid.clone())); }
                     }
                 }
             });
         })
         .ok()?;
     Some(tx)
+}
+
+// On resume the Wi-Fi adapter may still be starting. An immediate DNS-SD
+// error should neither end the search nor burn through all attempts at once.
+async fn watch_wifi<F: Future<Output = Result<bool>>>(
+    windows: [Duration; 4],
+    mut find: impl FnMut(Duration) -> F,
+) -> bool {
+    for window in windows {
+        let end = tokio::time::Instant::now() + window;
+        if matches!(
+            tokio::time::timeout_at(end, find(window)).await,
+            Ok(Ok(true))
+        ) {
+            return true;
+        }
+        if tokio::time::Instant::now() < end {
+            tokio::time::sleep_until(end).await;
+        }
+    }
+    false
 }
 
 pub struct Worker {
@@ -518,7 +533,8 @@ impl Gesture {
             }
             return Ok(());
         }
-        match self.scroll.step() {
+        let started = Instant::now();
+        match self.scroll.step(started) {
             Step::Begin(p, q) => {
                 c.touch(Down, Some(p)).await?;
                 c.touch(Move, Some(q)).await?;
@@ -532,10 +548,11 @@ impl Gesture {
             Step::Idle => {}
         }
         // A short pause before lift prevents iOS from flinging a list (PITFALLS #17).
-        let moving = self.scroll.moving();
-        if moving || c.touching() {
-            self.deadline =
-                Some(Instant::now() + Duration::from_millis(if moving { 14 } else { 65 }));
+        let done = Instant::now();
+        if self.scroll.moving() {
+            self.deadline = Some(Scroll::next_tick(started, done));
+        } else if c.touching() {
+            self.deadline = Some(done + Duration::from_millis(65));
         }
         Ok(())
     }
@@ -642,6 +659,7 @@ async fn watch(
         edge: options.edge,
         fps: options.fps,
         processor: options.processor,
+        direct: options.direct,
     };
     let mut pump = Abort(if backend == Playback::Windows {
         tokio::task::spawn_local(video::pump(frames, notify.clone()))
@@ -827,7 +845,7 @@ async fn watch(
                                     gesture.scroll.add(w, size);
                                     if gesture.scroll.moving() {
                                         if !moving || gesture.deadline.is_none() {
-                                            gesture.deadline = Some(Instant::now());
+                                            gesture.deadline = Some(gesture.scroll.ready_at(Instant::now()));
                                         }
                                     } else {
                                         gesture.deadline = Some(Instant::now() + Duration::from_millis(65));
@@ -890,6 +908,33 @@ mod tests {
         assert!(Input::Detach.current(0, 2));
         assert!(Input::Presented(Instant::now()).current(0, 1));
     }
+    #[tokio::test]
+    async fn offline_watch_recovers_after_adapter_failure_but_never_spins() {
+        let windows = [Duration::from_millis(2); 4];
+        let mut calls = 0;
+        let started = Instant::now();
+        let result = watch_wifi(windows, |_| {
+            calls += 1;
+            std::future::ready(match calls {
+                1 => Err(anyhow::anyhow!("adapter asleep")),
+                2 => Ok(false),
+                _ => Ok(true),
+            })
+        })
+        .await;
+        assert!(result && calls == 3);
+        assert!(started.elapsed() >= windows[0] * 2);
+        let mut calls = 0;
+        assert!(
+            !watch_wifi(windows, |_| {
+                calls += 1;
+                std::future::ready(Ok(false))
+            })
+            .await
+        );
+        assert_eq!(calls, 4);
+    }
+
     #[test]
     fn long_or_repeated_startup_failures_stop() {
         let mut budget = Retries::default();

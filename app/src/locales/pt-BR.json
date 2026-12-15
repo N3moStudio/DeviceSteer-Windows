@@ -64,6 +64,7 @@
   "p4.native": "Resolução total",
   "p4.fps": "Taxa de quadros",
   "p4.max": "Sem limite",
+  "p9.direct": "Exibição direta pela GPU (experimental)",
   "p4.gpu": "Redimensionamento por GPU (experimental)",
   "p4.stats": "Mostrar estatísticas",
   "p4.gestures": "Rolagem e gestos",

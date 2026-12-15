@@ -171,6 +171,17 @@ pub(super) fn ready(hwnd: HWND) {
                 return Some((phones, a.lang.clone(), (a.generation, a.epoch)));
             }
             Outcome::Connected(link) => {
+                // Preserve the user's working audio and saved preference if
+                // opening Bluetooth fails. Commit the switch only on success.
+                if a.ui.locked || a.ui.paused {
+                    return None;
+                }
+                a.send(Input::Audio(false));
+                if !a.ui.live() {
+                    return None;
+                }
+                a.prefs.audio = false;
+                a.save();
                 a.bt = State::Active(link);
                 a.note(a.lang.t("p6.btReady").into());
             }
@@ -194,12 +205,6 @@ pub(super) fn ready(hwnd: HWND) {
                 && key == (a.generation, a.epoch)
                 && matches!(a.bt, State::Off)
             {
-                // Do not play the same media both through the receiver and AAC.
-                if a.prefs.audio {
-                    a.send(Input::Audio(false));
-                    a.prefs.audio = false;
-                    a.save();
-                }
                 start(a, Some(id.clone()));
             }
         });

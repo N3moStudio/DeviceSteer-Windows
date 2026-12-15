@@ -278,6 +278,12 @@ impl Recorder {
         Ok(())
     }
 
+    /// Header and accepted sample bytes, including buffered AAC. The final
+    /// movie index is written on stop and only included in RecordSummary.
+    pub fn bytes(&self) -> u64 {
+        self.writer.as_ref().map_or(0, Writer::bytes)
+    }
+
     pub fn frames(&self) -> u64 {
         self.frames
     }
@@ -343,8 +349,10 @@ mod tests {
         let au = keyframe_with(sps_nal(320, 240));
         let path = std::env::temp_dir().join(format!("native-{}.mp4", uuid::Uuid::new_v4()));
         let mut writer = Recorder::create(&path).unwrap();
+        let header = writer.bytes();
         // Early audio must not create a track before the first video keyframe.
         writer.push_audio(&[1, 2, 3], 1024).unwrap();
+        assert_eq!(writer.bytes(), header);
         let mut frame = Frame {
             rtp_ts: 0,
             pts_us: 0,
@@ -362,7 +370,10 @@ mod tests {
         frame.annexb = Arc::new(vec![0, 0, 0, 1, 2, 1, 9]);
         frame.keyframe = false;
         writer.push(&frame).unwrap();
+        let accepted = writer.bytes();
+        assert_eq!(accepted, header + au.sample().len() as u64 + 7);
         let summary = writer.finish(std::time::Duration::from_secs(1)).unwrap();
+        assert!(summary.bytes > accepted);
         let bytes = std::fs::read(&path).unwrap();
         std::fs::remove_file(&path).unwrap();
         assert_eq!((summary.frames, summary.keyframes, summary.seconds), (2, 1, 2.0));

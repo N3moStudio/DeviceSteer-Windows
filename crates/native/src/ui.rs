@@ -69,6 +69,12 @@ pub struct Ui {
     pub stop_minimized: bool,
     pub exported: Option<std::path::PathBuf>,
     pub recording: bool,
+    pub recording_time: std::time::Duration,
+    pub recording_bytes: u64,
+    pub recording_sound: bool,
+    pub storage_notice: Option<&'static str>,
+    pub quality: Option<devicesteer_core::StreamQuality>,
+    pub shortcuts: crate::shortcuts::Shortcuts,
     pub waiting_for_frame: bool,
     pub recording_timeout: bool,
     pub paused: bool,
@@ -487,12 +493,16 @@ impl Ui {
                 format!("{}  ·  {}", link, status)
             };
             if self.reversed {
-                format!("{text}  ·  F7 ↔")
+                format!("{text}  ·  {} ↔", self.shortcuts.label(0x76))
             } else {
                 text
             }
         } else if self.idle() {
-            format!("F8   /   {}", self.backend.label())
+            format!(
+                "{}   /   {}",
+                self.shortcuts.label(0x77),
+                self.backend.label()
+            )
         } else {
             String::new()
         };
@@ -529,7 +539,16 @@ impl Ui {
             None
         };
         let badge = hint
-            .map(|(label, key)| format!("{}{key}", t(label)))
+            .map(|(label, key)| {
+                if let Some(n) = key
+                    .strip_prefix("  ·  F")
+                    .and_then(|s| s.parse::<usize>().ok())
+                {
+                    format!("{}  ·  {}", t(label), self.shortcuts.label(0x6f + n))
+                } else {
+                    format!("{}{key}", t(label))
+                }
+            })
             .unwrap_or(badge);
         let badge = if self.idle()
             && self.wifi_unreadable

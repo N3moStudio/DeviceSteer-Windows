@@ -1,19 +1,19 @@
-# DeviceSteer Native · Preview 12 · Windows 11 ARM64 and x64
+# DeviceSteer Native · Preview 13 · Windows 11 ARM64 and x64
 
 ## Install or update
 
 Close all copies of DeviceSteer. Choose one package. The viewer can reuse your existing DeviceSteer Wi-Fi pairing on the same Windows account.
 
-- **ARM64 setup for Windows on Arm** — Run `DeviceSteer-Preview12-Setup-ARM64.exe`, then open DeviceSteer from Start.
-- **x64 setup for Intel and AMD** — Run `DeviceSteer-Preview12-Setup-x64.exe`.
+- **ARM64 setup for Windows on Arm** — Run `DeviceSteer-Preview13-Setup-ARM64.exe`, then open DeviceSteer from Start.
+- **x64 setup for Intel and AMD** — Run `DeviceSteer-Preview13-Setup-x64.exe`.
 
   Both installers update the app for your Windows account in
   `%LOCALAPPDATA%\Programs\DeviceSteer`. For future updates, close the app and run the new Setup.
-- **Portable ZIP** — Use Extract All on `DeviceSteer-Preview12-ARM64.zip` in a new folder on ARM64.
-  Use `DeviceSteer-Preview12-x64.zip` on an Intel or AMD PC.
+- **Portable ZIP** — Use Extract All on `DeviceSteer-Preview13-ARM64.zip` in a new folder on ARM64.
+  Use `DeviceSteer-Preview13-x64.zip` on an Intel or AMD PC.
   Run `devicesteer-native.exe` with its matching `DeviceSteerHEVC.dll` beside it.
 
-Check that the title says Preview 12. This prototype is unsigned. Keep Windows protections enabled.
+Check that the title says Preview 13. This prototype is unsigned. Keep Windows protections enabled.
 
 **F2 → All tools → Updates → Check for updates** asks GitHub for the latest published release and
 looks for a newer preview installer for this build's architecture. **Check GitHub on startup**
@@ -64,7 +64,27 @@ On laptops with media keys, hold **Fn** with the function key.
 viewing, switch this preference off and reconnect. Check for USB in the viewer. For a Wi-Fi
 test, unplug the cable before connecting.
 
+**Switch on disconnect** is on by default. If a live session drops, the viewer can reopen
+the same verified iPhone over USB or a saved Wi-Fi pairing. Expect a pause. Connecting a
+cable during a working Wi-Fi session does not interrupt it. Private IP sessions stay on the
+specified address. After a reconnect, check the connection label and restart recording
+and clipboard sync yourself. Turn off switching under **F2 → Connection** while stopped.
+
+**F2 → Connection** also shows incoming video FPS, missing video packets and frame jitter
+over the most recent sample. Jitter measures the average difference between frame spacing at
+the sender and at the receiver. The last sample can remain visible on a static screen.
+Compare incoming FPS with **F2 → Performance** to distinguish a quiet phone from a busy viewer.
+
 ## Window and controls
+
+- In **Phone only**, hover at the top center for the drag handle, full viewer, pin, settings
+  and stop controls. The toolbar indicates recording while visible.
+- Click the Windows tray icon to restore DeviceSteer. Right-click for Settings, reconnect,
+  stop or exit. **F2 → General → Minimize to system tray** is optional. **Stop viewing when
+  minimized** still ends the session when enabled, even if you hide the window in the tray.
+- **F2 → General → Customize keyboard shortcuts** reassigns the default F3 to F12 actions.
+  F1 starts free. Choosing an occupied key swaps the two actions. F2 always opens Settings.
+  Choose **Restore default keys** to return to the shortcuts in this guide.
 
 - **F11** switches between the full viewer and Phone only. In Phone only, Alt+left-drag
   anywhere to move the phone. Drag an edge or corner to resize it.
@@ -194,7 +214,7 @@ below diagnoses this copy and the PC output, independent of Bluetooth.
    A short tone tests the Windows playback path even without a phone.
    **Test tone sent** means Windows accepted playback. If you hear nothing, check
    the output device and mute state under **Audio check → Open volume mixer**.
-2. While live, enable **F2 → Recording & sound → Also play iPhone audio on PC**. Play a video with speech
+2. While live, enable **F2 → Recording → Also play iPhone audio on PC**. Play a video with speech
    that you recorded yourself. In Photos, make sure the speaker icon is unmuted.
 3. Reopen **F2 → All tools → Audio check** during playback for a fresh status. The status is
    sampled when the menu opens and appears only when audio streaming is enabled.
@@ -207,6 +227,8 @@ below diagnoses this copy and the PC output, independent of Bluetooth.
 | Windows audio queue full | Turn playback off and back on after choosing a working output. |
 | iPhone audio unavailable | The session did not offer audio or the decoder or driver failed. Check the speaker test, matching DLL and connection. |
 
+PC playback starts with a short audio buffer and adjusts its target between 10 and 30 ms
+when incoming packets arrive unevenly. This is only one part of playback latency.
 Some apps may withhold audio. The phone may still play sound. Recording audio has its own switch.
 
 ## Capture and clipboard
@@ -214,11 +236,15 @@ Some apps may withhold audio. The phone may still play sound. Recording audio ha
 - **F3** saves a PNG in **Pictures\DeviceSteer**.
 - **F4** starts or stops an MP4 in **Videos\DeviceSteer**. An amber dot means the viewer is
   waiting for an independent video frame. Red means the file is recording. Press F4 again
-  to cancel while waiting. Phone only hides the dot. Check **F2 → Recording & sound** for status.
+  to cancel while waiting. **F2 → Recording** shows elapsed time, file size and audio activity.
+  **F2 → General** opens the recordings and screenshots folders.
+- If Windows reports free space, the viewer warns at about 256 MiB and attempts to finish
+  the clip early at about 64 MiB, allowing extra room for the MP4 index. Other programs
+  can still fill the disk faster than the viewer checks it. Keep free space for long clips.
 - F4 uses the current connection. If the phone ignores both frame requests, the viewer gives
-  up after six seconds and leaves the live view running. **F2 → Recording & sound → Restart & record**
+  up after six seconds and leaves the live view running. **F2 → Recording → Restart & record**
   then offers a one-time reconnect to capture the first frame. Keep one orientation per clip.
-- For a soundtrack, enable **F2 → Recording & sound → Include iPhone audio** before starting.
+- For a soundtrack, enable **F2 → Recording → Include iPhone audio** before starting.
   This saves the available iPhone audio as stereo AAC-LC. It never opens the laptop microphone
   or enables speaker playback. A missing audio stream or encoder leaves video recording available.
   Start a short test clip in Photos and play the saved file to confirm that the app supplies sound.
@@ -235,12 +261,22 @@ recordings and phone controls remain unavailable until the video recovers.
 
 ## Picture quality and battery
 
-Stop viewing before changing video settings in **All tools → Performance**. Use the default
-**D3D11 / CPU** decoder to access all options.
+Change the preview size, frame limit and preset in **F2 → Performance** even while live.
+Use the default **D3D11 / CPU** decoder to access all options. Stop viewing before changing
+decoder or GPU modes. These preview controls leave the incoming stream and MP4 size alone.
+
+| Preset | Picture | Frame rate |
+| --- | --- | --- |
+| Battery saver | Up to 720 pixels on the long side | Up to 24 fps |
+| Balanced (new install) | Full | Auto, up to 60 fps and the display refresh rate |
+| Smooth | Full | Auto, up to the display refresh rate, with higher limits during light motion |
+| Max quality | Full | No manual frame limit |
+
+The phone determines how many frames it sends. A higher limit cannot create additional frames.
 
 - **F2 → Performance** shows live CPU and memory graphs for DeviceSteer and the current
   rendering path. The graphs keep up to 46 samples, about 45 seconds, only while visible.
-  The frame counter reflects preview updates processed by the viewer. The Windows player
+  The frame counter counts previews presented by the viewer. The Windows player
   does not expose that counter.
 - **Automatic GPU tuning** is on by default. It compares conversion and scaling time on
   up to 12 ordinary preview frames when using hardware decoding. The viewer keeps D3D11
@@ -248,6 +284,8 @@ Stop viewing before changing video settings in **All tools → Performance**. Us
   Fixed GPU scaling, Direct GPU display and manual decoders take precedence. Disable tuning
   while stopped for fixed CPU conversion with hardware decoding.
 - **Preview size** defaults to **Full resolution**, the size of the incoming picture.
+  **Fit** uses the smallest of 720, 960, 1440 or Full that covers the visible phone’s
+  long edge in physical pixels. It updates after resizing as fresh frames arrive.
   A smaller window still fits the entire screen. Full resolution can use more CPU
   and memory. For smoother playback on a busy PC, try a 1440, 960 or 720 pixel limit.
   Preview 6 and earlier saved 960 for both the default and a manual choice. Upgrading from those versions
@@ -256,14 +294,15 @@ Stop viewing before changing video settings in **All tools → Performance**. Us
 - When no new preview image arrives for several seconds, the viewer releases the spare
   pixel buffer and keeps the visible picture. This applies to display paths that copy
   pixels into system memory. Direct GPU display normally needs no such buffer.
-- **Adaptive frame rate** is the default for new installations and older unlimited settings.
-  It caps preview conversion at 15 fps after a run of very small frame updates, or 30 fps
-  if producing frames stays expensive. Interaction temporarily lifts these adaptive caps.
-  Resolution stays the same. The viewer still decodes the reference frames.
-- **Frame rate** offers fixed limits of 15, 24, 30 or 60 fps and Unlimited. Selecting one turns
-  off adaptive pacing. Existing fixed choices survive an upgrade. This affects preview only.
-  Recording uses the incoming video.
-- **Battery saver** selects 720 pixels and 24 fps. Turning it off restores Full resolution and Adaptive.
+- **Auto** uses the sizes of incoming video updates to estimate activity. As updates
+  get smaller and stay small, Balanced steps down through 30, 15, 10 and 5 fps. Smooth
+  uses 60, 30, 15 and 10 fps. Larger updates lift those limits. Input lifts the quiet-screen
+  limit for one second. Sustained expensive conversion can still limit Auto to 30 fps.
+  **General → Low battery limit** also caps Auto at 30 fps on battery when Windows energy
+  saver is active or charge is at 20% or below. A still screen can receive zero new frames.
+- **Frame rate** also offers 15, 24, 30, 60 fps or Max. These override Auto, including its
+  low battery limit. The separate moving and resizing limit still applies. Existing fixed
+  choices survive an upgrade. Auto leaves resolution unchanged and still decodes reference frames.
 - **Direct GPU display (experimental)** is off by default. To try it, stop viewing,
   select **F2 → All tools → Performance → Direct GPU display**, then reconnect. Look for
   **HEVC · D3D11 Direct** in device details. This sends the video processor output to
@@ -303,9 +342,11 @@ system HEVC support and disables the preview size and frame rate options.
   on a private network. A phone alone on cellular may not answer. For tests with a home VPN,
   a hotspot or a second PC, read [CONNECTIVITY.md](CONNECTIVITY.md).
 
+Display, scrolling and connection choices are remembered separately for each iPhone.
+Sound, automatic recording, keyboard shortcuts and window preferences apply across phones.
 Settings are in `%LOCALAPPDATA%\local.devicesteer.viewer\preview-settings.json`. Keep this
 folder private because it also holds pairing data. Uninstalling via Windows Settings →
 Apps → Installed apps leaves settings, pairings and captures in place.
 
-See `DeviceSteer-Preview12-Source.zip` for source and build scripts and `Licenses\FFmpeg.txt`
+See `DeviceSteer-Preview13-Source.zip` for source and build scripts and `Licenses\FFmpeg.txt`
 for library licensing and rebuild instructions.

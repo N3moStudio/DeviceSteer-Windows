@@ -20,7 +20,7 @@ use super::transfer::{MAX_BYTES, MAX_TEXT, bitmap, decode_text, dib_header, enco
 const CF_DIB: u32 = 8;
 const CF_UNICODETEXT: u32 = 13;
 
-fn folder(video: bool) -> Result<PathBuf> {
+pub(crate) fn folder(video: bool) -> Result<PathBuf> {
     let id = if video {
         FOLDERID_Videos
     } else {

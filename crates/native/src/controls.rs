@@ -112,8 +112,22 @@ pub struct Wheel {
     pub at: Point,
     pub horizontal: bool,
     pub delta: f64,
+    fine: bool,
+    reset_tail: bool,
 }
 impl Wheel {
+    fn new(at: Point, horizontal: bool, delta: f64) -> Self {
+        // A full wheel notch still measures at least 60 units at 0.5×.
+        // Keep this hint across batching. Windows can present a precision
+        // touchpad and a high-resolution wheel through the same messages.
+        Self {
+            at,
+            horizontal,
+            delta,
+            fine: delta.abs() < 60.,
+            reset_tail: false,
+        }
+    }
     pub fn inside(
         rect: Box2,
         x: f32,
@@ -122,11 +136,8 @@ impl Wheel {
         horizontal: bool,
         delta: f64,
     ) -> Option<Self> {
-        (delta != 0. && rect.contains(x, y)).then(|| Self {
-            at: rect.point(x, y, screen),
-            horizontal,
-            delta,
-        })
+        (delta != 0. && rect.contains(x, y))
+            .then(|| Self::new(rect.point(x, y, screen), horizontal, delta))
     }
 }
 /// One zoom in flight and at most one waiting behind it. The first event
@@ -166,11 +177,17 @@ impl WheelBatch {
         let notify = q.is_none();
         // Shift can change axes while a wake is still in flight. Discard stale
         // momentum instead of applying it to the other axis.
-        if let Some(old) = *q
-            && old.horizontal == event.horizontal
-            && old.delta.signum() == event.delta.signum()
-        {
-            event.delta += old.delta;
+        if let Some(old) = *q {
+            if old.horizontal == event.horizontal && old.delta.signum() == event.delta.signum() {
+                event.delta += old.delta;
+                event.fine &= old.fine;
+                event.reset_tail |= old.reset_tail;
+            } else {
+                // The direction might change twice between worker reads.
+                // A final delta matching the old direction must still cancel
+                // the unconsumed distance from the earlier gesture.
+                event.reset_tail = true;
+            }
         }
         event.delta = event.delta.clamp(-720., 720.);
         *q = Some(event);
@@ -192,6 +209,7 @@ pub struct Scroll {
     last_step: Option<Instant>,
     last_report: Option<Instant>,
     previous_distance: f64,
+    fine: bool,
 }
 #[derive(Debug, PartialEq)]
 pub enum Step {
@@ -216,10 +234,11 @@ impl Scroll {
             self.horizontal = w.horizontal;
         }
         // Never make the user unwind the old tail to reverse direction.
-        if self.pending * w.delta < 0. {
+        if w.reset_tail || self.pending * w.delta < 0. {
             self.pending = 0.;
             self.previous_distance = 0.;
         }
+        self.fine = w.fine;
         let (width, extent) = self.orient(size);
         let (x, y) = self.orient(w.at);
         self.extent = extent;
@@ -300,22 +319,30 @@ impl Scroll {
             return if self.reset() { Step::Lift } else { Step::Idle };
         }
         let h = self.extent;
-        // Ease according to elapsed time, including Windows timer jitter. Cap
-        // compensation after a stall. A one-notch start must cross the iOS
-        // drag threshold without jumping a third of the requested distance.
+        // Under constant deceleration, the square root of the remaining
+        // distance decreases linearly with time. This reaches the target in
+        // finite steps even over a slow link. Fine input already contains OS
+        // momentum, so follow it with a shorter tail. Bound catch-up on stalls.
         let elapsed = self
             .last_step
             .replace(now)
             .map_or(Self::TICK, |t| now.saturating_duration_since(t));
-        let dt = elapsed.as_secs_f64().clamp(0.008, 0.024);
-        let fraction = 1. - (-dt / 0.040).exp();
+        let dt = elapsed.as_secs_f64().clamp(0.008, 0.048);
         let remaining = self.pending.abs();
-        // Limit acceleration as well as speed so an overdue tick cannot
-        // undo the gentle start. A fresh notch may follow a tiny trackpad step.
+        // Rates in sqrt(points) per second. With no acceleration limit,
+        // 100 points take about 114 ms by wheel or 68 ms by precision pan.
+        let rate = if self.fine { 146. } else { 88. };
+        let rest = (remaining.sqrt() - dt * rate).max(0.).powi(2);
+        // Merge the last sub-point correction into this move where possible.
+        let desired = if rest < 1. {
+            remaining
+        } else {
+            remaining - rest
+        };
         let cap = (self.previous_distance.max(Self::MIN_DRAG) * 1.45)
             .min(h * 0.035)
             .max(3.);
-        let amount = remaining.min((remaining * fraction).clamp(2.75, cap)) * self.pending.signum();
+        let amount = desired.min(cap) * self.pending.signum();
         if let Some((x, y)) = self.pos {
             let next = (y + amount).clamp(h * 0.055, h * 0.945);
             self.previous_distance = (next - y).abs();
@@ -749,16 +776,8 @@ mod tests {
     }
     #[test]
     fn axis_change_drops_stale_momentum_and_lifts_before_the_next_drag() {
-        let v = Wheel {
-            at: (180., 210.),
-            delta: -120.,
-            horizontal: false,
-        };
-        let h = Wheel {
-            horizontal: true,
-            delta: 120.,
-            ..v
-        };
+        let v = Wheel::new((180., 210.), false, -120.);
+        let h = Wheel::new(v.at, true, 120.);
         let batch = WheelBatch::default();
         assert!(batch.add(v));
         assert!(!batch.add(h));
@@ -792,14 +811,7 @@ mod tests {
                         delta: -18.
                     }
                 );
-                s.add(
-                    Wheel {
-                        at: (120., 420.),
-                        horizontal: false,
-                        delta: -18.,
-                    },
-                    SIZE,
-                );
+                s.add(Wheel::new((120., 420.), false, -18.), SIZE);
                 assert!(matches!(s.step(t),Step::Begin((_,y),(_,z)) if y-z>=14.));
             }
         }
@@ -809,37 +821,98 @@ mod tests {
         let batch = WheelBatch::default();
         let mut s = Scroll::default();
         let t = Instant::now();
-        let down = Wheel {
-            at: (190., 480.),
-            delta: -480.,
-            horizontal: false,
-        };
+        let down = Wheel::new((190., 480.), false, -480.);
         s.add(down, SIZE);
         let Step::Begin(_, (_, y)) = s.step(t) else {
             panic!()
         };
         assert!(batch.add(down));
-        assert!(!batch.add(Wheel { delta: 30., ..down }));
+        assert!(!batch.add(Wheel::new(down.at, down.horizontal, 30.)));
         let up = batch.take().unwrap();
         assert_eq!(up.delta, 30.);
         s.add(up, SIZE);
         assert!(matches!(s.step(t+Scroll::TICK), Step::Move((_,z)) if z>y));
     }
     #[test]
+    fn queued_return_to_the_original_direction_does_not_revive_its_old_tail() {
+        let mut s = Scroll::default();
+        let batch = WheelBatch::default();
+        let anchor = (190., 480.);
+        s.add(Wheel::new(anchor, false, -480.), SIZE);
+        let now = Instant::now();
+        let Step::Begin(_, (_, y)) = s.step(now) else {
+            panic!()
+        };
+        assert!(batch.add(Wheel::new(anchor, false, 120.)));
+        for _ in 0..2 {
+            assert!(!batch.add(Wheel::new(anchor, false, -5.)));
+        }
+        s.add(batch.take().unwrap(), SIZE);
+        let Step::Move((_, z)) = s.step(now + Scroll::TICK) else {
+            panic!()
+        };
+        assert!(z < y);
+        let travel = SIZE.1 * 0.13 * 10. / 120.;
+        assert!((y - z + s.pending.abs() - travel).abs() < 1e-6);
+        assert!(s.reset());
+    }
+
+    #[test]
+    fn elapsed_time_preserves_wheel_distance_and_shortens_a_coalesced_fine_pan() {
+        // Feed the same 120 units as a single notch and as a burst of
+        // 15 touchpad deltas received before the worker can send a report.
+        let motion = |pulses: usize, work: u64| {
+            let batch = WheelBatch::default();
+            for i in 0..pulses {
+                assert_eq!(
+                    batch.add(Wheel::new((220., 478.), false, -120. / pulses as f64)),
+                    i == 0
+                );
+            }
+            let mut s = Scroll::default();
+            s.add(batch.take().unwrap(), SIZE);
+            let t = Instant::now();
+            let Step::Begin((_, origin), (_, mut y)) = s.step(t) else {
+                panic!()
+            };
+            let mut now = t;
+            for _ in 0..30 {
+                let done = now + Duration::from_millis(work);
+                let next = s.after_step(now, done).unwrap();
+                assert!(next > done);
+                match s.step(next) {
+                    Step::Move((_, z)) => {
+                        assert!(z < y && y - z <= SIZE.1 * 0.035 + 1e-6);
+                        y = z;
+                        now = next;
+                    }
+                    Step::Lift => {
+                        assert_eq!(next - done, Scroll::REST);
+                        assert!((origin - y - SIZE.1 * 0.13).abs() < 0.5);
+                        return (now - t).as_millis();
+                    }
+                    _ => panic!("extra contact"),
+                }
+            }
+            panic!("scroll never ended");
+        };
+        let notch = motion(1, 6);
+        assert!((90..=120).contains(&notch));
+        assert!(motion(15, 6) < notch);
+        assert!(motion(1, 20) <= 154);
+        assert!(motion(1, 95) <= 485);
+    }
+    #[test]
     fn high_rate_trackpad_resumes_without_spamming_or_lifting() {
         let mut s = Scroll::default();
         let start = Instant::now();
-        let w = Wheel {
-            at: (120., 480.),
-            delta: 14.,
-            horizontal: false,
-        };
+        let w = Wheel::new((120., 480.), false, 14.);
         s.add(w, SIZE);
         assert!(matches!(s.step(start), Step::Begin(..)));
         assert!(!s.moving());
         for ms in 1..=10 {
             let at = start + Duration::from_millis(ms);
-            s.add(Wheel { delta: 1., ..w }, SIZE);
+            s.add(Wheel::new(w.at, w.horizontal, 1.), SIZE);
             assert_eq!(s.ready_at(at), start + Scroll::TICK);
         }
         assert!(matches!(s.step(start + Scroll::TICK), Step::Move(..)));
@@ -853,14 +926,7 @@ mod tests {
         for send_ms in [0, 6, 17, 95] {
             let mut t = Instant::now();
             let mut s = Scroll::default();
-            s.add(
-                Wheel {
-                    at: (190., 480.),
-                    delta: -120.,
-                    horizontal: false,
-                },
-                SIZE,
-            );
+            s.add(Wheel::new((190., 480.), false, -120.), SIZE);
             let Step::Begin((_, start), (_, mut y)) = s.step(t) else {
                 panic!()
             };
@@ -893,14 +959,7 @@ mod tests {
             for delta in [-720., -120., 120., 720.] {
                 for at in [(0., 0.), (220., 478.), SIZE] {
                     let mut s = Scroll::default();
-                    s.add(
-                        Wheel {
-                            at,
-                            delta,
-                            horizontal,
-                        },
-                        SIZE,
-                    );
+                    s.add(Wheel::new(at, horizontal, delta), SIZE);
                     let mut down = false;
                     let mut lifts = 0;
                     for _ in 0..100 {
@@ -949,14 +1008,7 @@ mod tests {
                 };
                 let mut t = Instant::now();
                 for notches in [3., 1.] {
-                    scroll.add(
-                        Wheel {
-                            at,
-                            horizontal,
-                            delta: dir * 120. * notches,
-                        },
-                        size,
-                    );
+                    scroll.add(Wheel::new(at, horizontal, dir * 120. * notches), size);
                     let along = |p: Point| if horizontal { p.0 } else { p.1 };
                     let Step::Begin(start, mut end) = scroll.step(t) else {
                         panic!()
@@ -987,11 +1039,7 @@ mod tests {
     fn sustained_edge_movement_settles_without_starving_the_next_contact() {
         let mut s = Scroll::default();
         let mut t = Instant::now();
-        let w = Wheel {
-            horizontal: false,
-            at: (200., 478.),
-            delta: -720.,
-        };
+        let w = Wheel::new((200., 478.), false, -720.);
         s.add(w, SIZE);
         let mut lifts = 0;
         for _ in 0..100 {
@@ -1006,7 +1054,7 @@ mod tests {
             if s.at_edge() {
                 assert_eq!(next - done, Scroll::REST);
                 for ms in 1..=50 {
-                    s.add(Wheel { delta: -1., ..w }, SIZE);
+                    s.add(Wheel::new(w.at, w.horizontal, -1.), SIZE);
                     assert_eq!(s.ready_at(done + Duration::from_millis(ms)), next);
                 }
             }
@@ -1020,11 +1068,7 @@ mod tests {
     fn rapid_reversals_share_one_tick_and_axis_changes_allow_a_rest() {
         let mut s = Scroll::default();
         let start = Instant::now();
-        let w = Wheel {
-            at: (190., 480.),
-            delta: -480.,
-            horizontal: false,
-        };
+        let w = Wheel::new((190., 480.), false, -480.);
         s.add(w, SIZE);
         let Step::Begin(_, (_, y)) = s.step(start) else {
             panic!()
@@ -1032,7 +1076,7 @@ mod tests {
         s.after_step(start, start + Duration::from_millis(2));
         for ms in 3..=11 {
             let delta = if ms % 2 == 0 { -120. } else { 120. };
-            s.add(Wheel { delta, ..w }, SIZE);
+            s.add(Wheel::new(w.at, w.horizontal, delta), SIZE);
             assert_eq!(
                 s.ready_at(start + Duration::from_millis(ms)),
                 start + Scroll::TICK
@@ -1042,14 +1086,7 @@ mod tests {
         assert!(matches!(s.step(tick), Step::Move((_, z)) if z > y));
         let done = tick + Duration::from_millis(9);
         s.after_step(tick, done);
-        s.add(
-            Wheel {
-                horizontal: true,
-                delta: -120.,
-                ..w
-            },
-            SIZE,
-        );
+        s.add(Wheel::new(w.at, true, -120.), SIZE);
         let lift = s.ready_at(done + Duration::from_millis(4));
         assert_eq!(lift - done, Scroll::REST);
         assert_eq!(s.step(lift), Step::Lift);
@@ -1061,11 +1098,7 @@ mod tests {
     fn reverse_away_from_edge_without_lifting_and_forget_late_tiny_remainders() {
         let mut s = Scroll::default();
         let mut t = Instant::now();
-        let w = Wheel {
-            horizontal: false,
-            at: (200., 478.),
-            delta: -720.,
-        };
+        let w = Wheel::new((200., 478.), false, -720.);
         s.add(w, SIZE);
         for _ in 0..50 {
             s.step(t);
@@ -1076,13 +1109,13 @@ mod tests {
             t = next;
         }
         assert!(s.at_edge());
-        s.add(Wheel { delta: 30., ..w }, SIZE);
+        s.add(Wheel::new(w.at, w.horizontal, 30.), SIZE);
         let reverse = s.ready_at(t);
         assert_eq!(reverse - t, Scroll::TICK);
         assert!(matches!(s.step(reverse),Step::Move((_,y)) if y>SIZE.1*0.055));
         s.after_step(reverse, reverse);
         // A small additional wheel pulse arrives after the original down.
-        s.add(Wheel { delta: -10., ..w }, SIZE);
+        s.add(Wheel::new(w.at, w.horizontal, -10.), SIZE);
         t = reverse;
         for _ in 0..20 {
             t = s.ready_at(t);
@@ -1093,7 +1126,7 @@ mod tests {
         }
         assert_eq!(s.pending, 0.);
         assert!(!s.reset());
-        s.add(Wheel { delta: -120., ..w }, SIZE);
+        s.add(Wheel::new(w.at, w.horizontal, -120.), SIZE);
         assert!((s.pending + 124.28).abs() < 1e-6);
     }
 }

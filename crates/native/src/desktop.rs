@@ -2,8 +2,11 @@
 mod address;
 mod bluetooth;
 mod panel;
+mod power;
 mod sharing;
+mod toolbar;
 mod tools;
+mod tray;
 use crate::{
     capture::{Command, Update},
     controls::{Choice, DragBatch, Edge, Focus, Pan, Route, Wheel, WheelBatch, ZoomBatch},
@@ -34,6 +37,7 @@ use windows::{
 };
 const EDGE_TIMER: usize = 1;
 const WAKE: u32 = WM_APP + 28;
+const KEYS_MENU: u32 = WM_APP + 36;
 const SETTINGS: u32 = WM_APP + 34;
 const POPUP: u32 = WM_APP + 29;
 const ADDRESS: u32 = WM_APP + 30;
@@ -105,10 +109,11 @@ struct App {
     input_revision: usize,
     prefs: Preferences,
     monitor: Monitor,
-    count: u32,
-    frame_number: u64,
+    profiles: crate::preferences::Profiles,
+    refresh_hz: u32,
+    low_battery: bool,
     since: Instant,
-    latency: crate::metrics::FrameTimes,
+
     sync: bool,
     dim: bool,
     right: bool,
@@ -125,6 +130,7 @@ impl App {
         Self {
             hwnd,
             ui: Ui {
+                shortcuts: prefs.shortcuts,
                 side: prefs.side,
                 pinned: floating::pinned(hwnd),
                 stop_minimized: prefs.stop_minimized,
@@ -170,10 +176,11 @@ impl App {
             input_revision: 0,
             prefs,
             monitor: Monitor::default(),
-            count: 0,
-            frame_number: 0,
+            profiles: Default::default(),
+            refresh_hz: power::refresh_rate(hwnd),
+            low_battery: power::low_battery(),
             since: Instant::now(),
-            latency: crate::metrics::FrameTimes::default(),
+
             sync: false,
             dim: false,
             right: false,
@@ -193,8 +200,18 @@ impl App {
         p.wheel.reversed = self.ui.reversed;
         p
     }
+    fn apply_phone_profile(&mut self) {
+        let old = self.preferences();
+        let id = self.ui.device().map(|d| d.udid.as_str());
+        self.prefs = self.profiles.select(id, old);
+        self.ui.backend = self.prefs.backend;
+        self.ui.reversed = self.prefs.wheel.reversed;
+        self.pan = Pan::default();
+    }
     fn save(&self) {
-        let v = self.preferences().write(floating::save(self.hwnd));
+        let v = self
+            .profiles
+            .write(self.preferences(), floating::save(self.hwnd));
         let path = settings_path();
         let tmp = path.with_extension(format!("{}.tmp", std::process::id()));
         if std::fs::write(&tmp, v.to_string()).is_ok() {
@@ -212,6 +229,7 @@ impl App {
             );
         }
         self.save();
+        toolbar::sync(self);
     }
     // One low-frequency timer per burst, never one timer reset per frame.
     // Keep the displayed picture for expose/restore on a stationary phone.
@@ -248,12 +266,33 @@ impl App {
             }
         }
     }
+    fn update_pacing(&self) {
+        if let Some(m) = self.mailbox.as_ref() {
+            let p = &self.prefs;
+            let long_side = self
+                .view
+                .screen
+                .map_or(0, |b| (b.2.max(b.3) * self.scale).ceil() as usize);
+            let edge = if self.moving && p.fit {
+                m.edge()
+            } else {
+                p.preview_edge(long_side)
+            };
+            m.set_pacing(crate::picture::Pacing {
+                fps: p.fps,
+                adaptive: p.adaptive,
+                smooth: p.smooth,
+                low_power: self.low_battery && p.battery_cap,
+                refresh: self.refresh_hz,
+                edge,
+            });
+        }
+    }
     fn update_limit(&self) {
         if let Some(mailbox) = &self.mailbox {
-            mailbox.set_statistics(
-                ((self.prefs.stats && !self.ui.floating) || panel::watching()) && !self.minimized,
-            );
+            mailbox.set_statistics(self.prefs.stats && !self.ui.floating && !self.minimized);
             mailbox.set_window_state(self.minimized, self.moving);
+            self.update_pacing();
         }
     }
     fn size_changed(&mut self, minimized: bool) {
@@ -337,10 +376,11 @@ impl App {
     fn reset_stats(&mut self) {
         self.update_limit();
         self.ui.stats.clear();
-        self.latency = crate::metrics::FrameTimes::default();
+        if let Some(m) = &self.mailbox {
+            m.take_stats();
+        }
         self.monitor = Monitor::default();
         self.since = Instant::now();
-        self.count = 0;
         unsafe {
             let _ = KillTimer(Some(self.hwnd), STATS_TIMER);
             if self.ui.live() && !self.minimized && self.prefs.stats && !self.ui.floating {
@@ -362,18 +402,15 @@ impl App {
             .working_set_mib
             .map(|n| format!("{n:.0} MiB"))
             .unwrap_or("—".into());
-        let fps = self.count as f32 / self.since.elapsed().as_secs_f32().max(0.01);
+        let (count, p95) = self.mailbox.as_ref().map_or((0, None), |m| m.take_stats());
+        let fps = count as f32 / self.since.elapsed().as_secs_f32().max(0.01);
         self.since = Instant::now();
-        self.count = 0;
         self.ui.stats = format!("CPU {cpu}   ·   {mem}");
         if let Some(p) = &self.picture {
-            let latency = self
-                .latency
-                .take_p95()
-                .map_or_else(|| "—".into(), |ms| format!("p95 {ms} ms"));
+            let latency = p95.map_or_else(|| "—".into(), |ms| format!("p95 {ms} ms"));
             self.ui.stats.push_str(&format!(
                 "   ·   {fps:.0} FPS   ·   {latency}   ·   ↓{}",
-                p.dropped
+                self.mailbox.as_ref().map_or(0, |m| m.skipped())
             ));
             if self.ui.details || !self.ui.hidden {
                 self.ui.stats.push_str(&format!(
@@ -430,6 +467,8 @@ impl App {
         })
     }
     fn redraw(&self) {
+        tray::sync(self);
+        toolbar::sync(self);
         let _ = unsafe { InvalidateRect(Some(self.hwnd), None, false) };
     }
     fn watch_saved(&mut self) {
@@ -574,6 +613,7 @@ impl App {
         self.picture = None;
         self.turned = Rotated::default();
         self.ui.live_codec = None;
+        self.ui.quality = None;
         self.display.take();
         self.redraw();
     }
@@ -621,6 +661,7 @@ impl App {
                     self.direct = None;
                     self.turned = Rotated::default();
                     self.ui.live_codec = None;
+                    self.ui.quality = None;
                     self.ui.paused = false;
                     self.ui.locked = false;
                     self.ui.recording = false;
@@ -637,7 +678,13 @@ impl App {
                     self.ui.detail = self.lang.t("p4.reconnect").into();
                     self.reset_stats();
                 }
+                Event::Quality(q) => {
+                    self.ui.quality = Some(q);
+                    panel::refresh_page(crate::settings::Page::Connection);
+                    continue;
+                }
                 Event::Paused(paused) => {
+                    self.ui.quality = None;
                     self.ui.paused = paused;
                     if paused {
                         self.epoch += 1;
@@ -665,6 +712,9 @@ impl App {
                     }
                 }
                 Event::Transport(link) => {
+                    self.refresh_hz = power::refresh_rate(self.hwnd);
+                    self.low_battery = power::low_battery();
+                    self.update_pacing();
                     if let Some(d) = self.ui.devices.get_mut(self.ui.selected)
                         && !d.transports.contains(&link)
                     {
@@ -700,8 +750,25 @@ impl App {
                     }
                     Update::Sent => self.note(self.lang.t("p4.sent").into()),
                     Update::Received => self.note(self.lang.t("p4.received").into()),
+                    Update::Progress {
+                        bytes,
+                        elapsed,
+                        sound,
+                    } => {
+                        self.ui.recording_bytes = bytes;
+                        self.ui.recording_time = elapsed;
+                        self.ui.recording_sound = sound;
+                        panel::refresh_page(crate::settings::Page::Sound);
+                        continue;
+                    }
                     Update::Recording(on) => {
+                        self.ui.recording_bytes = 0;
+                        self.ui.recording_time = Duration::ZERO;
+                        self.ui.recording_sound = false;
                         self.ui.recording = on;
+                        if on {
+                            self.ui.storage_notice = None;
+                        }
                         self.ui.waiting_for_frame = on;
                         self.ui.recording_timeout = false;
                     }
@@ -713,9 +780,26 @@ impl App {
                         path.file_name().unwrap_or_default().to_string_lossy()
                     )),
                     Update::Failed(key) => {
+                        // Keep storage warnings readable even when the floating
+                        // window hides the viewer toast. Reset at the next attempt.
+                        match key {
+                            "capture.diskLow" => {
+                                self.ui.storage_notice =
+                                    Some("Storage is low. Free space soon to keep recording.")
+                            }
+                            "capture.diskFull" => {
+                                self.ui.storage_notice =
+                                    Some("Too little free space to start recording.")
+                            }
+                            "capture.diskSaved" => {
+                                self.ui.storage_notice =
+                                    Some("Low storage. Recording stopped and saved.")
+                            }
+                            _ => {}
+                        }
                         if key == "capture.recordTimeout" {
                             self.ui.recording_timeout = true;
-                            self.note("No keyframe. Open F2 → Recording & sound.".into());
+                            self.note("No keyframe. Open F2 → Recording.".into());
                         } else {
                             self.note(self.lang.t(key).into());
                         }
@@ -725,13 +809,17 @@ impl App {
                     self.ui.private = Some(ip);
                     self.ui.selected = 0;
                     self.ui.devices = vec![*d];
+                    self.apply_phone_profile();
                 }
                 Event::Paired => {
                     self.ui.pin.clear();
                     self.ui.mode = Mode::Starting;
                     self.ui.detail = self.lang.t("p7.paired").into();
                 }
-                Event::Found(list, selected) => self.ui.found(list, selected),
+                Event::Found(list, selected) => {
+                    self.ui.found(list, selected);
+                    self.apply_phone_profile();
+                }
                 Event::WaitingWifi => {
                     self.ui.waiting_wifi = true;
                     if self.minimized {
@@ -840,13 +928,6 @@ impl App {
                         }
                         if self.minimized {
                             continue;
-                        }
-                        self.frame_number = self.frame_number.wrapping_add(1);
-                        if self.prefs.stats {
-                            self.count = self.count.saturating_add(1);
-                            if let Some(t) = self.picture.as_ref().and_then(|p| p.arrived) {
-                                self.latency.record(t.elapsed());
-                            }
                         }
                         if was_live && !changed && self.view.screen.is_some() {
                             // The swap chain has already presented. Only a layout
@@ -1023,6 +1104,7 @@ impl App {
                 self.wake_watch.take();
                 self.ui.last_failure = None;
                 self.ui.selected = (self.ui.selected + 1) % self.ui.devices.len();
+                self.apply_phone_profile();
                 self.ui.mode = Mode::Idle;
                 self.watch_saved();
             }
@@ -1255,8 +1337,13 @@ impl App {
     }
 
     fn key(&mut self, vk: usize, down: bool, repeat: bool) {
+        let vk = self.prefs.shortcuts.resolve(vk);
         let ctrl = unsafe { GetKeyState(VK_CONTROL.0 as i32) < 0 };
-        if !ctrl && matches!(vk, 0x71..=0x73) {
+        if !ctrl && vk == 0x79 {
+            if down && !repeat {
+                self.toggle_pin();
+            }
+        } else if !ctrl && matches!(vk, 0x71..=0x73) {
             if down && !repeat && !self.finger && !self.right {
                 match vk {
                     0x71 => self.activate(Action::Tools),
@@ -1312,7 +1399,7 @@ impl App {
             {
                 self.send(Input::Key(usage, down, focus));
             }
-        } else if down && !repeat && self.ui.idle() {
+        } else if !ctrl && down && !repeat && self.ui.idle() {
             if vk == 0x77 {
                 self.activate(Action::Decoder)
             }
@@ -1415,6 +1502,9 @@ impl App {
             // allocating, painting and color-swapping a hidden UI behind the phone.
             self.view = View::default();
             self.view.screen = Some(Box2(0., 0., w as f32 / dpi, h as f32 / dpi));
+            if self.prefs.fit {
+                self.update_pacing();
+            }
             self.present(dc);
             return;
         }
@@ -1432,6 +1522,9 @@ impl App {
             None => Canvas::new(rw as u32, rh as u32, self.scale * raster),
         };
         self.view = self.ui.render(&mut c, &self.lang);
+        if self.prefs.fit {
+            self.update_pacing();
+        }
         if let (Some(video), Some(rect), Some(display)) =
             (&self.video, self.view.screen, &self.display)
             && let Err(e) = video.place(rect, display, self.scale)
@@ -1489,6 +1582,11 @@ fn is_switch_key(key: usize, context: isize, alt: i16) -> bool {
 unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
     // Only Windows supplies these pointers, for the duration of the matching message.
     unsafe {
+        if let Some(result) =
+            tray::message(hwnd, msg, wp, lp).or_else(|| toolbar::message(hwnd, msg, wp, lp))
+        {
+            return result;
+        }
         if let Some(result) = floating::message(hwnd, msg, wp, lp) {
             return result;
         }
@@ -1528,6 +1626,10 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> 
                 if panel::open(hwnd).is_err() {
                     tools::show(hwnd);
                 }
+                return LRESULT(0);
+            }
+            KEYS_MENU => {
+                tools::menu(hwnd, true);
                 return LRESULT(0);
             }
             POPUP => {
@@ -1599,6 +1701,8 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> 
                     a.sync_animation();
                     a.update_limit();
                     if !a.moving {
+                        a.refresh_hz = power::refresh_rate(hwnd);
+                        a.update_pacing();
                         a.resize_canvas = None;
                         a.redraw();
                     }
@@ -1621,7 +1725,18 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> 
                     a.watch_saved();
                     return false;
                 }
-                WM_POWERBROADCAST if wp.0 == PBT_APMRESUMEAUTOMATIC as usize => {
+                WM_DISPLAYCHANGE => {
+                    a.refresh_hz = power::refresh_rate(hwnd);
+                    a.update_pacing();
+                    return false;
+                }
+                WM_POWERBROADCAST => {
+                    a.low_battery = power::low_battery();
+                    a.update_pacing();
+                    panel::refresh_page(crate::settings::Page::Performance);
+                    if wp.0 != PBT_APMRESUMEAUTOMATIC as usize {
+                        return false;
+                    }
                     // The old discovery handle may refer to a previous network.
                     // Only restart detection for an idle, selected saved phone.
                     a.wake_watch.take();
@@ -1706,12 +1821,10 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> 
                     }
                     return false;
                 }
-                WM_KEYDOWN | WM_KEYUP | WM_SYSKEYDOWN | WM_SYSKEYUP
+                WM_SYSKEYDOWN | WM_SYSKEYUP
                     if wp.0 == VK_F10.0 as usize && lp.0 & (1 << 29) == 0 =>
                 {
-                    if matches!(msg, WM_KEYDOWN | WM_SYSKEYDOWN) && lp.0 & (1 << 30) == 0 {
-                        a.toggle_pin();
-                    }
+                    a.key(wp.0, msg == WM_SYSKEYDOWN, lp.0 & (1 << 30) != 0);
                 }
                 WM_KEYDOWN | WM_KEYUP => a.key(
                     wp.0,
@@ -1758,13 +1871,14 @@ pub fn run() -> Result<()> {
             return Err(windows::core::Error::from_thread());
         }
         panel::register(instance)?;
+        toolbar::register(instance)?;
         let scale = GetDpiForSystem() as f32 / 96.;
         let width = ((394. * scale) as i32).min(GetSystemMetrics(SM_CXSCREEN) - 56);
         let height = ((832. * scale) as i32).min(GetSystemMetrics(SM_CYSCREEN) - 92);
         let hwnd = CreateWindowExW(
             WINDOW_EX_STYLE::default(),
             class,
-            w!("DeviceSteer · Preview 12"),
+            w!("DeviceSteer · Preview 13"),
             WS_OVERLAPPEDWINDOW,
             CW_USEDEFAULT,
             CW_USEDEFAULT,
@@ -1789,11 +1903,13 @@ pub fn run() -> Result<()> {
         let prefs = Preferences::read(&settings);
         floating::load(hwnd, &settings["window"]);
         let mut app = App::new(hwnd, prefs, scale);
+        app.profiles = crate::preferences::Profiles::load(&settings);
         app.begin(Job::List);
         if prefs.updates {
             app.check_updates(false);
         }
         APP.with(|s| s.replace(Some(app)));
+        tray::install(hwnd);
         windows::Win32::UI::Shell::DragAcceptFiles(hwnd, true);
         let _ = ShowWindow(hwnd, SW_SHOW);
         let mut m = MSG::default();
@@ -1822,6 +1938,38 @@ pub fn report(e: windows::core::Error) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn live_window_applies_size_and_power_choices_to_the_same_decoder() {
+        let mut app = App::new(
+            HWND_MESSAGE,
+            Preferences::read(&serde_json::Value::Null),
+            1.,
+        );
+        let mailbox = crate::picture::Mailbox::default();
+        app.mailbox = Some(mailbox.clone());
+        app.refresh_hz = 120;
+        app.low_battery = false;
+        app.view.screen = Some(Box2(0., 0., 320., 690.));
+        app.prefs.fit = true;
+        app.update_limit();
+        assert_eq!((mailbox.edge(), mailbox.current_cap()), (720, 60));
+        app.scale = 1.5;
+        app.moving = true;
+        app.update_limit();
+        assert_eq!((mailbox.edge(), mailbox.current_cap()), (720, 15));
+        app.moving = false;
+        app.low_battery = true;
+        app.update_limit();
+        assert_eq!((mailbox.edge(), mailbox.current_cap()), (1440, 30));
+        app.prefs.battery_cap = false;
+        crate::preferences::Preset::Smooth.apply(&mut app.prefs);
+        app.update_limit();
+        assert_eq!((mailbox.edge(), mailbox.current_cap()), (0, 120));
+        crate::preferences::Preset::Saver.apply(&mut app.prefs);
+        app.update_limit();
+        assert_eq!((mailbox.edge(), mailbox.current_cap()), (720, 24));
+    }
 
     #[test]
     fn alt_tab_stays_local_and_plain_tab_remains_available() {

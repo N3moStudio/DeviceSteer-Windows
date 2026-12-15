@@ -6,11 +6,13 @@ Never post the contents of `%LOCALAPPDATA%\local.devicesteer.viewer`. It can con
 
 Use GitHub's private vulnerability reporting feature if available. If it is unavailable, ask the maintainer for a private reporting channel without posting sensitive details publicly.
 
+The local `preview-settings.json` stores per-phone display, connection and scrolling preferences keyed by a SHA-256 digest of the phone identifier. A digest is still a stable identifier. Keep the file private. Speaker playback and automatic recording preferences apply to all selected phones. Switching transports after a disconnect requires the same phone and does not restart recording or clipboard sync.
+
 The viewer stages a new Wi-Fi credential file before replacing the previous file. A regular reconnect only updates optional device details. Treat backups of the pairing folder as sensitive. The Bluetooth audio preference stores a local SHA-256 digest of the Windows device ID. You can clear it from the picker.
 
 The optional update check contacts the GitHub Releases API over HTTPS. Like any website, GitHub receives the connection's network address. The request includes no phone identifiers or pairing data. Checking on startup is disabled by default. The viewer only opens the fixed project releases page on request. It never installs code from a release response.
 
-## Dependency review for Preview 12
+## Dependency review for Preview 13
 
 The [pinned idevice update](https://github.com/jkcoxson/idevice/commit/49e95846aede47a819177fcd51fcfbf92f1087a1) brings in curve25519-dalek 5.1.0. This resolves [RUSTSEC-2026-0620](https://rustsec.org/advisories/RUSTSEC-2026-0620.html). A locally generated Preview 8 pairing record loaded in the updated library with the same identity and matching keys. Physical pairing and reconnect tests remain necessary.
 

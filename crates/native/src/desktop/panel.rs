@@ -38,11 +38,18 @@ impl State {
         let usage = self.monitor.sample();
         let now = Instant::now();
         let visible = a.ui.live() && !a.minimized && !a.ui.paused && a.mailbox.is_some();
-        let next = visible.then_some((a.generation, a.epoch, a.frame_number, now));
+        let presented = a.mailbox.as_ref().map_or(0, |m| m.presented());
+        let next = visible.then_some((a.generation, a.epoch, presented, now));
+        self.chart.cap = a
+            .mailbox
+            .as_ref()
+            .filter(|_| visible)
+            .map(|m| m.current_cap());
+        self.chart.saving = a.low_battery && a.prefs.battery_cap && a.prefs.adaptive;
         let fps = self.frames.and_then(|(g, e, n, at)| {
             let secs = now.duration_since(at).as_secs_f32();
             (visible && (g, e) == (a.generation, a.epoch) && secs > 0.)
-                .then(|| a.frame_number.wrapping_sub(n) as f32 / secs)
+                .then(|| presented.wrapping_sub(n) as f32 / secs)
         });
         self.frames = next;
         self.chart
@@ -51,6 +58,11 @@ impl State {
 }
 pub(super) fn watching() -> bool {
     TRACK.get()
+}
+pub(super) fn refresh_page(page: Page) {
+    if VISIBLE.get() && STATE.with_borrow(|s| s.page == page) {
+        refresh();
+    }
 }
 pub(super) fn refresh() {
     if let Some(hwnd) = HANDLE.get() {
@@ -210,6 +222,17 @@ fn execute(hwnd: HWND, id: Choice) {
                 }
                 return;
             }
+            Apply(preset) => Tool::Apply(preset),
+            Fit => Tool::Fit,
+            BatteryCap => Tool::BatteryCap,
+            Tray => Tool::Tray,
+            StopMinimized => Tool::StopMinimized,
+            Failover => Tool::Failover,
+            Keys => {
+                close = true;
+                Tool::Keys
+            }
+            Folder(video) => Tool::Folder(video),
             Edge(n) => Tool::Edge(n),
             Rate(Some(n)) => Tool::Rate(n),
             Rate(None) if a.prefs.adaptive => return,
@@ -335,9 +358,13 @@ unsafe extern "system" fn procedure(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM
             WM_CAPTURECHANGED | WM_CANCELMODE | WM_KILLFOCUS => {
                 STATE.with_borrow_mut(|s| s.down = None)
             }
-            WM_KEYDOWN => {
+            WM_KEYDOWN | WM_SYSKEYDOWN
+                if msg == WM_KEYDOWN || (wp.0 == VK_F10.0 as usize && lp.0 & (1 << 29) == 0) =>
+            {
+                let mut key = wp.0;
+                read_app(|a| key = a.prefs.shortcuts.resolve(key));
                 let first = lp.0 & (1 << 30) == 0;
-                match wp.0 {
+                match key {
                     0x1b | 0x71 if first => {
                         let _ = DestroyWindow(hwnd);
                     }

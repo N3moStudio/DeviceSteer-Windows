@@ -109,6 +109,7 @@ pub struct Writer {
     path: PathBuf,
     part: PathBuf,
     file: BufWriter<File>,
+    bytes: u64,
     /// Only used for its box layout: it never touches the file.
     muxer: Mp4FileMuxer,
     samples: Vec<Sample>,
@@ -140,6 +141,7 @@ impl Writer {
             path: path.to_path_buf(),
             part,
             file,
+            bytes: muxer.initial_boxes_bytes().len() as u64,
             muxer,
             samples: Vec::new(),
             last_video: None,
@@ -152,6 +154,7 @@ impl Writer {
     /// Append a frame's data. Its duration is set when the next one comes.
     pub fn append(&mut self, data: &[u8], key: bool) -> std::io::Result<()> {
         self.file.write_all(data)?;
+        self.bytes += data.len() as u64;
         self.last_video = Some(self.samples.len());
         self.samples.push(Sample { track: TrackKind::Video, size: data.len() as u32, duration: 0, key });
         Ok(())
@@ -162,6 +165,7 @@ impl Writer {
             return Err(std::io::Error::new(std::io::ErrorKind::InvalidInput, "invalid AAC packet size or duration"));
         }
         self.audio_data.extend_from_slice(data);
+        self.bytes += data.len() as u64;
         self.audio_samples.push(Sample { track: TrackKind::Audio, size: data.len() as u32, duration, key: true });
         if self.audio_samples.len() >= AUDIO_CHUNK_PACKETS {
             self.flush_audio()?;
@@ -195,6 +199,10 @@ impl Writer {
 
     pub fn path(&self) -> &Path {
         &self.path
+    }
+
+    pub fn bytes(&self) -> u64 {
+        self.bytes
     }
 
     pub fn total_ticks(&self) -> u64 {
@@ -370,6 +378,8 @@ mod tests {
             let path = std::env::temp_dir().join(format!("av-{}.mp4", uuid::Uuid::new_v4()));
             let mut writer = Writer::create(&path).unwrap();
             let params = params(320, 240);
+            let header = writer.bytes();
+            assert!(header > 0);
             for i in 0..4 {
                 if i > 0 {
                     writer.set_last_duration(3072);
@@ -382,6 +392,7 @@ mod tests {
             // The last video duration is still pending after two full audio
             // chunks. The final partial chunk must also reach the file.
             writer.append_audio(&[24, 0xff], 512).unwrap();
+            assert_eq!(writer.bytes(), header + 4 + 25 * 2);
             writer.set_last_duration_if_unset(3328);
             assert_eq!(writer.total_ticks(), 12_544);
             writer.finish(&params, turn).unwrap();

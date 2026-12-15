@@ -1,7 +1,7 @@
 //! Native, keyboard-navigable popup. Never hold the app borrow during the menu
 //! message loop. A command may only affect the session that opened the menu.
 use super::*;
-use crate::capture::Command;
+use crate::{capture::Command, preferences::Preset, shortcuts};
 #[derive(Clone)]
 pub(super) enum Tool {
     Settings,
@@ -35,7 +35,15 @@ pub(super) enum Tool {
     CheckUpdates,
     AutoUpdates,
     Releases,
-    Battery,
+    Apply(Preset),
+    BatteryCap,
+    Fit,
+    Swap(usize, usize),
+    ResetKeys,
+    Keys,
+    Tray,
+    Failover,
+    Folder(bool),
     Auto,
     Wifi,
     Back,
@@ -59,9 +67,12 @@ impl Menu {
         unsafe { CreatePopupMenu().map(Self) }
     }
     fn sub(&self, title: &str) -> Result<HMENU> {
+        Self::child(self.0, title)
+    }
+    fn child(parent: HMENU, title: &str) -> Result<HMENU> {
         let child = Self::new()?;
         unsafe {
-            AppendMenuW(self.0, MF_POPUP, child.0.0 as usize, &HSTRING::from(title))?;
+            AppendMenuW(parent, MF_POPUP, child.0.0 as usize, &HSTRING::from(title))?;
         }
         let handle = child.0;
         std::mem::forget(child);
@@ -89,7 +100,7 @@ impl App {
             },
         )
     }
-    fn popup(&self) -> Result<Popup> {
+    fn popup(&self, keys_only: bool) -> Result<Popup> {
         let mut pos = POINT::default();
         unsafe {
             GetCursorPos(&mut pos)?;
@@ -122,6 +133,37 @@ impl App {
                 unsafe { AppendMenuW(menu, flags, items.len(), &HSTRING::from(text)) }
             };
         use Tool::*;
+        if keys_only {
+            add(
+                m,
+                ResetKeys,
+                "Select a command, then its new key",
+                false,
+                false,
+            )?;
+            root.separator()?;
+            for (command, label) in shortcuts::ACTIONS {
+                let submenu =
+                    root.sub(&format!("{}    ·    {}", label, p.shortcuts.label(command)))?;
+                for vk in shortcuts::KEYS {
+                    let used = p.shortcuts.resolve(vk);
+                    let caption = shortcuts::ACTIONS
+                        .iter()
+                        .find(|(v, _)| *v == used)
+                        .map_or("Available", |(_, label)| *label);
+                    let text = format!("{}    ·    {}", shortcuts::key_name(vk), caption);
+                    add(submenu, Swap(command, vk), &text, used == command, true)?;
+                }
+            }
+            root.separator()?;
+            add(m, ResetKeys, "Restore default keys", false, true)?;
+            return Ok(Popup {
+                menu: root,
+                items,
+                position: pos,
+                session: self.session_key(),
+            });
+        }
         // In the borderless window these are the only visible ways back.
         // Keep both commands above the fold even on a small, high-DPI display.
         if u.live() {
@@ -130,22 +172,29 @@ impl App {
             } else {
                 "native.phoneOnly"
             };
-            add(m, Float, &format!("{}\tF11", t(label)), false, true)?;
+            add(
+                m,
+                Float,
+                &format!("{}\t{}", t(label), p.shortcuts.label(0x7a)),
+                false,
+                true,
+            )?;
         }
         add(
             m,
             Pin,
-            &format!("{}\tF10", t("p4.pin")),
+            &format!("{}\t{}", t("p4.pin"), p.shortcuts.label(0x79)),
             floating::pinned(self.hwnd),
             true,
         )?;
         add(
             m,
             Settings,
-            &format!("{}\tF2", t("p12.settings")),
+            &format!("{}\t{}", t("p12.settings"), p.shortcuts.label(0x71)),
             false,
             true,
         )?;
+        add(m, Tray, "Minimize to system tray", p.tray, true)?;
         add(m, StopMinimized, t("native.eco"), p.stop_minimized, true)?;
         root.separator()?;
         let access = !u.locked && !u.paused;
@@ -154,14 +203,18 @@ impl App {
             add(
                 controls,
                 ControlCenter,
-                &format!("{}\tF12", t("p4.cc")),
+                &format!("{}\t{}", t("p4.cc"), p.shortcuts.label(0x7b)),
                 false,
                 access,
             )?;
             add(
                 controls,
                 Notifications,
-                &format!("{}\tShift+F12", t("p4.notifications")),
+                &format!(
+                    "{}\tShift+{}",
+                    t("p4.notifications"),
+                    p.shortcuts.label(0x7b)
+                ),
                 false,
                 access,
             )?;
@@ -220,7 +273,7 @@ impl App {
             add(
                 m,
                 Capture(Command::Screenshot),
-                &format!("{}\tF3", t("p4.shot")),
+                &format!("{}\t{}", t("p4.shot"), p.shortcuts.label(0x72)),
                 false,
                 access,
             )?;
@@ -228,7 +281,7 @@ impl App {
             add(
                 m,
                 Capture(Command::Record(!u.recording)),
-                &format!("{}\tF4", t(label)),
+                &format!("{}\t{}", t(label), p.shortcuts.label(0x73)),
                 u.recording,
                 access || u.recording,
             )?;
@@ -258,13 +311,14 @@ impl App {
         )?;
         add(m, Auto, t("p4.auto"), p.auto, true)?;
         root.separator()?;
+        add(m, Keys, "Keyboard shortcuts…", false, true)?;
         let gestures = root.sub(t("p4.gestures"))?;
         add(gestures, Back, t("p4.back"), p.wheel.back, true)?;
         add(gestures, Apps, t("p4.apps"), p.wheel.switcher, true)?;
         add(
             gestures,
             Reverse,
-            &format!("{}\tF7", t("p4.reverse")),
+            &format!("{}\t{}", t("p4.reverse"), p.shortcuts.label(0x76)),
             u.reversed,
             true,
         )?;
@@ -276,26 +330,42 @@ impl App {
             add(gestures, Speed(speed), label, p.wheel.speed == speed, true)?;
         }
         let perf = root.sub(t("p4.perf"))?;
-        let can_set = (u.idle() || u.mode == Mode::List) && u.backend != Playback::Windows;
+        let can_set = (u.idle() || u.live()) && u.backend != Playback::Windows;
         add(perf, Stats, t("p4.stats"), p.stats, true)?;
         if !u.idle() && u.mode != Mode::List {
-            add(perf, Decoder, t("p4.pause"), false, false)?;
+            add(
+                perf,
+                Decoder,
+                "Stop viewing to change decoder or GPU mode",
+                false,
+                false,
+            )?;
         }
         add(
             perf,
             Decoder,
-            &format!("{}\tF8", u.backend.label()),
+            &format!("{}\t{}", u.backend.label(), p.shortcuts.label(0x77)),
             false,
             u.idle(),
         )?;
+        let modes = Menu::child(perf, "Presets")?;
+        for preset in Preset::ALL {
+            add(
+                modes,
+                Apply(preset),
+                preset.label(),
+                preset.selected(p),
+                can_set,
+            )?;
+        }
         add(
             perf,
-            Battery,
-            t("p4.battery"),
-            p.edge == 720 && p.fps == 24,
-            can_set,
+            BatteryCap,
+            "Limit Auto to 30 FPS on low battery",
+            p.battery_cap,
+            true,
         )?;
-        let automatic = can_set && u.backend == Playback::Auto;
+        let automatic = u.idle() && u.backend == Playback::Auto;
         add(
             perf,
             Tune,
@@ -311,6 +381,7 @@ impl App {
             p.processor || p.direct,
             automatic && !p.direct,
         )?;
+        add(perf, Fit, "Preview size   ·   Fit window", p.fit, can_set)?;
         for edge in [0, 1440, 960, 720] {
             let option = if edge == 0 {
                 t("p4.native").to_owned()
@@ -321,7 +392,7 @@ impl App {
                 perf,
                 Edge(edge),
                 &format!("{}   ·   {option}", t("p4.resolution")),
-                p.edge == edge,
+                !p.fit && p.edge == edge,
                 can_set,
             )?;
         }
@@ -353,7 +424,17 @@ impl App {
         )?;
         add(updates, AutoUpdates, t("p10.auto"), p.updates, true)?;
         add(updates, Releases, t("p10.releases"), false, true)?;
+        let files = root.sub("Open capture folder")?;
+        add(files, Folder(true), "Recordings", false, true)?;
+        add(files, Folder(false), "Screenshots", false, true)?;
         add(m, Wifi, t("p4.wifi"), p.wifi, true)?;
+        add(
+            m,
+            Failover,
+            "Switch USB / Wi-Fi on disconnect",
+            p.failover,
+            u.idle(),
+        )?;
         if u.idle() {
             add(m, Address, t("p4.address"), false, true)?;
             add(m, RemoteDesktop, t("p4.desktop"), false, true)?;
@@ -464,7 +545,10 @@ impl App {
             }
             DirectGpu => self.prefs.direct = !self.prefs.direct,
             Gpu => self.prefs.processor = !self.prefs.processor,
-            Edge(n) => self.prefs.edge = n,
+            Edge(n) => {
+                self.prefs.fit = false;
+                self.prefs.edge = n;
+            }
             Rate(n) => {
                 self.prefs.adaptive = false;
                 self.prefs.fps = n;
@@ -481,10 +565,26 @@ impl App {
                     self.note(self.lang.t("p4.failed").into());
                 }
             }
-            Battery => {
-                let saver = self.prefs.edge == 720 && self.prefs.fps == 24;
-                self.prefs.adaptive = saver;
-                (self.prefs.edge, self.prefs.fps) = if saver { (0, 0) } else { (720, 24) };
+            BatteryCap => self.prefs.battery_cap = !self.prefs.battery_cap,
+            Apply(preset) => preset.apply(&mut self.prefs),
+            Fit => self.prefs.fit = true,
+            Failover => self.prefs.failover = !self.prefs.failover,
+            Tray => self.prefs.tray = !self.prefs.tray,
+            Swap(command, vk) => {
+                self.prefs.shortcuts.assign(command, vk);
+            }
+            ResetKeys => self.prefs.shortcuts = Default::default(),
+            Keys => unsafe {
+                let _ = PostMessageW(Some(self.hwnd), KEYS_MENU, WPARAM(0), LPARAM(0));
+            },
+            Folder(video) => {
+                let opened = crate::capture::folder(video).is_ok_and(|path| {
+                    let arg = HSTRING::from(path.as_os_str());
+                    sharing::shell(self.hwnd, windows::core::PCWSTR(arg.as_ptr()))
+                });
+                if !opened {
+                    self.note(self.lang.t("p4.failed").into());
+                }
             }
             Auto => self.prefs.auto = !self.prefs.auto,
             Wifi => self.prefs.wifi = !self.prefs.wifi,
@@ -494,6 +594,8 @@ impl App {
             Reverse => self.ui.reversed = !self.ui.reversed,
             Speed(n) => self.prefs.wheel.speed = n,
         }
+        self.ui.shortcuts = self.prefs.shortcuts;
+        self.update_pacing();
         panel::refresh();
         self.pan = Pan::default();
         self.save();
@@ -501,13 +603,16 @@ impl App {
     }
 }
 pub(super) fn show(hwnd: HWND) {
+    menu(hwnd, false)
+}
+pub(super) fn menu(hwnd: HWND, keys_only: bool) {
     let Some(popup) = APP.with(|slot| {
         let guard = slot.try_borrow().ok()?;
         let app = guard.as_ref()?;
         if !app.ui.tools_available() {
             return None;
         }
-        app.popup().ok()
+        app.popup(keys_only).ok()
     }) else {
         return;
     };

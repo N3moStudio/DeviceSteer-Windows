@@ -11,7 +11,7 @@ mod draw;
 #[cfg(windows)]
 mod engine;
 mod layout;
-#[cfg(windows)]
+#[cfg(any(windows, test))]
 mod metrics;
 #[cfg(any(windows, test))]
 mod picture;
@@ -20,6 +20,8 @@ mod preferences;
 #[cfg(not(windows))]
 mod preview;
 mod settings;
+#[cfg_attr(not(any(windows, test)), allow(dead_code))]
+mod shortcuts;
 mod ui;
 #[cfg(any(windows, test))]
 mod updates;
@@ -211,6 +213,9 @@ mod tests {
                 "p12.recordAudio",
                 "capture.recordNoAudio",
                 "capture.recordTimeout",
+                "capture.diskLow",
+                "capture.diskFull",
+                "capture.diskSaved",
             ] {
                 assert_ne!(lang.t(key), "—");
             }

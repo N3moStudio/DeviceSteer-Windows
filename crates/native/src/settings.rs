@@ -3,7 +3,7 @@
 use crate::{
     draw::*,
     layout::Box2,
-    preferences::Preferences,
+    preferences::{Preferences, Preset},
     ui::{Mode, Playback, Ui},
 };
 use devicesteer_core::ConnectionDiagnostic as Reason;
@@ -22,11 +22,20 @@ pub enum Page {
     Performance,
     Sound,
     Connection,
+    General,
 }
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Choice {
     Tab(Page),
     Tools,
+    Apply(Preset),
+    Fit,
+    BatteryCap,
+    Tray,
+    StopMinimized,
+    Failover,
+    Keys,
+    Folder(bool),
     Edge(usize),
     Rate(Option<u32>),
     Tune,
@@ -45,6 +54,8 @@ pub enum Choice {
 pub struct Chart {
     samples: VecDeque<[Option<f32>; 2]>,
     pub fps: Option<f32>,
+    pub cap: Option<u32>,
+    pub saving: bool,
 }
 impl Chart {
     pub fn push(&mut self, cpu: Option<f32>, mem: Option<f32>, fps: Option<f32>) {
@@ -145,12 +156,14 @@ impl Panel<'_> {
         let u = self.ui;
         let p = self.prefs;
         let access = u.live() && !u.locked && !u.paused;
-        let video = u.idle() && u.backend != Playback::Windows;
+        let video = (u.idle() || u.live()) && u.backend != Playback::Windows;
         match choice {
             Tab(_) => true,
             Tools | Wifi | Stats | Auto => u.tools_available(),
-            Edge(_) | Rate(_) => video,
-            Tune => video && u.backend == Playback::Auto && !p.processor && !p.direct,
+            Edge(_) | Rate(_) | Apply(_) | Fit => video,
+            Failover => u.idle(),
+            Keys | Folder(_) | BatteryCap | Tray | StopMinimized => u.tools_available(),
+            Tune => u.idle() && u.backend == Playback::Auto && !p.processor && !p.direct,
             Soundtrack => u.tools_available() && !u.recording,
             Speakers => u.live() && !self.bluetooth && (access || p.audio),
             Record(start) => u.live() && start != u.recording && (access || !start),
@@ -198,20 +211,21 @@ impl Panel<'_> {
         c.rect(Box2(24., 68., 488., 42.), 12., SIDE);
         for (i, (page, label)) in [
             (Page::Performance, "Performance"),
-            (Page::Sound, "Recording & sound"),
+            (Page::Sound, "Recording"),
             (Page::Connection, "Connection"),
+            (Page::General, "General"),
         ]
         .into_iter()
         .enumerate()
         {
-            let x = 28. + 160. * i as f32;
-            let b = Box2(x, 72., 160., 34.);
+            let x = 28. + 120. * i as f32;
+            let b = Box2(x, 72., 120., 34.);
             target(b, Tab(page));
             if self.page == page {
                 c.rect(b, 9., 0x203634);
             }
             c.center(
-                x + 80.,
+                x + 60.,
                 89.,
                 label,
                 13.,
@@ -264,14 +278,13 @@ impl Panel<'_> {
             Page::Performance => {
                 self.chart.draw(c, 24., 0);
                 self.chart.draw(c, 274., 1);
-                c.text(
-                    25.,
-                    288.,
-                    "DeviceSteer   ·   Last 45 seconds",
-                    12.,
-                    DIM,
-                    false,
-                );
+                let cap = match self.chart.cap {
+                    Some(0) => "45 s   ·   Uncapped".into(),
+                    Some(n) if self.chart.saving => format!("45 s   ·   Battery cap {n} fps"),
+                    Some(n) => format!("45 s   ·   Limit {n} fps"),
+                    None => "DeviceSteer   ·   Last 45 seconds".into(),
+                };
+                c.text(25., 288., &cap, 12., DIM, false);
                 let path = u.live_codec.unwrap_or(u.backend.label());
                 let status = match self.chart.fps.filter(|_| u.live() && !u.paused) {
                     Some(fps) => format!("{path}   ·   {fps:.0} fps"),
@@ -286,26 +299,34 @@ impl Panel<'_> {
                     true,
                 );
                 c.rect(Box2(24., 309., 488., 199.), 14., SIDE);
-                let fixed = p.direct || p.processor || u.backend != Playback::Auto;
-                let hint = if fixed {
-                    "Choose automatic decoding and turn off fixed GPU modes."
-                } else {
-                    "Compare conversion times at the start of each stream."
-                };
-                toggle(
-                    c,
-                    341.,
-                    "Automatic GPU tuning",
-                    hint,
-                    p.tune_gpu && !fixed,
-                    target(Box2(24., 309., 488., 64.), Tune),
-                );
+                for (i, preset) in Preset::ALL.into_iter().enumerate() {
+                    let b = Box2(34. + 117. * i as f32, 321., 113., 37.);
+                    let selected = preset.selected(&p);
+                    let ok = target(b, Apply(preset));
+                    c.rect(b, 9., if ok && selected { 0x203d38 } else { SUBTLE });
+                    c.center(
+                        b.0 + 56.5,
+                        339.,
+                        preset.label(),
+                        12.,
+                        if !ok {
+                            MUTED
+                        } else if selected {
+                            MINT
+                        } else {
+                            WHITE
+                        },
+                        true,
+                    );
+                }
+                c.line(&[(40., 371.), (496., 371.)], LINE, 1.);
                 for (y, title, items) in [
                     (
                         395.,
                         "Preview size",
                         vec![
                             ("Full", Edge(0)),
+                            ("Fit", Fit),
                             ("1440", Edge(1440)),
                             ("960", Edge(960)),
                             ("720", Edge(720)),
@@ -332,7 +353,8 @@ impl Panel<'_> {
                         let b = Box2(x, y - 14., width, 28.);
                         let ok = target(b, id);
                         let selected = match id {
-                            Edge(n) => n == p.edge,
+                            Edge(n) => !p.fit && n == p.edge,
+                            Fit => p.fit,
                             Rate(n) => n == (!p.adaptive).then_some(p.fps),
                             _ => false,
                         };
@@ -374,25 +396,117 @@ impl Panel<'_> {
                     if p.stats { BASE } else { WHITE },
                     0.,
                 );
-                if !u.idle() {
-                    "Stop viewing to change video settings."
-                } else if u.backend == Playback::Windows {
+                if u.backend == Playback::Windows {
                     "Select the native decoder in All tools to adjust video."
+                } else if p.fit {
+                    "Fit matches the window size. Recordings keep the source resolution."
+                } else if p.adaptive && p.smooth {
+                    "Smooth uses your display refresh rate when the phone keeps up."
+                } else if p.adaptive {
+                    "Auto saves power on quiet screens and speeds up during input."
                 } else {
-                    "Preview size and frame rate only affect the viewer."
+                    "Live preview changes leave recording quality unchanged."
                 }
+            }
+            Page::General => {
+                let fixed = p.direct || p.processor || u.backend != Playback::Auto;
+                let gpu_hint = if fixed {
+                    "Switch to automatic decoding and turn off fixed GPU modes."
+                } else if u.live() {
+                    "Stop viewing to change how the GPU is selected."
+                } else {
+                    "Measure conversion time when viewing starts."
+                };
+                c.rect(Box2(24., 131., 488., 274.), 14., SIDE);
+                for (i, (title, detail, on, id)) in [
+                    ("Automatic GPU tuning", gpu_hint, p.tune_gpu && !fixed, Tune),
+                    (
+                        "Low battery limit",
+                        "Cap Auto at 30 fps on battery saver or at 20% charge.",
+                        p.battery_cap,
+                        BatteryCap,
+                    ),
+                    (
+                        "Minimize to system tray",
+                        "Click the DeviceSteer tray icon to restore the window.",
+                        p.tray,
+                        Tray,
+                    ),
+                    (
+                        "Stop viewing when minimized",
+                        "End the session, including audio and recording.",
+                        p.stop_minimized,
+                        StopMinimized,
+                    ),
+                ]
+                .into_iter()
+                .enumerate()
+                {
+                    let y = 131. + 68. * i as f32;
+                    if i != 0 {
+                        c.line(&[(40., y), (496., y)], LINE, 1.);
+                    }
+                    toggle(
+                        c,
+                        y + 34.,
+                        title,
+                        detail,
+                        on,
+                        target(Box2(24., y, 488., 68.), id),
+                    );
+                }
+                let b = Box2(24., 419., 488., 40.);
+                button(
+                    c,
+                    b,
+                    "Customize keyboard shortcuts   ›",
+                    false,
+                    target(b, Keys),
+                );
+                for (x, label, video) in [
+                    (24., "Open recordings", true),
+                    (274., "Open screenshots", false),
+                ] {
+                    let b = Box2(x, 468., 238., 40.);
+                    button(c, b, label, false, target(b, Folder(video)));
+                }
+                "Display, scrolling and connection preferences are saved per iPhone."
             }
             Page::Sound => {
                 c.text(25., 144., "MP4 recording", 15., WHITE, true);
                 if u.recording || u.recording_timeout {
                     let (msg, color) = if u.waiting_for_frame {
-                        ("Waiting for video…", 0xffca89)
+                        ("Waiting for video…".into(), 0xffca89)
                     } else if u.recording {
-                        ("Recording", 0xff757c)
+                        let t = u.recording_time.as_secs();
+                        let sound = if !p.record_audio {
+                            "Video only"
+                        } else if u.recording_sound {
+                            "Audio active"
+                        } else {
+                            "No signal"
+                        };
+                        (
+                            format!(
+                                "{:02}:{:02}   ·   {:.1} MiB   ·   {}",
+                                t / 60,
+                                t % 60,
+                                u.recording_bytes as f64 / 1048576.,
+                                sound
+                            ),
+                            0xff858b,
+                        )
                     } else {
-                        ("No keyframe received", 0xffca89)
+                        ("No keyframe received".into(), 0xffca89)
                     };
-                    c.text(510. - c.width(msg, 13., true), 144., msg, 13., color, true);
+                    c.text(
+                        510. - c.width(&msg, 13., true),
+                        144.,
+                        &msg,
+                        13.,
+                        color,
+                        true,
+                    );
                 }
                 c.rect(Box2(24., 164., 488., 134.), 14., SIDE);
                 toggle(
@@ -434,11 +548,15 @@ impl Panel<'_> {
                 button(
                     c,
                     b,
-                    if u.recording {
-                        "Stop recording    F4"
-                    } else {
-                        "Start recording    F4"
-                    },
+                    &format!(
+                        "{}    {}",
+                        if u.recording {
+                            "Stop recording"
+                        } else {
+                            "Start recording"
+                        },
+                        p.shortcuts.label(0x73)
+                    ),
                     true,
                     target(b, Record(!u.recording)),
                 );
@@ -446,9 +564,17 @@ impl Panel<'_> {
                 if u.recording_timeout {
                     button(c, b, "Restart & record", false, target(b, RestartAndRecord));
                 } else {
-                    button(c, b, "Save screenshot    F3", false, target(b, Screenshot));
+                    button(
+                        c,
+                        b,
+                        &format!("Save screenshot    {}", p.shortcuts.label(0x72)),
+                        false,
+                        target(b, Screenshot),
+                    );
                 }
-                if u.recording_timeout {
+                if let Some(alert) = u.storage_notice {
+                    alert
+                } else if u.recording_timeout {
                     "Restart & record reconnects once to get the first video frame."
                 } else if !u.live() {
                     "Start viewing to record or play sound."
@@ -475,18 +601,57 @@ impl Panel<'_> {
                     WHITE,
                     true,
                 );
-                c.wrap(
-                    Box2(268., 202., 431., 48.),
-                    if u.mode == Mode::List {
-                        "Looking for nearby phones and saved pairings."
-                    } else {
-                        reason.advice()
-                    },
-                    14.,
-                    DIM,
-                );
-                c.rect(Box2(24., 279., 488., 138.), 14., SIDE);
-                c.text(40., 312., "Wi-Fi pairing", 14., WHITE, true);
+                if u.live() {
+                    let q = u.quality;
+                    let window = q.map_or("Waiting for frames".to_owned(), |q| {
+                        format!("{:.1} s sample", q.window_secs)
+                    });
+                    c.text(
+                        496. - c.width(&window, 11., false),
+                        164.,
+                        &window,
+                        11.,
+                        DIM,
+                        false,
+                    );
+                    let vals = [
+                        ("Incoming video", q.map(|q| format!("{:.0} fps", q.fps))),
+                        ("Missing packets", q.map(|q| q.lost.to_string())),
+                        (
+                            "Frame jitter",
+                            q.and_then(|q| q.jitter_ms).map(|v| format!("{v:.1} ms")),
+                        ),
+                    ];
+                    for (i, (title, value)) in vals.into_iter().enumerate() {
+                        let x = 108. + 160. * i as f32;
+                        c.center(x, 201., title, 12., DIM, false);
+                        c.center(
+                            x,
+                            233.,
+                            value.as_deref().unwrap_or("—"),
+                            18.,
+                            if i == 1 && q.is_some_and(|q| q.lost > 0) {
+                                0xffca89
+                            } else {
+                                WHITE
+                            },
+                            true,
+                        );
+                    }
+                } else {
+                    c.wrap(
+                        Box2(268., 202., 431., 48.),
+                        if u.mode == Mode::List {
+                            "Looking for nearby phones and saved pairings."
+                        } else {
+                            reason.advice()
+                        },
+                        14.,
+                        DIM,
+                    );
+                }
+                c.rect(Box2(24., 278., 488., 155.), 14., SIDE);
+                c.text(40., 301., "Wi-Fi pairing", 14., WHITE, true);
                 let saved = if u.paired() {
                     "Saved"
                 } else if u.wifi_unreadable {
@@ -496,20 +661,32 @@ impl Panel<'_> {
                 };
                 c.text(
                     496. - c.width(saved, 13., true),
-                    312.,
+                    301.,
                     saved,
                     13.,
                     if u.paired() { MINT } else { DIM },
                     true,
                 );
-                c.line(&[(40., 343.), (496., 343.)], LINE, 1.);
+                c.line(&[(40., 322.), (496., 322.)], LINE, 1.);
                 toggle(
                     c,
-                    380.,
+                    349.,
                     "Prefer Wi-Fi",
-                    "Use a saved wireless connection when available.",
+                    "Try the saved wireless connection first.",
                     p.wifi,
-                    target(Box2(24., 343., 488., 74.), Wifi),
+                    target(Box2(24., 322., 488., 55.), Wifi),
+                );
+                toggle(
+                    c,
+                    405.,
+                    "Switch on disconnect",
+                    if u.live() {
+                        "Stop viewing to change USB and Wi-Fi recovery."
+                    } else {
+                        "Retry this iPhone on the other connection if available."
+                    },
+                    p.failover,
+                    target(Box2(24., 378., 488., 55.), Failover),
                 );
                 for (b, title, id) in [
                     (Box2(24., 445., 238., 46.), "Refresh devices", Refresh),
@@ -518,7 +695,7 @@ impl Panel<'_> {
                     button(c, b, title, id == Refresh, target(b, id));
                 }
                 if u.live() {
-                    "Stop viewing before changing connections."
+                    "Recent incoming frames shown here can exceed your preview rate."
                 } else {
                     "Refreshing leaves saved Wi-Fi pairings in place."
                 }
@@ -563,7 +740,12 @@ mod tests {
         let chart = Chart::default();
         for scale in [0.75, 1., 1.5, 2.] {
             let mut c = Canvas::new((W * scale) as u32, (H * scale) as u32, scale);
-            for page in [Page::Sound, Page::Connection, Page::Performance] {
+            for page in [
+                Page::Sound,
+                Page::Connection,
+                Page::General,
+                Page::Performance,
+            ] {
                 let panel = Panel {
                     ui: &u,
                     prefs: p,
@@ -616,7 +798,7 @@ mod tests {
         assert!(!allowed(&u, RestartAndRecord) && !allowed(&u, Refresh));
     }
     #[test]
-    fn live_video_and_manual_gpu_modes_cannot_be_retuned() {
+    fn live_rate_and_size_are_independent_of_decoder_settings() {
         let mut u = Ui::default();
         assert!(allowed(&u, Tune) && allowed(&u, Edge(720)));
         u.backend = Playback::Cpu;
@@ -625,7 +807,9 @@ mod tests {
         assert!(!allowed(&u, Rate(Some(60))));
         u.backend = Playback::Auto;
         u.mode = Mode::Live;
-        assert!(!allowed(&u, Tune) && !allowed(&u, Edge(0)));
+        assert!(!allowed(&u, Tune) && allowed(&u, Edge(0)));
+        assert!(allowed(&u, Fit) && allowed(&u, Rate(None)) && allowed(&u, Apply(Preset::Smooth)));
+        assert!(!allowed(&u, Failover));
         assert!(allowed(&u, Speakers));
         let mut panel = Panel {
             ui: &Ui::default(),

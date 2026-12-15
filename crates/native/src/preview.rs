@@ -255,20 +255,35 @@ fn settings_panels(root: &str) {
             Some(59.8),
         );
     }
+    chart.cap = Some(60);
     for (name, page) in [
         ("performance", Page::Performance),
         ("sound", Page::Sound),
         ("connection", Page::Connection),
+        ("offline", Page::Connection),
+        ("general", Page::General),
     ] {
         let mut ui = demo();
         let mut prefs = Preferences::read(&serde_json::Value::Null);
-        if page == Page::Connection {
+        if name == "offline" {
             ui.devices[0].transports.clear();
         } else {
             ui.mode = Mode::Live;
             ui.connected = Some(Transport::Wifi);
             ui.live_codec = Some("HEVC · D3D11 VP");
             prefs.record_audio = true;
+            ui.quality = Some(devicesteer_core::StreamQuality {
+                fps: 59.8,
+                lost: 0,
+                jitter_ms: Some(2.3),
+                window_secs: 4.,
+            });
+            if page == Page::Sound {
+                ui.recording = true;
+                ui.recording_sound = true;
+                ui.recording_bytes = 48234496;
+                ui.recording_time = std::time::Duration::from_secs(87);
+            }
         }
         let mut c = Canvas::new((W * 1.5) as u32, (H * 1.5) as u32, 1.5);
         Panel {

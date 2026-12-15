@@ -10,4 +10,6 @@ mod recording;
 mod transfer;
 
 #[cfg(windows)]
+pub(crate) use desktop::folder;
+#[cfg(windows)]
 pub use live::{Capture, Command, Update};

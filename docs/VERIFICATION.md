@@ -1,6 +1,27 @@
-# Preview 12 verification
+# Preview 13 verification
 
 Local testing used Linux x86-64, a Windows x64 build under Wine, and Windows cross-compilers. No physical iPhone or Windows laptop was attached. See [GitHub Actions](https://github.com/N3moStudio/DeviceSteer-Windows/actions) for the native Windows jobs for each commit.
+
+## Preview 13 changes
+
+### Where memory goes
+
+One uncompressed 1320 × 2868 image at four bytes per pixel occupies 14.44 MiB. The Windows process also holds decoder state, the window, input and audio queues, fonts, and other allocations. The GPU can keep additional reference pictures. The measurements below are separate experiments. They cannot be added together or subtracted from a Task Manager screenshot.
+
+1. **Same resolution.** The normal D3D11 readback path can use the padded rows of the mapped texture directly. [The isolated Linux fixture](../BUILDING.md#exercise-the-codecs) alternated seven pairs of runs per format. All output checksums matched. The table reports median peak resident memory of the conversion process. The decoder also asks for two fewer GPU surfaces where permitted by the codec. The driver decides the actual allocation.
+2. **Smaller preview.** In a synthetic live switch from Full to 1440, 960 and 720, the combined allocated capacity of two CPU preview buffers went from 28.88 to 7.21, 3.28 and 1.85 MiB. Returning to Full restored the original capacity. This trades away preview detail in a small window. Rotation can require another image. Direct GPU display normally avoids those CPU preview buffers.
+3. **FPS.** Auto reduces conversion work on small frame changes. It still decodes dependencies and keeps the picture at the selected resolution. A lower FPS limit alone need not reduce memory.
+
+| Synthetic conversion | Extra copy | Mapped rows | Reduction |
+| --- | ---: | ---: | ---: |
+| NV12, 8 bit | 29.31 MiB | 23.46 MiB | 5.85 MiB |
+| P010, 10 bit | 41.09 MiB | 29.29 MiB | 11.80 MiB |
+
+### Input, connection and recording
+
+- A simulated −120 wheel notch at the center of a 440 × 956 point screen traveled 124.28 points in both previews. With 20 ms of simulated work per send, motion took 198 ms in Preview 12 and 132 ms in Preview 13. With 6 ms per send, the times were 144 and 108 ms. These exclude the pause before release and actual phone processing.
+- Tests exercise the same running decoder during live preset, DPI, resize and power changes. Additional checks cover the reserved F2 key, swapping assignments, per-phone preferences, the tray menu, narrow toolbar targets and connection recovery restricted to the selected phone. Quality samples cover clock wrap, counter resets and quiet gaps.
+- An isolated x64 recording worker under Wine used synthetic media and simulated disk space. It warned at 200 MiB, saved early at 62 MiB and declined to start at 10 MiB. FFmpeg reported track durations within one 48 kHz sample on the early save. Playback buffer simulations cannot predict speaker latency on a specific computer.
 
 ## Preview 12 changes
 
@@ -42,20 +63,20 @@ Motion time runs from the first movement to the last scheduled movement. It excl
 
 | Check | Result |
 | --- | --- |
-| Linux Rust tests | 140 core and 98 viewer tests passed |
-| Windows x64 under Wine | 140 core and 107 viewer tests passed |
+| Linux Rust tests | 146 core and 117 viewer tests passed |
+| Windows x64 under Wine | 146 core and 131 viewer tests passed |
 | ARM64 Windows Clippy | Passed for all targets with warnings denied |
 | Synthetic HEVC | 60 frames passed with 8-bit and 10-bit input, cropping, scaling, flush and buffer guards |
 | Windows x64 decoder DLL under Wine | With software decoding, Direct GPU display returned unavailable. The same 1320 × 2868 visible frame rendered successfully into memory. |
 | AAC-ELD | Left, right and silent fixtures passed |
 | Pairing compatibility | A synthetic pairing serialized by the Preview 8 library was read by the updated library. Its identifier, public key, corresponding signing key and discovery identity matched. |
-| Offline layouts | The renderer generated 13 viewer screens and three settings views. Minimum-size button tests cover all ten locales. Native menus require Windows. |
+| Offline layouts | The renderer generated 13 viewer screens and five settings views. Minimum-size button tests cover all ten locales. Native menus require Windows. |
 | Dependency audit | [One unresolved advisory](../SECURITY.md) across 252 lockfile entries. No advisories suppressed. |
 | Publication checks | actionlint passed. Gitleaks found no known secret patterns in the source directory. |
 
 ## Checks to repeat on hardware
 
-1. Install over Preview 11 and verify the selected device and settings survive. Follow the [installer checklist](../installer/README.md) for uninstall tests.
+1. Install over Preview 12 and verify the selected device and settings survive. Follow the [installer checklist](../installer/README.md) for uninstall tests.
 2. In Settings on an unlocked phone, scroll one notch, reverse several times and make a slow two-finger drag. Check for accidental taps, missed movements and motion after release. Repeat over USB and Wi-Fi. In Photos, hold Ctrl and rotate the wheel for a second, then switch away and check that zoom stops.
 3. Use [the measurement procedure](../BUILDING.md#measure-the-viewer-on-windows) for the same static, scrolling, resizing and minimized cases. Compare the default path and **Direct GPU display** at the same resolution. Check the codec label, colors, rotation, rounded corners, keyboard focus and a static screen immediately after restoring.
 4. Wake a saved phone after more than a minute and confirm discovery leaves the viewer idle. Choose Reconnect while the phone is asleep, then unlock it on the same Wi-Fi. Verify that viewing starts without a new code. Repeat with Cancel and confirm viewing stays off.
@@ -63,6 +84,10 @@ Motion time runs from the first movement to the last scheduled movement. It excl
 6. With a local clip playing, enable **Include iPhone audio**, disable speaker duplication and press F4. Verify the viewer keeps its connection, press F4 again, then play the file and check speech synchronization. If the dot stays amber for six seconds, try **Restart & record** and confirm the next session has automatic recording off. Repeat with a silent clip.
 7. Compare the default GPU decision with both fixed conversion modes under the same load. Check the settings window at laptop and external monitor scaling and make sure keyboard input stays local while it has focus.
 8. Check the **F2 → All tools → Updates** status on Windows with and without network access. Verify startup checking remains off until explicitly enabled.
+
+9. During a live session try Full, Fit and Full again at a fixed window size while scrolling. Compare working set and FPS in the Performance tab. Try Smooth, then resize and move to another display. Confirm the entire screen remains visible and a Calculator tap lands correctly.
+10. With both transports ready and USB active, disconnect the cable. Confirm the same phone returns over Wi-Fi, check the transport label and verify that any recording and clipboard sharing stay stopped. Repeat with switching off. Verify that a different phone cannot take over the session.
+11. Hover over the phone-only grip, restore the viewer, set a shortcut, then minimize to the tray and restore. Repeat after an Explorer restart.
 
 Direct GPU display is experimental and disabled by default. The software fallback check does not exercise a hardware swap chain. No end-to-end CPU, memory, battery, input latency or audio routing improvement has been measured on a Snapdragon laptop.
 

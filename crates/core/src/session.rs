@@ -136,6 +136,46 @@ impl Session {
         Self::open(Some(udid)).await
     }
 
+    /// Retry only a phone that was already being viewed. A transport may
+    /// still be advertised after it has stopped working, so try the other
+    /// transport first and give a known fallback time to open. The viewer
+    /// retains its outer 32-second deadline across all of these attempts.
+    pub async fn resume_viewer(
+        udid: &str,
+        previous: Transport,
+        switch: bool,
+        mut answer: Option<crate::WifiAnswer>,
+    ) -> Result<Self> {
+        use std::time::Duration;
+
+        // Do not spend the whole reconnect budget on a sleeping USB service.
+        let mux = tokio::time::timeout(Duration::from_secs(2), mux_devices()).await.ok().and_then(Result::ok);
+        let mux_failed = mux.is_none();
+        let pairing = if switch || previous == Transport::Wifi {
+            crate::remote::pairing(udid).map(|p| p.is_some())
+        } else {
+            Ok(false)
+        };
+        let paired = matches!(pairing, Ok(true));
+        let routes = recovery_routes(udid, mux.unwrap_or_default(), previous, switch, paired, answer.is_some());
+        if routes.is_empty() {
+            pairing?;
+            if previous == Transport::Wifi {
+                bail!(Diagnostic::NoPairing);
+            }
+            bail!(if mux_failed { Diagnostic::UsbUnavailable } else { Diagnostic::NoDevice });
+        }
+        let session = try_routes(routes, Duration::from_secs(8), |target| {
+            let found = if matches!(target, Target::Remote(_)) { answer.take() } else { None };
+            Self::open_target(target, found)
+        }).await?;
+        // Match the exact mux UDID / paired identity above, and also
+        // reject a contradictory identity inside the tunnel.
+        let seen = session.rsd.properties.get("UniqueDeviceID").and_then(|v| v.as_string());
+        verify_remote_identity(udid, seen, false)?;
+        Ok(session)
+    }
+
     async fn open_tunnel(device: UsbmuxdDevice) -> Result<Self> {
         let transport = transport_of(&device.connection_type).context("unknown usbmuxd connection type")?;
         let provider = device.to_provider(mux_addr(), "devicesteer");
@@ -550,6 +590,61 @@ fn verify_remote_identity(expected: &str, seen: Option<&str>, strict: bool) -> R
     }
 }
 
+/// Serialize attempts so two transports never claim the phone at once.
+/// Bound a stale advertisement, keeping the remaining time for the last
+/// route. Identity and compatibility failures are terminal for this attempt.
+async fn try_routes<T, F: Future<Output = Result<T>>>(
+    routes: Vec<Target>,
+    fallback_after: std::time::Duration,
+    mut open: impl FnMut(Target) -> F,
+) -> Result<T> {
+    let mut routes = routes.into_iter();
+    while let Some(target) = routes.next() {
+        let attempt = open(target);
+        if routes.len() == 0 {
+            return attempt.await;
+        }
+        match tokio::time::timeout(fallback_after, attempt).await {
+            Ok(Ok(session)) => return Ok(session),
+            Ok(Err(e)) if matches!(Diagnostic::from_error(&e), Some(Diagnostic::IdentityMismatch | Diagnostic::UnsupportedOs)) => {
+                return Err(e);
+            }
+            Ok(Err(_)) | Err(_) => {}
+        }
+    }
+    bail!(Diagnostic::NoDevice)
+}
+
+// Only matching devices are candidates. Use at most one USB entry, one
+// Apple network entry and one existing DeviceSteer pairing, even if the
+// adapter returns duplicates. Never invoke setup or create a pairing here.
+fn recovery_routes(
+    udid: &str,
+    mux: Vec<UsbmuxdDevice>,
+    previous: Transport,
+    switch: bool,
+    paired: bool,
+    returning: bool,
+) -> Vec<Target> {
+    let (mut usb, mut wifi) = (None, None);
+    for device in mux.into_iter().filter(|d| d.udid == udid) {
+        let Some(link) = transport_of(&device.connection_type) else { continue };
+        if !switch && link != previous {
+            continue;
+        }
+        let slot = if link == Transport::Usb { &mut usb } else { &mut wifi };
+        slot.get_or_insert(Target::Mux(device));
+    }
+    let saved = (paired && (switch || previous == Transport::Wifi)).then(|| Target::Remote(udid.to_owned()));
+    let (first_wifi, second_wifi) = if returning { (saved, wifi) } else { (wifi, saved) };
+    let ordered = if previous == Transport::Wifi {
+        [usb, first_wifi, second_wifi]
+    } else {
+        [first_wifi, second_wifi, usb]
+    };
+    ordered.into_iter().flatten().collect()
+}
+
 fn has_usb(all: &[UsbmuxdDevice], udid: &str) -> bool {
     all.iter().any(|d| d.udid == udid && transport_of(&d.connection_type) == Some(Transport::Usb))
 }
@@ -619,6 +714,86 @@ mod tests {
 
     fn dev(udid: &str, connection_type: Connection) -> UsbmuxdDevice {
         UsbmuxdDevice { connection_type, udid: udid.into(), device_id: 0 }
+    }
+
+    #[test]
+    fn viewer_recovery_prioritizes_the_alternative_for_the_same_phone_only() {
+        let candidates = || vec![
+            dev("other", Connection::Usb),
+            dev("selected", Connection::Network("192.0.2.2".parse().unwrap())),
+            dev("selected", Connection::Usb),
+            dev("selected", Connection::Usb),
+        ];
+        let order = |previous, switch, returning| {
+            recovery_routes("selected", candidates(), previous, switch, true, returning)
+                .into_iter()
+                .map(|t| match t {
+                    Target::Mux(d) => {
+                        assert_eq!(d.udid, "selected");
+                        match transport_of(&d.connection_type).unwrap() {
+                            Transport::Usb => "usb",
+                            Transport::Wifi => "apple",
+                        }
+                    }
+                    Target::Remote(u) => { assert_eq!(u, "selected"); "saved" }
+                }).collect::<Vec<_>>()
+        };
+        assert_eq!(order(Transport::Wifi, true, false), ["usb", "apple", "saved"]);
+        assert_eq!(order(Transport::Usb, true, false), ["apple", "saved", "usb"]);
+        assert_eq!(order(Transport::Usb, true, true), ["saved", "apple", "usb"]);
+        assert_eq!(order(Transport::Usb, false, true), ["usb"]);
+        assert_eq!(order(Transport::Wifi, false, true), ["saved", "apple"]);
+    }
+
+    #[tokio::test]
+    async fn stale_route_times_out_but_identity_mismatch_never_tries_another() {
+        let two = || vec![Target::Mux(dev("selected", Connection::Usb)), Target::Remote("selected".into())];
+        let deadline = std::time::Duration::from_millis(2);
+        let result = try_routes(two(), deadline, |target| async move {
+            match target {
+                Target::Mux(_) => std::future::pending().await,
+                Target::Remote(id) => Ok(id),
+            }
+        }).await.unwrap();
+        assert_eq!(result, "selected");
+        let mut calls = 0;
+        let error = try_routes(two(), deadline, |_| {
+            calls += 1;
+            std::future::ready(Err::<(), _>(Diagnostic::IdentityMismatch.into()))
+        }).await.unwrap_err();
+        assert_eq!(Diagnostic::from_error(&error), Some(Diagnostic::IdentityMismatch));
+        assert_eq!(calls, 1);
+    }
+
+    #[tokio::test]
+    async fn route_success_short_circuits_and_last_failure_preserves_wifi_wait() {
+        let two = || vec![Target::Mux(dev("selected", Connection::Usb)), Target::Remote("selected".into())];
+        let deadline = std::time::Duration::from_secs(1);
+        let mut calls = 0;
+        try_routes(two(), deadline, |_| {
+            calls += 1;
+            std::future::ready(Ok(()))
+        }).await.unwrap();
+        assert_eq!(calls, 1);
+        let error = try_routes(two(), deadline, |target| async move {
+            match target {
+                Target::Mux(_) => Err::<(), _>(Diagnostic::UsbConnectionFailed.into()),
+                Target::Remote(_) => Err(crate::WifiUnanswered.into()),
+            }
+        }).await.unwrap_err();
+        assert!(error.is::<crate::WifiUnanswered>());
+    }
+
+    #[test]
+    fn recovery_does_not_invent_a_pairing_or_choose_a_different_phone() {
+        for previous in [Transport::Usb, Transport::Wifi] {
+            for switch in [true, false] {
+                let mux = vec![dev("other", Connection::Usb), dev("other", Connection::Network("192.0.2.1".parse().unwrap()))];
+                assert!(recovery_routes("selected", mux, previous, switch, false, true).is_empty());
+            }
+        }
+        let routes = recovery_routes("selected", vec![], Transport::Usb, true, true, false);
+        assert!(matches!(routes.as_slice(), [Target::Remote(id)] if id == "selected"));
     }
 
     #[test]

@@ -91,7 +91,12 @@ fn forward(
 
 #[derive(Default)]
 struct Stream {
-    last: Option<u16>,
+    last: Option<(u16, Instant)>,
+    // Recent peak arrival deviation in microseconds, decaying by 1/64 per
+    // packet. A late burst raises the next safety cushion immediately. A
+    // settled link sheds the extra delay without a timer or packet buffer.
+    jitter: u32,
+    late: u32,
 }
 
 impl Stream {
@@ -102,14 +107,44 @@ impl Stream {
             return None;
         }
         let (seq, payload) = packet.audio_frame()?;
-        if let Some(prev) = self.last {
+        if let Some((prev, at)) = self.last
+            && packet.at.saturating_duration_since(at) < Duration::from_millis(500)
+        {
             let step = seq.wrapping_sub(prev);
             if step == 0 || step >= 0x8000 {
                 return None;
             }
+            // Each AAC-ELD packet carries 480 samples at 48 kHz. A skipped
+            // sequence number accounts for 10 ms of missing source audio.
+            let interval = packet.at.saturating_duration_since(at).as_micros() as u32;
+            let expected = u32::from(step) * 10_000;
+            self.jitter = (self.jitter * 63 / 64).max(interval.abs_diff(expected).min(30_000));
+            // Approximate how much of the current burst remains in flight.
+            // Bleed 100 µs per packet to tolerate sender/host clock drift.
+            self.late = (self.late.saturating_sub(100) + interval)
+                .saturating_sub(expected)
+                .min(30_000);
+        } else {
+            // Start with a single 10 ms block on a fresh stream.
+            self.jitter = 0;
+            self.late = 0;
         }
-        self.last = Some(seq);
+        self.last = Some((seq, packet.at));
         Some(payload)
+    }
+
+    /// Target queue lead, in 10 ms PCM packets. Six hardware buffers
+    /// remain the hard limit even after a large burst.
+    fn lead(&self) -> u32 {
+        let blocks = match self.jitter {
+            0..=2_500 => 1,
+            2_501..=8_500 => 2,
+            _ => 3,
+        };
+        // Leave space for the remaining packets in the burst. Adding a full
+        // 30 ms of silence to a packet already 30 ms late can fill all six
+        // driver buffers before those packets have caught up.
+        blocks.min((45_000 - self.late) / 10_000)
     }
 }
 
@@ -128,6 +163,7 @@ mod winmm {
 
     type Open = unsafe extern "C" fn() -> *mut c_void;
     type Play = unsafe extern "C" fn(*mut c_void, *const u8, i32) -> i32;
+    type Delay = unsafe extern "C" fn(*mut c_void, u32);
     type SignalFn = unsafe extern "C" fn(*mut c_void) -> i32;
     type TestFn = unsafe extern "C" fn() -> i32;
     type Close = unsafe extern "C" fn(*mut c_void);
@@ -146,6 +182,8 @@ mod winmm {
         ctx: *mut c_void,
         send: Play,
         signal: SignalFn,
+        delay: Option<Delay>,
+        lead: u32,
         close: Close,
     }
 
@@ -198,6 +236,9 @@ mod winmm {
                 let open = entry!("ds_audio_open", Open);
                 let send = entry!("ds_audio_play", Play);
                 let signal = entry!("ds_audio_signal", SignalFn);
+                // Older DLLs keep their fixed 20 ms priming delay.
+                let delay = GetProcAddress(module.0, s!("ds_audio_delay"))
+                    .map(|f| std::mem::transmute::<unsafe extern "system" fn() -> isize, Delay>(f));
                 let close = entry!("ds_audio_close", Close);
                 let ctx = open();
                 ensure!(!ctx.is_null(), "AAC-ELD ds_audio_open");
@@ -206,6 +247,8 @@ mod winmm {
                     ctx,
                     send,
                     signal,
+                    delay,
+                    lead: 2,
                     close,
                 })
             }
@@ -224,6 +267,13 @@ mod winmm {
             let Some(data) = stream.next(&packet) else {
                 continue;
             };
+            let lead = stream.lead();
+            if player.lead != lead
+                && let Some(delay) = player.delay
+            {
+                unsafe { delay(player.ctx, lead) };
+                player.lead = lead;
+            }
             // ds_audio_play copies the input and queues only DLL-owned samples.
             let status =
                 unsafe { (player.send)(player.ctx, data.as_ptr(), i32::try_from(data.len())?) };
@@ -296,6 +346,33 @@ mod tests {
         stale.at -= Duration::from_secs(1);
         assert!(stream.next(&stale).is_none());
         assert!(stream.next(&packet(2)).is_some());
+    }
+
+    #[test]
+    fn speaker_delay_rises_on_bursts_and_recovers_without_growing_a_backlog() {
+        let mut stream = Stream::default();
+        let start = Instant::now();
+        let receive = |s: &mut Stream, seq, ms| {
+            let mut p = packet(seq);
+            p.at = start + Duration::from_millis(ms);
+            assert!(s.next(&p).is_some());
+            s.lead()
+        };
+        assert_eq!(receive(&mut stream, 0, 0), 1);
+        for seq in 1..100 {
+            receive(&mut stream, seq, 10 * u64::from(seq));
+        }
+        // The 2 skipped packets are loss, not excess arrival delay.
+        assert_eq!(receive(&mut stream, 102, 1020), 1);
+        assert_eq!(receive(&mut stream, 103, 1055), 2);
+        assert_eq!(receive(&mut stream, 104, 1055), 3);
+        for seq in 105..300 {
+            receive(&mut stream, seq, 10 * u64::from(seq));
+        }
+        assert_eq!(stream.lead(), 1);
+        assert_eq!(receive(&mut stream, 300, 3200), 1);
+        // After a real pause the sender can resume with another sequence.
+        assert_eq!(receive(&mut stream, 7, 3900), 1);
     }
 
     #[tokio::test]

@@ -27,6 +27,7 @@ typedef struct Audio {
     WAVEHDR headers[BUFFERS];
     PCM buffers[BUFFERS];
     unsigned next;
+    unsigned lead;
     int signal;
 #endif
 } Audio;
@@ -262,6 +263,12 @@ static MMRESULT enqueue(Audio *a, const int16_t *pcm) {
     return waveOutWrite(a->output, h, sizeof(*h));
 }
 
+// Called on the playback thread. The queue target can change during
+// reception without flushing audio that the driver already accepted.
+EXPORT void ds_audio_delay(Audio *a, unsigned lead) {
+    if (a) a->lead = lead < 1 ? 1 : lead > 3 ? 3 : lead;
+}
+
 // Negative values are recoverable AAC errors, positive values are WinMM failures.
 EXPORT int ds_audio_play(Audio *a, const uint8_t *data, int len) {
     PCM pcm;
@@ -271,15 +278,12 @@ EXPORT int ds_audio_play(Audio *a, const uint8_t *data, int len) {
         MMRESULT err = open_output(a);
         if (err) return err;
     }
-    // After an underrun, allow 20 ms for ordinary arrival jitter. Priming with
-    // silence also lets an isolated sound play without waiting for more RTP.
-    if (!(a->headers[(a->next + BUFFERS - 1) % BUFFERS].dwFlags & WHDR_INQUEUE)) {
-        for (int i = 0; i < 2; i++) {
-            MMRESULT err = enqueue(a, NULL);
-            if (err) return err;
-        }
-    }
-    if (a->headers[a->next].dwFlags & WHDR_INQUEUE) {
+    const unsigned lead = a->lead ? a->lead : 2;
+    unsigned queued = 0;
+    while (queued < BUFFERS &&
+           (a->headers[(a->next + BUFFERS - 1 - queued) % BUFFERS].dwFlags & WHDR_INQUEUE))
+        ++queued;
+    if (queued == BUFFERS) {
         a->signal = -1;
         return 0;
     }
@@ -289,6 +293,18 @@ EXPORT int ds_audio_play(Audio *a, const uint8_t *data, int len) {
             a->signal = 1;
             break;
         }
+    }
+    // After underruns prime before the next sound. During true silence
+    // approach the new target by one block at a time. Never trim or stretch
+    // active speech to adjust the lead. Six 10 ms buffers cap driver latency.
+    unsigned pad = !queued ? lead : 0;
+    if (queued && !a->signal) {
+        if (queued > lead + 1) return 0;
+        if (queued < lead) pad = 1;
+    }
+    for (unsigned i = 0; i < pad; ++i) {
+        MMRESULT err = enqueue(a, NULL);
+        if (err) return err;
     }
     return enqueue(a, pcm);
 }

@@ -1,6 +1,6 @@
 use std::{
     io::Write,
-    path::PathBuf,
+    path::{Path, PathBuf},
     sync::{
         Arc,
         atomic::{AtomicBool, Ordering},
@@ -19,7 +19,7 @@ use tokio::{
 
 use super::{
     desktop,
-    recording::{Input, Inputs, Soundtrack, first_picture},
+    recording::{Input, Inputs, Soundtrack, Space, Storage, first_picture},
     transfer::{State, fingerprint, shareable},
 };
 
@@ -41,6 +41,11 @@ pub enum Update {
     Sync(bool),
     Recording(bool),
     RecordingReady,
+    Progress {
+        bytes: u64,
+        elapsed: Duration,
+        sound: bool,
+    },
     Saved(PathBuf),
     Failed(&'static str),
 }
@@ -226,6 +231,16 @@ impl Drop for Recording {
     }
 }
 
+// Per-user quota on the actual Videos folder, which may be redirected to
+// another volume. Run on the recording thread, never on the input or UI thread.
+fn available(path: &Path) -> Option<u64> {
+    use windows::{Win32::Storage::FileSystem::GetDiskFreeSpaceExW, core::HSTRING};
+    let folder = HSTRING::from(path.parent()?.as_os_str());
+    let mut bytes = 0;
+    unsafe { GetDiskFreeSpaceExW(&folder, Some(&mut bytes), None, None) }.ok()?;
+    Some(bytes)
+}
+
 async fn record(
     mut input: Inputs,
     rotation: Rotation,
@@ -243,9 +258,18 @@ async fn record(
         Err(_) => return Ok(Some(Update::Failed("capture.recordTimeout"))),
     };
     // Avoid even a temporary file if the user cancels before a usable picture.
-    let mut writer = Recorder::create(&desktop::next_path(true)?)?;
+    let path = desktop::next_path(true)?;
+    let start = first.arrived;
+    let mut storage = Storage::default();
+    match storage.check(available(&path), 0, 0, Duration::ZERO) {
+        Space::Stop => return Ok(Some(Update::Failed("capture.diskFull"))),
+        Space::Warn => notify(Update::Failed("capture.diskLow")),
+        Space::Enough => {}
+    }
+    let mut writer = Recorder::create(&path)?;
     writer.set_rotation(rotation);
     writer.push(&first)?;
+    input.started();
     notify(Update::RecordingReady);
     let mut last = first.arrived;
     // Packet loss before a manual recording began must not reject its first IDR.
@@ -264,8 +288,25 @@ async fn record(
     drop(first);
 
     let mut lagged = false;
+    let mut low_storage = false;
     let stop = loop {
-        match input.next().await {
+        let next = input.next().await;
+        if matches!(next, Input::Progress(..)) || storage.burst(writer.bytes()) {
+            match storage.check(
+                available(&path),
+                writer.bytes(),
+                writer.frames(),
+                start.elapsed(),
+            ) {
+                Space::Stop => {
+                    low_storage = true;
+                    break Instant::now();
+                }
+                Space::Warn => notify(Update::Failed("capture.diskLow")),
+                Space::Enough => {}
+            }
+        }
+        let sound = match next {
             Input::Picture(frame) => {
                 // Freeze at the last intact image until an independent frame
                 // resumes the stream. Its RTP time preserves the entire gap.
@@ -276,21 +317,29 @@ async fn record(
                 }
                 writer.push(&frame)?;
                 last = frame.arrived;
+                continue;
             }
-            Input::Sound(sound) => {
-                if let Some(track) = &mut audio
-                    && !track.process(sound, |bytes, ticks| writer.push_audio(bytes, ticks))?
-                {
-                    input.audio = None;
-                    audio = None;
-                    notify(Update::Failed("capture.recordNoAudio"));
-                }
+            Input::Sound(sound) => sound,
+            Input::Progress(at, padding) => {
+                notify(Update::Progress {
+                    bytes: writer.bytes(),
+                    elapsed: at.saturating_duration_since(start),
+                    sound: audio.as_ref().is_some_and(|track| track.audible(at)),
+                });
+                padding
             }
             Input::End(at) => break at,
             Input::VideoLag => {
                 lagged = true;
                 break Instant::now();
             }
+        };
+        if let Some(track) = &mut audio
+            && !track.process(sound, |bytes, ticks| writer.push_audio(bytes, ticks))?
+        {
+            input.audio = None;
+            audio = None;
+            notify(Update::Failed("capture.recordNoAudio"));
         }
     };
     if let Some(track) = audio
@@ -300,6 +349,10 @@ async fn record(
     }
     let saved = writer.finish(stop.saturating_duration_since(last))?;
     anyhow::ensure!(!lagged, "recording fell behind");
+    if low_storage {
+        notify(Update::Saved(saved.path));
+        return Ok(Some(Update::Failed("capture.diskSaved")));
+    }
     Ok(Some(Update::Saved(saved.path)))
 }
 

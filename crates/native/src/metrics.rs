@@ -1,16 +1,21 @@
 //! Process counters for the visible performance panel. The host drives sampling.
-use std::time::{Duration, Instant};
+use std::time::Duration;
+#[cfg(windows)]
+use std::time::Instant;
+#[cfg(windows)]
 use windows::Win32::{
     Foundation::FILETIME,
     System::{ProcessStatus::*, Threading::*},
 };
 
+#[cfg(windows)]
 #[derive(Default, Clone, Copy)]
 pub struct Usage {
     pub cpu_percent: Option<f32>,
     pub working_set_mib: Option<f32>,
 }
 
+#[cfg(windows)]
 #[derive(Default)]
 pub struct Monitor {
     last: Option<(Instant, Option<u64>)>,
@@ -46,6 +51,7 @@ impl FrameTimes {
     }
 }
 
+#[cfg(windows)]
 impl Monitor {
     pub fn sample(&mut self) -> Usage {
         let now = Instant::now();
@@ -79,6 +85,7 @@ impl Monitor {
     }
 }
 
+#[cfg(windows)]
 fn process_ticks() -> Option<u64> {
     let mut kernel = FILETIME::default();
     let mut user = FILETIME::default();

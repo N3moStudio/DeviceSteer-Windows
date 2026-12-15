@@ -33,6 +33,7 @@ pub enum Event {
     Restart,
     Paused(bool),
     Transport(ds::Transport),
+    Quality(ds::StreamQuality),
     Capture(capture::Update),
     Dim(bool),
     Audio(Option<Arc<audio::Meter>>),
@@ -243,6 +244,94 @@ struct PlaybackState {
     presented: Option<Instant>,
 }
 
+/// Only establish a recovery route after the first displayed frame. An explicit
+/// one-time recording restart stays on its current transport. A private address
+/// never participates in USB or saved Wi-Fi selection.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Resume {
+    previous: ds::Transport,
+    switch: bool,
+}
+
+// Do not jump between Wi-Fi and USB just because a local presentation path
+// needs resetting or the phone has switched to another display.
+#[derive(Debug)]
+struct SameTransport(&'static str);
+impl std::fmt::Display for SameTransport {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.0)
+    }
+}
+
+fn resume_route(
+    previous: ds::Transport,
+    private: bool,
+    failover: bool,
+    outcome: &Result<End>,
+) -> Option<Resume> {
+    if private || matches!(outcome, Ok(End::Stop)) {
+        return None;
+    }
+    Some(Resume {
+        previous,
+        switch: failover && outcome.as_ref().is_err_and(|e| !e.is::<SameTransport>()),
+    })
+}
+
+// Only during an interrupted active view. The enclosing connection attempt
+// or Wi-Fi watch owns the deadline. Cancelling it drops this future and any
+// outstanding local USB lookup. Idle phone cards never run this loop.
+async fn wait_for_cable(id: &str) {
+    let mut delay = Duration::from_secs(1);
+    loop {
+        tokio::time::sleep(delay).await;
+        if timeout(Duration::from_secs(1), ds::on_usb(id))
+            .await
+            .unwrap_or(false)
+        {
+            return;
+        }
+        delay = (delay * 2).min(Duration::from_secs(10));
+    }
+}
+
+fn cable_grace(previous: ds::Transport, failure: &anyhow::Error) -> bool {
+    use ds::ConnectionDiagnostic as D;
+    // WifiUnanswered already enters the longer saved-phone wait, which
+    // watches for a cable too. Never mask a setup or identity problem.
+    previous == ds::Transport::Usb
+        && matches!(
+            D::from_error(failure),
+            Some(
+                D::NoDevice
+                    | D::UsbUnavailable
+                    | D::WifiDiscoveryFailed
+                    | D::WifiUnreachable
+                    | D::WifiReachTimeout
+                    | D::WifiHandshakeTimeout
+                    | D::WifiInterrupted
+                    | D::WifiTunnelFailed
+                    | D::WifiTunnelTimeout
+            )
+        )
+}
+
+async fn resume_viewer(id: &str, route: Resume, answer: Option<ds::WifiAnswer>) -> Result<Session> {
+    let opened = Session::resume_viewer(id, route.previous, route.switch, answer).await;
+    // With no usable Wi-Fi and a missing cable, two immediate retries may
+    // expire before the user can even plug the phone back in. Stay within
+    // the existing open deadline, then recheck the same identity on USB.
+    if let Err(error) = &opened
+        && cable_grace(route.previous, error)
+        && timeout(Duration::from_secs(9), wait_for_cable(id))
+            .await
+            .is_ok()
+    {
+        return Session::resume_viewer(id, ds::Transport::Usb, false, None).await;
+    }
+    opened
+}
+
 async fn run(
     job: Job,
     notify: Notify,
@@ -255,19 +344,23 @@ async fn run(
         let mut retries = Retries::default();
         let mut waited_for_wifi = false;
         let mut returning = None;
+        let mut resume: Option<Resume> = None;
+        let mut restart_recording = None;
         loop {
+            // Consume once, before opening. An unsuccessful recording restart
+            // must never arm an automatic retry after sleep or a route change.
+            let record_once = restart_recording.take();
             let started = Instant::now();
             state.presented = None;
             let opened = tokio::select! {
                 biased;
                 _ = &mut cancel => return Ok(()),
                 result = timeout(Duration::from_secs(32), async{
-                    match address{
-                        Some(ip)=>Session::open_at(&id,ip).await,
-                        None=>match returning.take() {
-                            Some(answer)=>Session::reconnect(&id,options.wifi,answer).await,
-                            None=>Session::open_preferred(&id,options.wifi).await,
-                        },
+                    match (address, resume, returning.take()) {
+                        (Some(ip), _, _) => Session::open_at(&id, ip).await,
+                        (None, Some(route), answer) => resume_viewer(&id, route, answer).await,
+                        (None, None, Some(answer)) => Session::reconnect(&id, options.wifi, answer).await,
+                        (None, None, None) => Session::open_preferred(&id, options.wifi).await,
                     }
                 }) =>
                     result.context(ds::ConnectionDiagnostic::ConnectionTimedOut).and_then(|s| s),
@@ -279,7 +372,15 @@ async fn run(
                     let c = controller.insert(Controller::new(session, MediaMode::Video));
                     let gate = Gate::default();
                     let cb = gate.bind(notify.clone());
-                    watch(c, &mut rx, cb, &mut options, &mut state, &mut cancel).await
+                    if let Some(audio) = record_once {
+                        options.record_audio = audio;
+                        options.auto = true;
+                    }
+                    let result = watch(c, &mut rx, cb, &mut options, &mut state, &mut cancel).await;
+                    if record_once.is_some() {
+                        options.auto = false;
+                    }
+                    result
                 }
                 // Only a user-requested Watch job can resume viewing. Never
                 // create a pairing or silently change the selected device.
@@ -291,6 +392,7 @@ async fn run(
                         let seen = tokio::select! {
                             biased;
                             _ = &mut cancel => return Ok(()),
+                            _ = wait_for_cable(&id), if resume.is_some_and(|r| r.switch) => continue,
                             seen = watch_wifi(windows, |wait| ds::wifi_answer(&id,wait)) => seen,
                         };
                         match seen {
@@ -309,13 +411,24 @@ async fn run(
                 }
                 Err(e) => Err(e),
             };
-            if state.presented.is_some() {
+            if state.presented.is_some()
+                && let Some(active) = &controller
+            {
                 // A later outage of the same active session has its own wait budget.
                 waited_for_wifi = false;
+                resume = resume_route(
+                    active.session.transport,
+                    address.is_some(),
+                    options.failover,
+                    &outcome,
+                );
             }
             let delay = match &outcome {
                 Ok(End::Stop) => None,
-                Ok(End::RestartAndRecord) => Some(Duration::ZERO),
+                Ok(End::RestartAndRecord { audio }) => {
+                    restart_recording = Some(*audio);
+                    Some(Duration::ZERO)
+                }
                 Err(_) => {
                     retries.after_failure(started.elapsed(), state.presented.map(|at| at.elapsed()))
                 }
@@ -463,13 +576,17 @@ enum VideoChange {
     Clean(Instant),
 }
 
-fn observe(stream: &FrameStream) -> (Abort<()>, mpsc::Receiver<VideoChange>) {
+fn observe(stream: &FrameStream, notify: Notify) -> (Abort<()>, mpsc::Receiver<VideoChange>) {
     let mut frames = stream.subscribe();
     let (tx, rx) = mpsc::channel(8);
     let task = tokio::task::spawn_local(async move {
         let mut continuity = Continuity::default();
         let mut waiting = false;
+        let mut quality = ds::QualityMeter::default();
         while let Ok(frame) = frames.recv().await {
+            if let Some(sample) = quality.observe(&frame) {
+                notify(Event::Quality(sample));
+            }
             let change = match continuity.check(frame.lost, frame.keyframe) {
                 Decode::Skip if !waiting => {
                     waiting = true;
@@ -666,7 +783,7 @@ impl Input {
 
 enum End {
     Stop,
-    RestartAndRecord,
+    RestartAndRecord { audio: bool },
 }
 
 fn soundtrack(
@@ -735,7 +852,7 @@ async fn watch(
         // A reconnect after interruption must not silently start a new recording.
         options.auto = false;
     }
-    let (_monitor, mut changes) = observe(&stream);
+    let (_monitor, mut changes) = observe(&stream, notify.clone());
     let mut audio = start_audio(media, options.audio, &notify);
     let backend = options.backend;
     let render = codec::Options {
@@ -801,7 +918,10 @@ async fn watch(
             tokio::select! {
                 // Invalidate stale input before polling the queue or advancing a gesture.
                 biased;
-                exit = &mut pump.0 => { exit??; bail!("Video ended") },
+                exit = &mut pump.0 => {
+                    exit?.context(SameTransport("Video playback failed"))?;
+                    bail!("Video ended")
+                },
                 _ = deadline(startup) => bail!("Timed out waiting for video playback"),
                 _ = deadline(recovery.deadline) => bail!("Timed out waiting for a fresh video frame"),
                 change = changes.recv() => {
@@ -844,7 +964,7 @@ async fn watch(
                     if c.touching() { c.touch(Up, None).await?; }
                     size = d.size();
                     rotation = d.rotation;
-                    if c.set_display(d.clone()).await? { bail!("Display changed. Reconnect to resume.") }
+                    if c.set_display(d.clone()).await? { bail!(SameTransport("Display changed. Reconnect to resume.")) }
                     // Delayed taps still carry their old coordinate space.
                     // Mark them stale before notifying the UI (PITFALLS #27).
                     revision += 1;
@@ -908,9 +1028,7 @@ async fn watch(
                             Input::RestartAndRecord { audio } => {
                                 // Explicit, one-time fallback for devices that ignore PLI/FIR.
                                 // Never entered by F4, a timeout or a dropped video packet.
-                                options.record_audio=audio;
-                                options.auto=true;
-                                return Ok(End::RestartAndRecord);
+                                return Ok(End::RestartAndRecord { audio });
                             }
                             Input::StartRecording { audio } => {
                                 // Subscribe first so even the immediate response to a refresh
@@ -997,7 +1115,7 @@ async fn watch(
                 }
             }
             if c.media().is_none_or(|m| m.session_token() != sid) {
-                bail!("Stream restarted. Reconnect to resume.")
+                bail!(SameTransport("Stream restarted. Reconnect to resume."))
             }
             if recovery.resume() {
                 notify(Event::Paused(false));
@@ -1103,6 +1221,58 @@ mod tests {
         .await;
         assert_eq!(answer.as_deref(), Ok("matching phone"));
         assert_eq!(probes, 1);
+    }
+
+    #[test]
+    fn only_a_failed_ordinary_view_can_change_transport() {
+        for previous in [ds::Transport::Usb, ds::Transport::Wifi] {
+            let failure = Err(anyhow::anyhow!("session interrupted"));
+            use ds::ConnectionDiagnostic as D;
+            for reason in [D::NoDevice, D::UsbUnavailable, D::WifiDiscoveryFailed] {
+                assert_eq!(
+                    cable_grace(previous, &reason.into()),
+                    previous == ds::Transport::Usb
+                );
+            }
+            for reason in [
+                D::IdentityMismatch,
+                D::SetupRequired,
+                D::WifiUnanswered,
+                D::PairingRejected,
+            ] {
+                assert!(!cable_grace(previous, &reason.into()));
+            }
+            assert_eq!(resume_route(previous, true, true, &failure), None);
+            assert_eq!(resume_route(previous, false, true, &Ok(End::Stop)), None);
+            let local = Err(anyhow::anyhow!(SameTransport("display changed")));
+            assert!(!resume_route(previous, false, true, &local).unwrap().switch);
+            assert_eq!(
+                resume_route(previous, false, true, &failure),
+                Some(Resume {
+                    previous,
+                    switch: true
+                })
+            );
+            assert_eq!(
+                resume_route(previous, false, false, &failure),
+                Some(Resume {
+                    previous,
+                    switch: false
+                })
+            );
+            assert_eq!(
+                resume_route(
+                    previous,
+                    false,
+                    true,
+                    &Ok(End::RestartAndRecord { audio: true })
+                ),
+                Some(Resume {
+                    previous,
+                    switch: false
+                })
+            );
+        }
     }
 
     #[test]

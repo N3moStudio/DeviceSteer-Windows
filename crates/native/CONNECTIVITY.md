@@ -10,6 +10,19 @@ For the first test, keep your iPhone and PC together. Pair over Wi-Fi in DeviceS
 | At home, second PC available | Run the viewer beside the iPhone, preferably over USB. Use a private remote desktop session to that PC. | Additional latency, home PC power settings, Windows edition and iPhone lock. |
 | The iPhone itself is away on cellular only | If both devices already have a trusted private VPN, try the phone’s VPN address. | Highly experimental. iOS may expose neither discovery nor screen sharing on this interface. There is no unattended cloud service. |
 
+## Recovery while viewing
+
+**F2 → Connection → Switch on disconnect** lets a dropped session try the same phone on
+another available transport. Set it while stopped. USB needs a trusted data connection.
+Wi-Fi needs an existing DeviceSteer pairing and a reachable phone. The viewer can also
+notice a reconnected cable while waiting for that phone. Recovery may interrupt viewing.
+No automatic switching occurs during a healthy stream or a private address session.
+Check the transport after recovery and restart any recording and clipboard sync you need.
+
+**Prefer Wi-Fi** controls the first connection. It cannot create a Wi-Fi pairing or keep both
+transports streaming at once. The Connection tab shows recent incoming video rate, packet
+gaps and frame jitter. A low arrival rate can also mean the phone screen is still.
+
 ## Same room without a Wi-Fi router
 
 1. On the iPhone open **Settings → Personal Hotspot → Allow Others to Join**. Stay there while Windows joins the iPhone’s hotspot. If the network name is missing, try **Maximize Compatibility**. Your carrier must support hotspot use. Laptop internet traffic can use your data allowance.
@@ -54,6 +67,6 @@ Use the matching ARM64 or x64 build on your own compatible host. Pair that PC lo
 
 ## How this compares with a Mac
 
-[Apple iPhone Mirroring](https://support.apple.com/en-us/120421) also requires a nearby iPhone for live control. It keeps the phone locked, routes audio and integrates notifications, the clipboard and supported file transfers. Notifications can reach the Mac from farther away. Windows Preview 12 uses developer services, requires Developer Mode and provides local screen control, optional PC sound, text and image clipboard transfer and session recording. For file transfers, drop local files on the viewer or drag an exported clipboard item into Explorer. Other files and Windows notifications can use Microsoft Phone Link on a nearby PC. See START HERE.txt for setup. Arbitrary items inside a mirrored iPhone app cannot be dragged straight into Explorer.
+[Apple iPhone Mirroring](https://support.apple.com/en-us/120421) also requires a nearby iPhone for live control. It keeps the phone locked, routes audio and integrates notifications, the clipboard and supported file transfers. Notifications can reach the Mac from farther away. Windows Preview 13 uses developer services, requires Developer Mode and provides local screen control, optional PC sound, text and image clipboard transfer and session recording. For file transfers, drop local files on the viewer or drag an exported clipboard item into Explorer. Other files and Windows notifications can use Microsoft Phone Link on a nearby PC. See START HERE.txt for setup. Arbitrary items inside a mirrored iPhone app cannot be dragged straight into Explorer.
 
 **Dim iPhone screen** sends six brightness decreases. Turning it off or closing normally attempts the same number of increases. iOS auto-brightness, a minimum level and connection loss can affect the result. Dimming does not lock or secure the physical display.

@@ -1,14 +1,52 @@
 """Exercise the decoder ABI with synthetic HEVC keyframes and dependent frames.
 Needs the Linux build from build-hevc.sh linux and the ffmpeg CLI with libx265.
+Add --measure-readback for repeated isolated CPU readback memory measurements.
 """
 import ctypes as c
 import re
+import statistics
 import subprocess
 import sys
+import tempfile
 import zlib
 from pathlib import Path
 
-lib = c.CDLL(str(Path(sys.argv[1]).resolve()))
+
+def test_readback(build, measure):
+    # Compile the Windows adapter's pixel-layout code without the driver.
+    # A standalone .so still supports the ordinary decoder ABI tests below.
+    scripts = Path(__file__).resolve().parent
+    archives = [build / lib / (lib + '.a') for lib in ('libavcodec', 'libswscale', 'libavutil')]
+    if not (build / 'src/libavcodec/avcodec.h').is_file() or not all(a.is_file() for a in archives):
+        if measure:
+            raise SystemExit('Use the library from build-hevc.sh linux for readback measurements.')
+        return
+    with tempfile.TemporaryDirectory() as folder:
+        fixture = Path(folder) / 'readback'
+        subprocess.run(['cc', '-Wall', '-Wextra', '-Werror', '-O3',
+                        '-I', scripts.parent / 'crates/native/codec', '-I', build, '-I', build / 'src',
+                        scripts / 'test-readback.c', *archives, '-pthread', '-lm', '-o', fixture],
+                       check=True)
+        for bpc, name in [('1', 'NV12'), ('2', 'P010')]:
+            peaks = [[], []]
+            hashes = set()
+            for trial in range(7 if measure else 1):
+                for mode in (trial % 2, 1 - trial % 2):
+                    digest, rss = subprocess.check_output(
+                        [fixture, str(mode), bpc, '30' if measure else '3']).split()
+                    hashes.add(digest)
+                    peaks[mode].append(int(rss) / 1024)
+            assert len(hashes) == 1, (name, hashes)
+            print(name, 'padded readback, guard checks and scaled/full pixel checksums passed')
+            if measure:
+                old, new = map(statistics.median, peaks)
+                print(f'{name} synthetic conversion median peak RSS (MiB), '
+                      f'copy {old:.2f}, mapped {new:.2f}, saved {old-new:.2f}')
+
+
+library = Path(sys.argv[1]).resolve()
+test_readback(library.parent, '--measure-readback' in sys.argv[2:])
+lib = c.CDLL(str(library))
 ptr, integer = c.c_void_p, c.c_int
 lib.ds_open.argtypes = [integer]
 lib.ds_open.restype = ptr

@@ -30,9 +30,9 @@ Use Linux x86-64, Bash, stable Rust with Clippy, [LLVM-MinGW UCRT](https://githu
 rustup target add aarch64-pc-windows-gnullvm x86_64-pc-windows-gnullvm
 rustup component add clippy
 bash scripts/build-native-arm64.sh
-python3 scripts/build-installer.py target/DeviceSteer-Preview12-ARM64.zip
+python3 scripts/build-installer.py target/DeviceSteer-Preview13-ARM64.zip
 bash scripts/build-native-x64.sh
-python3 scripts/build-installer.py target/DeviceSteer-Preview12-x64.zip
+python3 scripts/build-installer.py target/DeviceSteer-Preview13-x64.zip
 ```
 
 Each script builds the native EXE and a separate DLL, checks the architecture and collects license texts. The installer builder extracts the finished installer and compares the payload with the original ZIP. See [installer checks](installer/README.md).
@@ -48,6 +48,12 @@ export HEVC_BUILD_DIR="$PWD/target/hevc"
 bash scripts/build-hevc.sh linux
 python3 scripts/test-hevc.py "$HEVC_BUILD_DIR/linux/libhevc.so"
 python3 scripts/test-audio.py "$HEVC_BUILD_DIR/linux/libhevc.so"
+```
+
+To compare the old frame copy with the mapped conversion, run the command below. It alternates seven pairs of isolated processes per pixel format and checks matching pixels and buffer guards. This Linux fixture uses CPU memory to simulate the padded rows of a mapped texture. It excludes the Windows driver, GPU surfaces and other viewer allocations.
+
+```sh
+python3 scripts/test-hevc.py "$HEVC_BUILD_DIR/linux/libhevc.so" --measure-readback
 ```
 
 ## Measure the viewer on Windows

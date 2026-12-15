@@ -3,7 +3,8 @@
 use crate::{
     engine::{Event, Notify},
     picture::{
-        Adaptive, Continuity, ConversionTrial, Decode, Mailbox, Picture, TrialStep, output_size,
+        Adaptive, Continuity, ConversionTrial, Decode, Mailbox, Pacing, Picture, TrialStep,
+        output_size,
     },
 };
 use anyhow::{Context, Result, bail, ensure};
@@ -200,7 +201,6 @@ impl Decoder {
         let (w, h) = output_size(visible.0, visible.1, edge);
         ensure!(w <= 4096 && h <= 4096, "HEVC output size");
         // Give the UI the entire decode interval to return its previous buffer.
-        // The final 64 bytes are SIMD padding.
         let mut picture = if self.present_direct(visible, (w, h), notify) {
             Picture {
                 processor: true,
@@ -219,7 +219,12 @@ impl Decoder {
         // Do not retry a failed driver or composition binding every frame.
         self.present = None;
         self.bound = None;
-        picture.pixels.resize(w * h + 16, 0);
+        picture.prepare_pixels();
+        if let Some((set, trial)) = &mut self.trial
+            && trial.change_edge(edge)
+        {
+            unsafe { set(self.ctx, 0) };
+        }
         // Measure synchronous transfer, scaling and color conversion only.
         let trial = self
             .trial
@@ -265,9 +270,15 @@ pub fn pump(
 ) -> Result<()> {
     let mut decoder = Decoder::new(gpu, options).or_else(|_| Decoder::new(false, options))?;
     let mailbox = Mailbox::default();
+    mailbox.set_pacing(Pacing {
+        edge: options.edge,
+        fps: options.fps,
+        adaptive: options.adaptive,
+        ..Pacing::default()
+    });
     let runtime = tokio::runtime::Handle::current();
     let mut continuity = Continuity::default();
-    let mut adaptive = (options.adaptive && options.fps == 0).then(Adaptive::default);
+    let mut adaptive = Adaptive::default();
     let mut last = None;
     let mut pending = None;
     let mut submitted = 0_u64;
@@ -276,12 +287,7 @@ pub fn pump(
         // All waits happen on this worker. Idle sessions have no video timer.
         let incoming = if pending.is_some() {
             runtime
-                .block_on(mailbox.next(
-                    &mut frames,
-                    last,
-                    options.fps,
-                    adaptive.as_ref().map_or(0, Adaptive::limit),
-                ))
+                .block_on(mailbox.next(&mut frames, last, adaptive))
                 .transpose()
         } else {
             Some(frames.blocking_recv())
@@ -304,6 +310,7 @@ pub fn pump(
                     unsafe { (decoder.flush)(decoder.ctx) };
                     submitted = 0;
                     last = None;
+                    adaptive = Adaptive::default();
                 }
                 Decode::Continue => {}
             }
@@ -322,9 +329,7 @@ pub fn pump(
                 result => result?,
             };
             submitted += 1;
-            if let Some(pacing) = &mut adaptive {
-                pacing.decoded(f.annexb.len(), f.keyframe);
-            }
+            adaptive.decoded(f.annexb.len(), f.keyframe);
             if mode > 0 && pending.replace((mode, f)).is_some() {
                 dropped += 1;
             }
@@ -340,13 +345,13 @@ pub fn pump(
         let first = last.replace(start).is_none();
         let previous = decoder.bound.as_ref().map(Interface::as_raw);
         let tuning = decoder.trial.is_some();
-        let mut picture = match decoder.render(&display, options.edge, mode == 2, &mailbox, &notify)
-        {
+        let edge = mailbox.edge();
+        let mut picture = match decoder.render(&display, edge, mode == 2, &mailbox, &notify) {
             Err(_) if mode == 2 && f.keyframe => {
                 decoder = Decoder::new(false, options)?;
                 mode = decoder.decode(&f)?;
                 ensure!(mode > 0, "HEVC software fallback");
-                decoder.render(&display, options.edge, false, &mailbox, &notify)?
+                decoder.render(&display, edge, false, &mailbox, &notify)?
             }
             result => result?,
         };
@@ -354,12 +359,8 @@ pub fn pump(
         picture.arrived = Some(f.arrived);
         picture.dropped = dropped;
         let rebound = previous != decoder.bound.as_ref().map(Interface::as_raw);
-        if !first
-            && !rebound
-            && !tuning
-            && let Some(pacing) = &mut adaptive
-        {
-            pacing.converted(start.elapsed());
+        if !first && !rebound && !tuning {
+            adaptive.converted(start.elapsed());
         }
         if mailbox.publish(picture, first || rebound || f.keyframe) {
             notify(Event::Picture(mailbox.clone()));

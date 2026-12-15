@@ -28,6 +28,56 @@ pub(super) async fn first_picture(
     }
 }
 
+const MIB: u64 = 1024 * 1024;
+
+/// MP4 writes the sample index last. Leave space for that final write, the
+/// AAC encoder tail, buffered file data and activity from other applications.
+#[derive(Default)]
+pub(super) struct Storage {
+    warned: bool,
+    checked_at: u64,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub(super) enum Space {
+    Enough,
+    Warn,
+    Stop,
+}
+
+impl Storage {
+    /// Check every second and again after large bursts in between ticks.
+    pub(super) fn burst(&self, bytes: u64) -> bool {
+        bytes.saturating_sub(self.checked_at) >= 16 * MIB
+    }
+
+    pub(super) fn check(
+        &mut self,
+        available: Option<u64>,
+        bytes: u64,
+        frames: u64,
+        elapsed: Duration,
+    ) -> Space {
+        self.checked_at = bytes;
+        // Some remote volumes cannot report quotas. An unknown result alone
+        // must not prevent an otherwise valid capture.
+        let Some(available) = available else {
+            return Space::Enough;
+        };
+        // 48 packets/s conservatively covers the AAC-LC rate of 48000/1024.
+        let samples = frames.saturating_add(elapsed.as_secs().saturating_mul(48));
+        let index = samples.saturating_mul(64);
+        if available <= (64 * MIB).saturating_add(index) {
+            Space::Stop
+        } else if !self.warned && available <= (256 * MIB).saturating_add(index) {
+            self.warned = true;
+            Space::Warn
+        } else {
+            Space::Enough
+        }
+    }
+}
+
 const BACKLOG: Duration = Duration::from_millis(500);
 const RATE: u64 = 48_000;
 const INPUT: u64 = 480;
@@ -103,6 +153,7 @@ pub(super) struct Soundtrack<C> {
     filled: u64,
     written: u64,
     errors: u8,
+    last_sound: Option<Instant>,
 }
 
 impl<C: Codec> Soundtrack<C> {
@@ -115,7 +166,13 @@ impl<C: Codec> Soundtrack<C> {
             filled: 0,
             written: 0,
             errors: 0,
+            last_sound: None,
         }
+    }
+
+    pub(super) fn audible(&self, now: Instant) -> bool {
+        self.last_sound
+            .is_some_and(|at| now.saturating_duration_since(at) <= Duration::from_secs(1))
     }
 
     /// False disables just the codec. Errors writing MP4 must reach the caller.
@@ -157,7 +214,17 @@ impl<C: Codec> Soundtrack<C> {
         if !self.fill(offset, None, &mut write)? {
             return Ok(false);
         }
-        self.fill(offset + INPUT, Some(&pcm), &mut write)
+        // Match the speaker meter's noise floor. Padding, decoded silence
+        // and samples that arrived after their slot never light the meter.
+        let end = offset + INPUT;
+        let used = end.saturating_sub(self.filled).min(INPUT) as usize * 2;
+        if pcm[pcm.len() - used..]
+            .iter()
+            .any(|sample| sample.unsigned_abs() > 32)
+        {
+            self.last_sound = Some(packet.at);
+        }
+        self.fill(end, Some(&pcm), &mut write)
     }
 
     fn fill(
@@ -241,6 +308,7 @@ impl<C: Codec> Soundtrack<C> {
 pub(super) enum Input {
     Picture(Frame),
     Sound(Sound),
+    Progress(Instant, Sound),
     End(Instant),
     VideoLag,
 }
@@ -254,7 +322,7 @@ pub(super) struct Inputs {
     end: Option<Instant>,
     video_left: usize,
     audio_left: usize,
-    silence: tokio::time::Interval,
+    progress: tokio::time::Interval,
 }
 
 impl Inputs {
@@ -264,17 +332,21 @@ impl Inputs {
         stop: oneshot::Receiver<Instant>,
     ) -> Self {
         let second = Duration::from_secs(1);
-        let mut silence = tokio::time::interval_at(tokio::time::Instant::now() + second, second);
-        silence.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+        let mut progress = tokio::time::interval_at(tokio::time::Instant::now() + second, second);
+        progress.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         Self {
             frames,
-            silence,
+            progress,
             audio,
             stop,
             end: None,
             video_left: usize::MAX,
             audio_left: usize::MAX,
         }
+    }
+
+    pub(super) fn started(&mut self) {
+        self.progress.reset();
     }
 
     pub(super) async fn next(&mut self) -> Input {
@@ -287,9 +359,11 @@ impl Inputs {
                     self.video_left = self.frames.len();
                     self.audio_left = self.audio.as_ref().map_or(0, broadcast::Receiver::len);
                 }
-                _ = self.silence.tick(), if self.end.is_none() && self.audio.is_some() => {
-                    // Don't overwrite any sound that can still be in the queue.
-                    return Input::Sound(Sound::SilenceTo(Instant::now() - BACKLOG));
+                _ = self.progress.tick(), if self.end.is_none() => {
+                    // A quiet screen still needs disk checks. Use the same timer
+                    // for audio padding, always behind the pending packet queue.
+                    let now = Instant::now();
+                    return Input::Progress(now, Sound::SilenceTo(now - BACKLOG));
                 }
                 frame = self.frames.recv(), if self.video_left != 0 => {
                     self.video_left -= 1;
@@ -362,6 +436,60 @@ mod tests {
             arrived: at,
             lost: 0,
         }
+    }
+
+    #[test]
+    fn reserve_accounts_for_index_growth_and_warns_once() {
+        let mut storage = Storage::default();
+        let check = |s: &mut Storage, free| s.check(free, 20 * MIB, 0, Duration::ZERO);
+        assert_eq!(check(&mut storage, None), Space::Enough);
+        assert!(!storage.burst(35 * MIB));
+        assert!(storage.burst(36 * MIB));
+        assert_eq!(check(&mut storage, Some(257 * MIB)), Space::Enough);
+        assert_eq!(check(&mut storage, Some(256 * MIB)), Space::Warn);
+        assert_eq!(check(&mut storage, Some(128 * MIB)), Space::Enough);
+        assert_eq!(check(&mut storage, Some(64 * MIB)), Space::Stop);
+        assert_eq!(
+            storage.check(Some(80 * MIB), 1000, 216_000, Duration::from_secs(3600)),
+            Space::Stop
+        );
+        assert_eq!(
+            Storage::default().check(Some(0), 0, 0, Duration::ZERO),
+            Space::Stop
+        );
+    }
+
+    #[tokio::test]
+    async fn silent_recording_reports_progress_and_can_stop_before_a_pending_tick() {
+        let (_tx, frames) = broadcast::channel(2);
+        let (stop, done) = oneshot::channel();
+        let mut input = Inputs::new(frames, None, done);
+        input.started();
+        input.progress.reset_immediately();
+        let update = tokio::time::timeout(Duration::from_millis(500), input.next())
+            .await
+            .unwrap();
+        assert!(
+            matches!(update,Input::Progress(at, Sound::SilenceTo(pad)) if at.duration_since(pad)==BACKLOG)
+        );
+        input.progress.reset_immediately();
+        stop.send(Instant::now()).unwrap();
+        assert!(matches!(input.next().await, Input::End(_)));
+    }
+
+    #[test]
+    fn recording_meter_tracks_actual_decoded_samples_and_ignores_padding() {
+        let start = Instant::now();
+        let mut track = Soundtrack::new(Delayed::default(), start);
+        let sink = |_: &[u8], _: u32| Ok(());
+        track.push(&packet(1, start, 32), sink).unwrap();
+        assert!(!track.audible(start));
+        let active = start + Duration::from_millis(10);
+        track.push(&packet(2, active, 55), sink).unwrap();
+        assert!(track.audible(active));
+        let later = active + Duration::from_millis(1010);
+        assert!(track.process(Sound::SilenceTo(later), sink).unwrap());
+        assert!(!track.audible(later));
     }
 
     #[tokio::test]

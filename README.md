@@ -2,7 +2,7 @@
 
 Mirror a paired iPhone in a resizable Windows window and control it with a mouse, trackpad or keyboard. The viewer is written in Rust and uses Win32. Native builds are available for Windows 11 on Arm and for Intel or AMD PCs.
 
-**Preview 12** is an independent, community-maintained adaptation of [DeviceSteer by Sunghyun Kim](https://github.com/sunghyun-k/devicesteer/tree/5faf52bcc319f999dbe7baa90d6944480d476c94). The Windows viewer, installer and release process in this repository are separate from the original project. This preview is unaffiliated with Apple and the upstream project.
+**Preview 13** is an independent, community-maintained adaptation of [DeviceSteer by Sunghyun Kim](https://github.com/sunghyun-k/devicesteer/tree/5faf52bcc319f999dbe7baa90d6944480d476c94). The Windows viewer, installer and release process in this repository are separate from the original project. This preview is unaffiliated with Apple and the upstream project.
 
 <p>
   <img src="docs/images/viewer.png" width="265" alt="Compact viewer with a synthetic Calculator screen and phone controls">
@@ -11,12 +11,13 @@ Mirror a paired iPhone in a resizable Windows window and control it with a mouse
 
 *These examples use the viewer's offline renderer and sample data.*
 
-## New in Preview 12
+## New in Preview 13
 
-- **F4** requests a fresh frame without interrupting the live view. If the phone ignores both requests, Settings offers a one-time **Restart & record** fallback.
-- **F2 → Recording & sound → Include iPhone audio** adds optional stereo audio to MP4s. Laptop playback and recording are independent. Both audio switches default to off.
-- **F2 → Performance** displays live CPU and memory graphs. Automatic GPU tuning measures conversion time on up to 12 ordinary frames. Explicit decoder and GPU preferences still take priority.
-- **F2 → Connection** shows the last discovery or connection result, whether the phone has a saved pairing and a suggested next step. A missing reply alone does not mean the pairing was lost.
+- **F2 → Performance** changes the preview size and frame limit while viewing. Start with Balanced for full resolution. Try **Fit** to shrink the preview buffers in a small window, or Smooth for more frequent updates. The incoming stream and recording resolution stay the same.
+- **F2 → Connection** shows incoming FPS, missing packets and frame jitter. A dropped session can retry the same verified iPhone over USB or previously paired Wi-Fi. Recording and clipboard sync require a fresh start after recovery.
+- **F2 → Recording** shows time, size and audio activity. The recorder checks available space and tries to save early when storage runs low. PC speaker buffering adapts to late packets.
+- **F2 → General** lets you change shortcuts, open capture folders or minimize to the tray. In Phone only, hover at the top center to bring back the full viewer. The tray menu can restore the window, reconnect or stop viewing.
+- Display, connection and scrolling settings follow the selected phone. The scroll scheduler sends fewer outdated movements during a slow connection. See [measurements and hardware test limits](docs/VERIFICATION.md) for scrolling and decoder memory results.
 
 <p>
   <img src="docs/images/performance.png" width="355" alt="Performance tab with sample CPU and memory graphs">
@@ -42,12 +43,12 @@ For an optional experiment, stop viewing, select **F2 → All tools → Performa
 | Tap, swipe, hold | Left-click, drag or right-click |
 | Scroll or pinch | Mouse wheel or two fingers, Ctrl + wheel to zoom |
 | Type | Click a text field. Escape releases the keyboard |
-| Move a phone-only window | F11, then Alt + left-drag |
+| Move a phone-only window | F11, then hover at the top to drag or use Alt + left-drag |
 | Settings, All tools, always on top | F2, middle-click, F10 |
 | Open Control Center or Notification Center | F12 or Shift + F12 |
 | Capture a screenshot or toggle MP4 recording | F3 or F4 |
 
-The full-resolution preview uses the incoming image dimensions. Try a smaller preview in **F2 → Performance** or Battery saver in **All tools → Performance** if your PC is busy. The [viewer guide](crates/native/README.md) covers clipboard sharing, file transfers, audio and keyboard shortcuts. The [connection guide](crates/native/CONNECTIVITY.md) covers hotspot and private network experiments.
+The full-resolution preview uses the incoming image dimensions. Try a smaller preview in **F2 → Performance** or the Battery saver preset if your PC is busy. The [viewer guide](crates/native/README.md) covers clipboard sharing, file transfers, audio and keyboard shortcuts. The [connection guide](crates/native/CONNECTIVITY.md) covers hotspot and private network experiments.
 
 ### Limits and privacy
 

@@ -19,7 +19,7 @@ parser = argparse.ArgumentParser(description=__doc__)
 parser.add_argument('arch', nargs='?', choices=architectures, default='arm64')
 arch = parser.parse_args().arch
 triple, label, machine = architectures[arch]
-name = f'DeviceSteer-Preview12-{label}'
+name = f'DeviceSteer-Preview13-{label}'
 
 
 def windows_binary(path):
@@ -42,7 +42,7 @@ dll = windows_binary(codec_dir / arch / 'DeviceSteerHEVC.dll')
 for symbol in (b'ds_present', b'ds_open', b'ds_close', b'ds_send', b'ds_render',
                b'ds_dimensions', b'ds_flush', b'ds_set_processor',
                b'ds_audio_open', b'ds_audio_close', b'ds_audio_decode',
-               b'ds_audio_play', b'ds_audio_signal', b'ds_audio_test',
+               b'ds_audio_play', b'ds_audio_signal', b'ds_audio_delay', b'ds_audio_test',
                b'ds_aac_open', b'ds_aac_close', b'ds_aac_encode'):
     if symbol + b'\0' not in dll:
         raise ValueError(f'Missing {symbol!r}')

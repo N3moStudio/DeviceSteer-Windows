@@ -133,9 +133,16 @@ pub fn run() {
     let root = std::env::args().nth(1).unwrap_or_else(|| ".".to_string());
     let lang = Catalog::load("en");
     settings_panels(&root);
+    let mut cover = Canvas::new(378, 792, 1.);
+    privacy_card(&mut cover, false);
+    cover
+        .p
+        .save_png(format!("{root}/Rust-privacy.png"))
+        .unwrap();
     for kind in [
         "ready",
         "live",
+        "light",
         "pair",
         "compact",
         "more",
@@ -198,6 +205,13 @@ pub fn run() {
                     ui.exported = Some("Photo.png".into());
                 }
                 ui.live_codec = Some("HEVC · D3D11");
+                ui.output_status = "Receiver open";
+                ui.quality = Some(devicesteer_core::StreamQuality {
+                    fps: 60.,
+                    lost: 0,
+                    jitter_ms: Some(3.4),
+                    window_secs: 4.,
+                });
                 ui.details = kind == "compact";
                 ui.keyboard = ui.details;
                 ui.floating = kind == "phone";
@@ -210,8 +224,10 @@ pub fn run() {
                 }
             }
         };
+        set_light(kind == "light");
         let mut c = Canvas::new(w, h, 1.);
         let v = ui.render(&mut c, &lang);
+        set_light(false);
         if let Some(r) = v.screen {
             let backing = c.p.clone();
             calculator(&mut c, r);
@@ -261,6 +277,9 @@ fn settings_panels(root: &str) {
     }
     chart.cap = Some(60);
     for (name, page) in [
+        ("quick", Page::Quick),
+        ("light", Page::Quick),
+        ("updates", Page::Updates),
         ("performance", Page::Performance),
         ("sound", Page::Sound),
         ("audio", Page::Audio),
@@ -277,6 +296,8 @@ fn settings_panels(root: &str) {
             ui.mode = Mode::Live;
             ui.connected = Some(Transport::Wifi);
             ui.live_codec = Some("HEVC · D3D11 VP");
+            ui.local_delay = Some(8);
+            ui.skipped = 12;
             prefs.record_audio = true;
             ui.quality = Some(devicesteer_core::StreamQuality {
                 fps: 59.8,
@@ -291,6 +312,7 @@ fn settings_panels(root: &str) {
                 ui.recording_time = std::time::Duration::from_secs(87);
             }
         }
+        set_light(name == "light");
         let mut c = Canvas::new((W * 1.5) as u32, (H * 1.5) as u32, 1.5);
         Panel {
             ui: &ui,
@@ -305,5 +327,6 @@ fn settings_panels(root: &str) {
         }
         .paint(&mut c);
         c.p.save_png(format!("{root}/Settings-{name}.png")).unwrap();
+        set_light(false);
     }
 }

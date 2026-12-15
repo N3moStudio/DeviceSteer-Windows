@@ -9,6 +9,7 @@ const EX: WINDOW_EX_STYLE = WS_EX_TOOLWINDOW;
 thread_local! {
     static HANDLE:Cell<Option<HWND>>=const {Cell::new(None)};
     static VISIBLE:Cell<bool>=const {Cell::new(false)};
+    static DELAY: Cell<bool> = const {Cell::new(false)};
     static TRACK:Cell<bool>=const {Cell::new(false)};
     static SIGNAL:Cell<Option<&'static str>>=const {Cell::new(None)};
     static STATE:RefCell<State>=RefCell::new(State::default());
@@ -112,7 +113,14 @@ fn watch_copy(hwnd: HWND, key: Option<&'static str>) {
         }
     }
 }
+pub(super) fn measuring() -> bool {
+    DELAY.get()
+}
 fn sync_timer(hwnd: HWND) {
+    let measure = VISIBLE.get() && STATE.with_borrow(|s| s.page == Page::Connection);
+    if DELAY.replace(measure) != measure {
+        read_app(App::update_limit);
+    }
     if !VISIBLE.get() || STATE.with_borrow(|s| s.page != Page::Audio) {
         watch_copy(hwnd, None);
     }
@@ -185,12 +193,22 @@ fn bounds(anchor: RECT, dpi: u32) -> Result<RECT> {
         })
     }
 }
-pub(super) fn open(owner: HWND) -> Result<()> {
+pub(super) fn theme_changed() {
+    if let Some(hwnd) = HANDLE.get() {
+        super::title_theme(hwnd);
+        refresh();
+    }
+}
+pub(super) fn open(owner: HWND, page: Option<Page>) -> Result<()> {
     unsafe {
         if let Some(hwnd) = HANDLE.get() {
+            if let Some(page) = page {
+                execute(hwnd, Choice::Tab(page));
+            }
             let _ = SetForegroundWindow(hwnd);
             return Ok(());
         }
+        STATE.with_borrow_mut(|s| s.page = page.unwrap_or(Page::Quick));
         let mut anchor = RECT::default();
         GetWindowRect(owner, &mut anchor)?;
         let r = bounds(anchor, GetDpiForWindow(owner))?;
@@ -210,19 +228,14 @@ pub(super) fn open(owner: HWND) -> Result<()> {
             None,
         )?;
         HANDLE.set(Some(hwnd));
-        let dark = 1i32;
-        let _ = DwmSetWindowAttribute(
-            hwnd,
-            DWMWA_USE_IMMERSIVE_DARK_MODE,
-            (&dark as *const i32).cast(),
-            4,
-        );
+        super::title_theme(hwnd);
         let _ = ShowWindow(hwnd, SW_SHOW);
     }
     Ok(())
 }
 fn execute(hwnd: HWND, id: Choice) {
     let id = match id {
+        Choice::ShowQuick => Choice::Tab(Page::Quick),
         Choice::ShowAudio => Choice::Tab(Page::Audio),
         Choice::ShowConnection => Choice::Tab(Page::Connection),
         other => other,
@@ -251,7 +264,18 @@ fn execute(hwnd: HWND, id: Choice) {
         }
         use Choice::*;
         let tool = match id {
-            Tab(_) | ShowAudio | ShowConnection => return,
+            Tab(_) | ShowQuick | ShowAudio | ShowConnection => return,
+            Pin => Tool::Pin,
+            Privacy => Tool::Privacy,
+            Appearance(t) => Tool::Appearance(t),
+            AutoUpdates => Tool::AutoUpdates,
+            CheckUpdates => Tool::CheckUpdates,
+            Download(n) => {
+                unsafe {
+                    let _ = PostMessageW(Some(a.hwnd), OFFER_UPDATE, WPARAM(n as usize), LPARAM(1));
+                }
+                return;
+            }
             Tools => {
                 close = true;
                 unsafe {

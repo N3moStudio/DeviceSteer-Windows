@@ -1,7 +1,9 @@
 //! HWND host. The UI thread sleeps in GetMessage between user or connection events.
 mod address;
 mod bluetooth;
+mod experience;
 mod hotspot;
+use experience::{offer_update, title_theme};
 mod panel;
 mod power;
 mod sharing;
@@ -44,7 +46,10 @@ const POPUP: u32 = WM_APP + 29;
 const ADDRESS: u32 = WM_APP + 30;
 const SPEAKERS: u32 = WM_APP + 31;
 const UPDATE_READY: u32 = WM_APP + 33;
-type ReleaseCheck = std::result::Result<Option<u32>, ()>;
+const OFFER_UPDATE: u32 = WM_APP + 38;
+const APP_FOCUS: u32 = WM_APP + 39;
+const STATUS_TIMER: usize = 8;
+type ReleaseCheck = std::result::Result<Option<crate::updates::Release>, ()>;
 const BT_READY: u32 = WM_APP + 32;
 const STATS_TIMER: usize = 2;
 const PINCH_TIMER: usize = 3;
@@ -83,10 +88,14 @@ struct App {
     mailbox: Option<crate::picture::Mailbox>,
     checking: Option<mpsc::Receiver<ReleaseCheck>>,
     update: Option<ReleaseCheck>,
+    offer_on_idle: bool,
     resize_canvas: Option<Canvas>,
     last_cpu_frame: Option<Instant>,
     moving: bool,
     minimized: bool,
+    inactive: bool,
+    status_timer: bool,
+    last_quality: Option<Instant>,
     turned: Rotated,
     layer: Option<Layer>,
     display: Option<Display>,
@@ -152,10 +161,14 @@ impl App {
             mailbox: None,
             checking: None,
             update: None,
+            offer_on_idle: false,
             resize_canvas: None,
             last_cpu_frame: None,
             moving: false,
             minimized: false,
+            inactive: false,
+            status_timer: false,
+            last_quality: None,
             turned: Rotated::default(),
             layer: None,
             display: None,
@@ -321,14 +334,19 @@ impl App {
     }
     fn update_limit(&self) {
         if let Some(mailbox) = &self.mailbox {
-            mailbox.set_statistics(self.prefs.stats && !self.ui.floating && !self.minimized);
-            mailbox.set_window_state(self.minimized, self.moving);
+            mailbox.set_statistics(
+                (self.prefs.stats && !self.ui.floating || panel::measuring())
+                    && !self.minimized
+                    && !self.covered(),
+            );
+            mailbox.set_window_state(self.minimized || self.covered(), self.moving);
             self.update_pacing();
         }
     }
     fn size_changed(&mut self, minimized: bool) {
         if self.minimized != minimized {
             self.minimized = minimized;
+            self.sync_status();
             if minimized {
                 self.end_trim();
                 self.wake_watch.take();
@@ -364,7 +382,11 @@ impl App {
             return Some(self.lang.t("p10.checking").into());
         }
         Some(match self.update? {
-            Ok(Some(number)) => format!("{} · Preview {number}", self.lang.t("p10.available")),
+            Ok(Some(release)) => format!(
+                "{} · Preview {}",
+                self.lang.t("p10.available"),
+                release.version
+            ),
             Ok(None) => self.lang.t("p10.none").into(),
             Err(()) => self.lang.t("p10.failed").into(),
         })
@@ -397,6 +419,43 @@ impl App {
                 self.note(self.lang.t("p10.failed").into());
             }
         }
+        self.sync_update();
+    }
+    // An automatic response often races the initial device scan. Wait for
+    // the idle, foreground viewer without interrupting a live session.
+    fn offer_when_idle(&mut self) {
+        if self.offer_on_idle
+            && !self.exiting
+            && self.ui.idle()
+            && !self.inactive
+            && !self.minimized
+            && self.prefs.updates
+            && let Some(version) = self.ui.next_version
+            && unsafe { GetForegroundWindow() == self.hwnd }
+        {
+            self.offer_on_idle = false;
+            unsafe {
+                let _ = PostMessageW(
+                    Some(self.hwnd),
+                    OFFER_UPDATE,
+                    WPARAM(version as usize),
+                    LPARAM(0),
+                );
+            }
+        }
+    }
+    fn sync_update(&mut self) {
+        self.ui.checking_updates = self.checking.is_some();
+        self.ui.next_version = if self.ui.checking_updates {
+            None
+        } else {
+            self.update
+                .and_then(|r| r.ok().flatten())
+                .map(|r| r.version)
+        };
+        self.ui.update_text = self.update_label();
+        panel::refresh();
+        self.redraw();
     }
     fn note(&mut self, text: String) {
         self.ui.toast = text;
@@ -408,6 +467,9 @@ impl App {
     fn reset_stats(&mut self) {
         self.update_limit();
         self.ui.stats.clear();
+        self.ui.local_delay = None;
+        self.ui.skipped = 0;
+        self.sync_status();
         if let Some(m) = &self.mailbox {
             m.take_stats();
         }
@@ -435,6 +497,7 @@ impl App {
             .map(|n| format!("{n:.0} MiB"))
             .unwrap_or("—".into());
         let (count, p95) = self.mailbox.as_ref().map_or((0, None), |m| m.take_stats());
+        self.ui.local_delay = p95;
         let fps = count as f32 / self.since.elapsed().as_secs_f32().max(0.01);
         self.since = Instant::now();
         self.ui.stats = format!("CPU {cpu}   ·   {mem}");
@@ -583,6 +646,9 @@ impl App {
         if self.worker.is_some() || self.exiting {
             return;
         }
+        if let Job::Watch(id, ..) = &job {
+            floating::select_phone(self.hwnd, id);
+        }
         self.error = None;
         self.ui.last_failure = None;
         self.epoch = 0;
@@ -607,6 +673,7 @@ impl App {
     }
     fn stop(&mut self) {
         self.wake_watch.take();
+        self.last_quality = None;
         self.ui.waiting_wifi = false;
         self.end_trim();
         self.end_animation();
@@ -648,6 +715,7 @@ impl App {
         self.turned = Rotated::default();
         self.ui.live_codec = None;
         self.ui.quality = None;
+        self.sync_status();
         self.display.take();
         self.redraw();
     }
@@ -714,17 +782,32 @@ impl App {
                     self.reset_stats();
                 }
                 Event::Quality(q) => {
+                    let previous = self.ui.link_health();
                     self.ui.quality = Some(q);
+                    self.last_quality = Some(Instant::now());
+                    if let Some(m) = &self.mailbox {
+                        self.ui.skipped = m.skipped();
+                        if panel::measuring() && (!self.prefs.stats || self.ui.floating) {
+                            self.ui.local_delay = m.take_stats().1;
+                        }
+                    }
+                    self.sync_status();
+                    if previous != self.ui.link_health()
+                        && !self.minimized
+                        && !self.ui.floating
+                        && !self.covered()
+                    {
+                        self.redraw();
+                    }
                     panel::refresh_page(crate::settings::Page::Connection);
                     continue;
                 }
                 Event::Paused(paused) => {
                     self.ui.quality = None;
+                    self.ui.local_delay = None;
                     self.ui.paused = paused;
                     if paused {
-                        if self.bt.pending() {
-                            bluetooth::disconnect(self);
-                        }
+                        bluetooth::interrupt(self);
                         self.epoch += 1;
                         self.reset_input();
                         self.acknowledge();
@@ -767,9 +850,7 @@ impl App {
                     self.input_revision = revision;
                     self.ui.locked = state.unwrap_or(self.ui.locked);
                     if self.ui.locked {
-                        if self.bt.pending() {
-                            bluetooth::disconnect(self);
-                        }
+                        bluetooth::interrupt(self);
                         self.ui.exported = None;
                         self.reset_input();
                     } else {
@@ -901,7 +982,10 @@ impl App {
                         if self.layer.is_none() {
                             self.layer = Some(Layer::new(self.hwnd)?);
                         }
-                        self.layer.as_ref().unwrap().attach(&request.chain)
+                        self.layer
+                            .as_ref()
+                            .unwrap()
+                            .attach(&request.chain, !self.covered())
                     })();
                     if request.result.send(bound.is_ok()).is_ok() {
                         self.direct = bound.ok();
@@ -923,7 +1007,10 @@ impl App {
                                 };
                             }
                         });
-                        self.layer.as_ref().unwrap().play(stream, cb)
+                        self.layer
+                            .as_ref()
+                            .unwrap()
+                            .play(stream, cb, !self.covered())
                     })();
                     match result {
                         Ok(v) => self.video = Some(v),
@@ -944,8 +1031,14 @@ impl App {
                         self.update_limit();
                     }
                     self.picture = mailbox.take(self.picture.take());
-                    self.turned.invalidate();
-                    if !self.minimized && self.picture.as_ref().is_some_and(|p| !p.direct) {
+                    let unchanged = self.picture.as_ref().is_some_and(|p| p.unchanged);
+                    if !unchanged {
+                        self.turned.invalidate();
+                    }
+                    if !self.minimized
+                        && !self.covered()
+                        && self.picture.as_ref().is_some_and(|p| !p.direct)
+                    {
                         self.track_cpu_frame();
                     }
                     if let Some(p) = self.picture.as_ref() {
@@ -974,10 +1067,13 @@ impl App {
                         if !was_live {
                             self.reset_stats();
                         }
-                        if self.minimized {
+                        if self.minimized || self.covered() {
                             continue;
                         }
                         if was_live && !changed && self.view.screen.is_some() {
+                            if unchanged {
+                                return;
+                            }
                             // The swap chain has already presented. Only a layout
                             // change needs to reposition the composition visual.
                             if self.direct.is_some() {
@@ -1024,6 +1120,7 @@ impl App {
                     };
                     self.ui.hover = None;
                     self.watch_saved();
+                    self.offer_when_idle();
                 }
             }
             self.sync_animation();
@@ -1042,6 +1139,7 @@ impl App {
             && !matches!(
                 &input,
                 Input::Presented(_)
+                    | Input::Resume
                     | Input::Release
                     | Input::Detach
                     | Input::Audio(_)
@@ -1116,6 +1214,19 @@ impl App {
             self.disarm();
         }
         match a {
+            Quick | AudioPanel | LinkPanel if !self.finger && !self.right => {
+                self.disarm();
+                self.cut_wheel();
+                let page = match a {
+                    Quick => 1,
+                    AudioPanel => 2,
+                    _ => 3,
+                };
+                unsafe {
+                    let _ = PostMessageW(Some(self.hwnd), SETTINGS, WPARAM(page), LPARAM(0));
+                }
+            }
+            Quick | AudioPanel | LinkPanel => {}
             Tools if !self.finger && !self.right && self.ui.tools_available() => {
                 self.disarm();
                 self.cut_wheel();
@@ -1471,6 +1582,9 @@ impl App {
         }
     }
     fn present(&mut self, dc: HDC) {
+        if self.covered() {
+            return;
+        }
         let (Some(p), Some(screen), Some(d)) = (&self.picture, self.view.screen, &self.display)
         else {
             return;
@@ -1551,6 +1665,30 @@ impl App {
             return;
         }
         let dpi = unsafe { GetDpiForWindow(self.hwnd) } as f32 / 96.;
+        if self.covered() && matches!(self.ui.mode, Mode::Live | Mode::Starting) {
+            self.view = View::default();
+            let scale = (w as f32 / 365.).min(h as f32 / 150.).min(dpi).max(0.1);
+            // Keep the cover cheap even for a maximized 4K window.
+            let raster = (900_000. / (w as f32 * h as f32)).sqrt().min(1.);
+            let mut c = Canvas::new(
+                (w as f32 * raster).ceil() as u32,
+                (h as f32 * raster).ceil() as u32,
+                scale * raster,
+            );
+            privacy_card(&mut c, self.ui.recording);
+            Self::blit(dc, &mut c, 0, 0, w, h);
+            return;
+        }
+        if self.ui.quality.is_some()
+            && self
+                .last_quality
+                .is_some_and(|t| t.elapsed() >= Duration::from_secs(6))
+        {
+            self.ui.quality = None;
+            self.ui.local_delay = None;
+        }
+        self.ui.output_status = bluetooth::summary(self);
+        self.sync_status();
         self.scale = if self.ui.floating {
             dpi
         } else {
@@ -1684,10 +1822,30 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> 
                 return LRESULT(0);
             }
             SETTINGS => {
-                if panel::open(hwnd).is_err() {
+                use crate::settings::Page;
+                let page = match wp.0 {
+                    1 => Some(Page::Quick),
+                    2 => Some(Page::Audio),
+                    3 => Some(Page::Connection),
+                    _ => None,
+                };
+                if panel::open(hwnd, page).is_err() {
                     tools::show(hwnd);
                 }
                 return LRESULT(0);
+            }
+            OFFER_UPDATE => {
+                offer_update(hwnd, wp.0 as u32, lp.0 == 1);
+                return LRESULT(0);
+            }
+            WM_MOUSEACTIVATE
+                if APP.with(|s| {
+                    s.try_borrow()
+                        .is_ok_and(|g| g.as_ref().is_some_and(|a| a.covered() && a.ui.live()))
+                }) =>
+            {
+                // The first click returns to the viewer without tapping the phone.
+                return LRESULT(MA_ACTIVATEANDEAT as isize);
             }
             KEYS_MENU => {
                 tools::menu(hwnd, true);
@@ -1726,6 +1884,9 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> 
         // app twice. Re-post queued worker notifications if the outer call is busy.
         let handled = APP.with(|slot| {
             let Ok(mut guard) = slot.try_borrow_mut() else {
+                if msg == WM_ACTIVATEAPP {
+                    let _ = PostMessageW(Some(hwnd), APP_FOCUS, wp, LPARAM(0));
+                }
                 if matches!(msg, WAKE | SPEAKERS | UPDATE_READY | WM_CLOSE) {
                     // Preserve audio-test completion when a modal call re-enters.
                     let _ = PostMessageW(Some(hwnd), msg, wp, lp);
@@ -1741,6 +1902,20 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> 
                     if let Some(result) = a.checking.as_ref().and_then(|rx| rx.try_recv().ok()) {
                         a.checking = None;
                         a.update = Some(result);
+                        a.sync_update();
+                        a.offer_on_idle =
+                            wp.0 == 0 && a.prefs.updates && matches!(result, Ok(Some(_)));
+                        a.offer_when_idle();
+                        if let Ok(Some(r)) = result
+                            && wp.0 == 1
+                        {
+                            let _ = PostMessageW(
+                                Some(hwnd),
+                                OFFER_UPDATE,
+                                WPARAM(r.version as usize),
+                                LPARAM(wp.0 as isize),
+                            );
+                        }
                         if (wp.0 == 1 || matches!(result, Ok(Some(_))))
                             && let Some(text) = a.update_label()
                         {
@@ -1779,12 +1954,21 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> 
                     }
                     let _ = EndPaint(hwnd, &ps);
                 }
+                WM_SETFOCUS => {
+                    a.offer_when_idle();
+                    return false;
+                }
                 WM_KILLFOCUS | WM_CANCELMODE => {
                     a.leave_viewer();
                     // In particular DefWindowProc must cancel its own menu/scroll modes.
                     return false;
                 }
-                WM_ACTIVATEAPP if wp.0 != 0 => {
+                WM_ACTIVATEAPP | APP_FOCUS if wp.0 != 0 => {
+                    a.inactive = false;
+                    a.offer_when_idle();
+                    if a.prefs.privacy {
+                        a.refresh_privacy();
+                    }
                     a.watch_saved();
                     return false;
                 }
@@ -1797,21 +1981,32 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> 
                     a.low_battery = power::low_battery();
                     a.update_pacing();
                     panel::refresh_page(crate::settings::Page::Performance);
+                    if wp.0 == PBT_APMSUSPEND as usize {
+                        power::suspend_view(a);
+                        bluetooth::suspend(a);
+                    }
                     if wp.0 != PBT_APMRESUMEAUTOMATIC as usize {
                         return false;
                     }
+                    power::resume_view(a);
+                    bluetooth::resume(a);
                     // The old discovery handle may refer to a previous network.
                     // Only restart detection for an idle, selected saved phone.
                     a.wake_watch.take();
                     a.watch_saved();
                     return false;
                 }
-                WM_SETTINGCHANGE => {
+                WM_SETTINGCHANGE | WM_THEMECHANGED => {
+                    a.follow_theme();
                     a.end_animation();
                     a.sync_animation();
                     return false;
                 }
-                WM_ACTIVATEAPP if wp.0 == 0 => {
+                WM_ACTIVATEAPP | APP_FOCUS if wp.0 == 0 => {
+                    a.inactive = true;
+                    if a.prefs.privacy {
+                        a.refresh_privacy();
+                    }
                     if a.finger
                         || a.right
                         || a.pressed.is_some()
@@ -1843,6 +2038,7 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> 
                         a.begin(Job::List);
                     }
                 }
+                WM_TIMER if wp.0 == STATUS_TIMER => a.status_tick(),
                 WM_TIMER if wp.0 == TRIM_TIMER => a.trim_idle(),
                 WM_TIMER if wp.0 == ANIM_TIMER => a.animate(),
                 WM_TIMER if wp.0 == STATS_TIMER => a.stats(),
@@ -1863,6 +2059,9 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> 
                         a.send(Input::Touch(TouchPhase::Down, e.phone));
                     }
                 }
+                WM_MOUSEWHEEL | WM_MOUSEHWHEEL | WM_LBUTTONDOWN | WM_RBUTTONDOWN
+                | WM_XBUTTONDOWN | WM_MBUTTONUP
+                    if a.covered() && a.ui.live() => {}
                 WM_MOUSEWHEEL | WM_MOUSEHWHEEL => a.scroll(msg, wp, lp),
                 WM_XBUTTONDOWN if (wp.0 >> 16) as u16 == XBUTTON1 && a.ui.live() && !a.finger => {
                     a.activate(Action::Back)
@@ -1941,7 +2140,7 @@ pub fn run() -> Result<()> {
         let hwnd = CreateWindowExW(
             WINDOW_EX_STYLE::default(),
             class,
-            w!("DeviceSteer · Preview 15"),
+            w!("DeviceSteer · Preview 16"),
             WS_OVERLAPPEDWINDOW,
             CW_USEDEFAULT,
             CW_USEDEFAULT,
@@ -1952,13 +2151,6 @@ pub fn run() -> Result<()> {
             Some(instance),
             None,
         )?;
-        let dark = 1i32;
-        let _ = DwmSetWindowAttribute(
-            hwnd,
-            DWMWA_USE_IMMERSIVE_DARK_MODE,
-            (&dark as *const i32).cast(),
-            4,
-        );
         let settings: serde_json::Value = std::fs::read(settings_path())
             .ok()
             .and_then(|data| serde_json::from_slice(&data).ok())
@@ -1966,6 +2158,7 @@ pub fn run() -> Result<()> {
         let prefs = Preferences::read(&settings);
         floating::load(hwnd, &settings["window"]);
         let mut app = App::new(hwnd, prefs, scale);
+        app.follow_theme();
         app.profiles = crate::preferences::Profiles::load(&settings);
         app.begin(Job::List);
         if prefs.updates {
@@ -2242,6 +2435,54 @@ mod tests {
             app.events();
             assert!(app.worker.is_none());
             assert!(!IsWindow(Some(hwnd)).as_bool());
+        }
+    }
+    #[test]
+    fn privacy_drops_phone_actions_and_consumes_the_return_click() {
+        unsafe {
+            let hwnd = CreateWindowExW(
+                WINDOW_EX_STYLE::default(),
+                w!("STATIC"),
+                None,
+                WINDOW_STYLE::default(),
+                0,
+                0,
+                365,
+                595,
+                Some(HWND_MESSAGE),
+                None,
+                None,
+                None,
+            )
+            .unwrap();
+            let mut a = App::new(hwnd, Preferences::read(&serde_json::Value::Null), 1.);
+            a.ui.mode = Mode::Live;
+            a.prefs.privacy = true;
+            a.ui.recording = true;
+            a.arm();
+            let focus = a.focus.clone().unwrap();
+            a.view.screen = Some(Box2(0., 0., 100., 200.));
+            APP.replace(Some(a));
+            proc(hwnd, WM_ACTIVATEAPP, WPARAM(0), LPARAM(0));
+            assert!(!focus.active());
+            assert_eq!(
+                proc(hwnd, WM_MOUSEACTIVATE, WPARAM(0), LPARAM(0)),
+                LRESULT(MA_ACTIVATEANDEAT as isize)
+            );
+            APP.with_borrow(|s| {
+                let a = s.as_ref().unwrap();
+                assert!(
+                    a.covered()
+                        && a.ui.live()
+                        && a.ui.recording
+                        && a.view.screen.is_none()
+                        && a.view.targets.is_empty()
+                );
+            });
+            proc(hwnd, WM_ACTIVATEAPP, WPARAM(1), LPARAM(0));
+            let a = APP.take().unwrap();
+            assert!(!a.covered() && !a.ui.keyboard && a.ui.recording);
+            DestroyWindow(hwnd).unwrap();
         }
     }
     #[test]

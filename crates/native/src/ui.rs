@@ -4,6 +4,9 @@ use serde_json::Value;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Action {
+    Quick,
+    AudioPanel,
+    LinkPanel,
     Pin,
     Record(bool),
     Controls,
@@ -68,6 +71,12 @@ impl Playback {
 }
 #[derive(Default)]
 pub struct Ui {
+    pub output_status: &'static str,
+    pub local_delay: Option<u16>,
+    pub skipped: u64,
+    pub update_text: Option<String>,
+    pub next_version: Option<u32>,
+    pub checking_updates: bool,
     pub phase: f32,
     pub pinned: bool,
     pub stop_minimized: bool,
@@ -199,8 +208,21 @@ impl Ui {
             Shot | Home | Back | Switcher | Controls | Alerts | Up | Down | Keyboard => access,
             Record(start) => self.live() && self.recording != start && (!start || access),
             Lock => self.live() && !self.paused,
-            Float | Dock | More => self.live(),
+            Float | Dock | More | Quick | LinkPanel | AudioPanel => self.live(),
             _ => true,
+        }
+    }
+    // A quiet screen can send very few frames. Do not use FPS as a sign
+    // of packet loss or guess network latency from receiver frame spacing.
+    pub fn link_health(&self) -> (&'static str, bool) {
+        if self.paused {
+            return ("Recovering", true);
+        }
+        match self.quality {
+            Some(q) if q.lost > 0 => ("Packet loss", true),
+            Some(q) if q.jitter_ms.is_some_and(|j| j >= 20.) => ("Uneven", true),
+            Some(q) if q.jitter_ms.is_some() => ("Stable", false),
+            _ => ("Waiting", false),
         }
     }
     pub fn live(&self) -> bool {
@@ -757,26 +779,105 @@ impl Ui {
         }
         if self.live() {
             let side = self.side;
-            let mut extra = if self.details && w < 760. {
-                let os = d.and_then(|d| d.os_version.as_deref()).unwrap_or("—");
-                let pixels = self
-                    .pixels
-                    .map(|(w, h)| format!("  ·  {w} × {h}"))
-                    .unwrap_or_default();
-                let codec = self.live_codec.unwrap_or("HEVC");
-                c.rect(Box2(0., 66., w, 37.), 0., SIDE);
-                c.center(
-                    w * 0.5,
-                    84.,
-                    &format!("{link}  ·  iOS {os}{pixels}  ·  {codec}"),
-                    12.,
-                    WHITE,
-                    false,
-                );
-                37.
+            let (health, warning) = self.link_health();
+            let bar = 32.;
+            c.rect(Box2(sw, 62., width, bar), 0., SIDE);
+            let end = w - 108.;
+            let split = sw + (width - 108.) * 0.46;
+            let sound = if self.output_status.is_empty() {
+                "Audio"
             } else {
-                0.
+                self.output_status
             };
+            for (x, right, action, label, tint) in [
+                (
+                    sw,
+                    split,
+                    Action::LinkPanel,
+                    health,
+                    if warning { 0xffca89 } else { DIM },
+                ),
+                (split, end, Action::AudioPanel, sound, DIM),
+                (end, w, Action::Quick, "Quick settings  ›", MINT),
+            ] {
+                let b = Box2(x, 62., right - x, bar);
+                let over = self.hover == Some(action);
+                if over {
+                    c.rect(Box2(x + 2., 64., b.2 - 4., bar - 4.), 8., 0x203634);
+                }
+                if action != Action::LinkPanel {
+                    c.rect(Box2(x, 70., 1., 16.), 0., LINE);
+                }
+                let left = if action == Action::LinkPanel {
+                    for i in 0..3 {
+                        let h = 5. + 3. * i as f32;
+                        c.rect(
+                            Box2(x + 14. + 4. * i as f32, 84. - h, 2.6, h),
+                            1.,
+                            if (warning || self.quality.is_none()) && i > 0 {
+                                LINE
+                            } else {
+                                tint
+                            },
+                        );
+                    }
+                    32.
+                } else if action == Action::AudioPanel {
+                    let a = x + 10.;
+                    let color = if over { MINT } else { tint };
+                    c.line(
+                        &[
+                            (a, 76.),
+                            (a + 3., 76.),
+                            (a + 7., 73.),
+                            (a + 7., 83.),
+                            (a + 3., 80.),
+                            (a, 80.),
+                            (a, 76.),
+                        ],
+                        color,
+                        1.4,
+                    );
+                    c.line(
+                        &[(a + 10., 75.), (a + 11.4, 78.), (a + 10., 81.)],
+                        color,
+                        1.4,
+                    );
+                    28.
+                } else {
+                    9.
+                };
+                c.fit(
+                    Box2(x + left, 78., b.2 - left - 5., 0.),
+                    label,
+                    11.,
+                    if over { MINT } else { tint },
+                    true,
+                );
+                view.targets.push((b, action));
+            }
+            c.rect(Box2(sw, 93., width, 1.), 0., LINE);
+            let mut extra = bar
+                + if self.details && w < 760. {
+                    let os = d.and_then(|d| d.os_version.as_deref()).unwrap_or("—");
+                    let pixels = self
+                        .pixels
+                        .map(|(w, h)| format!("  ·  {w} × {h}"))
+                        .unwrap_or_default();
+                    let codec = self.live_codec.unwrap_or("HEVC");
+                    c.rect(Box2(0., 66. + bar, w, 37.), 0., SIDE);
+                    c.center(
+                        w * 0.5,
+                        84. + bar,
+                        &format!("{link}  ·  iOS {os}{pixels}  ·  {codec}"),
+                        12.,
+                        WHITE,
+                        false,
+                    );
+                    37.
+                } else {
+                    0.
+                };
             if !self.stats.is_empty() {
                 c.rect(Box2(sw, 62. + extra, width, 26.), 0., SIDE);
                 c.fit(
@@ -1185,5 +1286,24 @@ impl Ui {
             );
         }
         view
+    }
+}
+
+pub fn privacy_card(c: &mut Canvas, recording: bool) {
+    let x = c.p.width() as f32 / c.s * 0.5;
+    let y = c.p.height() as f32 / c.s * 0.5;
+    c.circle(x, y - 38., 22., 0x193c37, 0.);
+    c.icon(x, y - 38., "lock", MINT);
+    c.center(x, y + 7., "Mirror hidden", 20., WHITE, true);
+    c.center(
+        x,
+        y + 35.,
+        "Return to DeviceSteer to see your iPhone.",
+        13.,
+        DIM,
+        false,
+    );
+    if recording {
+        c.center(x, y + 60., "Recording continues", 12., 0xff858c, true);
     }
 }

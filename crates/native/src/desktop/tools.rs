@@ -5,6 +5,8 @@ use crate::{capture::Command, preferences::Preset, shortcuts};
 #[derive(Clone)]
 pub(super) enum Tool {
     Settings,
+    Privacy,
+    Appearance(crate::preferences::Theme),
     RecordAudio,
     Tune,
     PhoneLink,
@@ -181,6 +183,13 @@ impl App {
         }
         add(m, Pin, t("p4.pin"), floating::pinned(self.hwnd), true)?;
         add(m, Settings, t("bar.settings"), false, true)?;
+        add(
+            m,
+            Privacy,
+            "Hide mirror when switching apps",
+            p.privacy,
+            true,
+        )?;
         add(m, Tray, "Minimize to system tray", p.tray, true)?;
         add(m, StopMinimized, t("native.eco"), p.stop_minimized, true)?;
         root.separator()?;
@@ -429,6 +438,14 @@ impl App {
         use Tool::*;
         match tool {
             Settings => self.activate(Action::Tools),
+            Privacy => {
+                self.prefs.privacy = !self.prefs.privacy;
+                self.refresh_privacy();
+            }
+            Appearance(t) => {
+                self.prefs.theme = t;
+                self.follow_theme();
+            }
             RecordAudio => {
                 if !self.ui.recording {
                     self.prefs.record_audio = !self.prefs.record_audio;
@@ -554,7 +571,10 @@ impl App {
                 self.prefs.fps = 0;
             }
             CheckUpdates => self.check_updates(true),
-            AutoUpdates => self.prefs.updates = !self.prefs.updates,
+            AutoUpdates => {
+                self.prefs.updates = !self.prefs.updates;
+                self.offer_on_idle = false;
+            }
             Releases => {
                 let uri = HSTRING::from(crate::updates::RELEASES);
                 if !sharing::shell(self.hwnd, windows::core::PCWSTR(uri.as_ptr())) {

@@ -266,6 +266,12 @@ fn stream_count(status: &plist::Value) -> usize {
     sessions(status).map_or(0, Vec::len)
 }
 
+// Audio shares the video session ID. Only the video stream's own
+// RemoteSSRC can confirm that this particular picture is still active.
+fn video_listed(status: &plist::Value, id: &str, ssrc: u32) -> bool {
+    streams_of(status, id).contains(&Some(ssrc))
+}
+
 /// What the client says it is, as Xcode's device window does.
 fn call_info() -> CallInfoBlob {
     CallInfoBlob {
@@ -619,6 +625,16 @@ impl MediaSession {
         self.id.to_string()
     }
 
+    /// Check the current video on the existing control channel after wake.
+    /// A positive device-wide count alone may belong to another viewer.
+    pub async fn video_active(&mut self) -> Result<bool> {
+        let Some((_, ssrc)) = &self.video_rtcp else {
+            return Ok(false);
+        };
+        let status = self.ctl.status().await?;
+        Ok(video_listed(&status, &self.id.to_string(), *ssrc))
+    }
+
     /// Our streams' counters and the device's stream count.
     pub async fn status(&mut self) -> Result<MediaStatus> {
         let device = self.ctl.status().await?;
@@ -752,6 +768,19 @@ mod tests {
         assert_eq!(extended_sequence(Some(65535), 1), 65537);
         assert_eq!(extended_sequence(Some(65537), 65534), 65537);
         assert_eq!(extended_sequence(Some(65537), 1), 65537);
+    }
+
+    #[test]
+    fn wake_requires_our_exact_video_stream() {
+        let video = 2_292_078_377u32;
+        let audio = stream(OURS, Some(3));
+        let other = stream(THEIRS, Some(u64::from(video)));
+        let active = stream(&OURS.to_uppercase(), Some(u64::from(video)));
+        let stale = status(vec![audio.clone(), other, stream(OURS, None)]);
+        assert!(!video_listed(&stale, OURS, video));
+        assert!(video_listed(&status(vec![audio, active]), OURS, video));
+        assert!(!video_listed(&status(vec![]), OURS, video));
+        assert!(!video_listed(&dict(vec![]), OURS, video));
     }
 
     #[test]

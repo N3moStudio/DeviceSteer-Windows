@@ -24,6 +24,11 @@ pub(super) enum State {
     Off,
     Pending(Session),
     Active(Session, &'static str),
+    Deferred {
+        phone: Fingerprint,
+        target: Fingerprint,
+        suspended: bool,
+    },
     Closed(&'static str),
 }
 
@@ -44,7 +49,65 @@ impl State {
         match self {
             Self::Off => CHOOSE,
             Self::Pending(session) => session.progress,
+            Self::Deferred { .. } => "Waiting for the viewer to resume.",
             Self::Active(_, text) | Self::Closed(text) => text,
+        }
+    }
+}
+
+// AudioPlaybackConnection reports Opened or Closed. It has no stream meter,
+// and the PC's master volume meter would include unrelated apps. Only the
+// separately requested USB/Wi-Fi copy provides evidence of non-silent samples.
+pub(super) fn summary(a: &App) -> &'static str {
+    let output = a.prefs.output();
+    if !a.ui.live() {
+        return match output {
+            Output::Laptop => "Laptop preferred",
+            Output::Phone => "iPhone decides",
+            Output::Copy => "Copy preferred",
+        };
+    }
+    if a.bt.pending() {
+        return "Bluetooth setup";
+    }
+    match output {
+        Output::Laptop => match &a.bt {
+            State::Active(..) => "Receiver open",
+            State::Closed(CHOOSE) => "Choose iPhone",
+            State::Closed(_) => "BT disconnected",
+            _ => "BT waiting",
+        },
+        Output::Phone => "iPhone decides",
+        Output::Copy => copy_summary(a.meter.as_ref().map(|m| m.key(Instant::now()))),
+    }
+}
+
+fn copy_summary(signal: Option<&str>) -> &'static str {
+    match signal {
+        Some("p5.playing") => "Copy · signal",
+        Some("p5.quiet") => "Copy · silence",
+        Some("p14.audioRetry") => "Copy · retrying",
+        Some("p5.busy") => "Copy · busy",
+        Some("p5.wait") => "Copy · waiting",
+        _ => "Copy unavailable",
+    }
+}
+
+// Only a link that spanned a real suspend can automatically recover a close.
+// In normal use a close may mean the person switched to headphones.
+#[derive(Clone, Copy)]
+enum Power {
+    Awake,
+    Suspended,
+    Checking(Instant),
+}
+
+impl Power {
+    fn sleep_related(self, now: Instant) -> bool {
+        match self {
+            Self::Awake => false,
+            Self::Suspended => true,
+            Self::Checking(start) => now.saturating_duration_since(start) < Duration::from_secs(3),
         }
     }
 }
@@ -53,13 +116,16 @@ impl State {
 // this session invalidates all queued results and wakes its worker immediately.
 pub(super) struct Session {
     phone: Option<Fingerprint>,
+    // Filled only for a matching saved choice or after manual setup succeeds.
+    target: Option<Fingerprint>,
+    power: Power,
     progress: &'static str,
     results: mpsc::Receiver<Outcome>,
-    cancel: mpsc::Sender<Signal>,
+    signal: mpsc::Sender<Signal>,
 }
 impl Drop for Session {
     fn drop(&mut self) {
-        let _ = self.cancel.send(Signal::Cancel);
+        let _ = self.signal.send(Signal::Cancel);
     }
 }
 
@@ -197,6 +263,7 @@ enum Request {
     Pick,
     Connect(HSTRING),
     Restore(Fingerprint),
+    Recover(Fingerprint),
 }
 enum Outcome {
     Sources(Attempt<Sources>),
@@ -207,12 +274,22 @@ enum Outcome {
 enum Signal {
     Complete,
     Changed,
+    Probe,
     Cancel,
 }
 
 struct Link {
     connection: Connection,
     token: Option<i64>,
+}
+impl Link {
+    fn check(&self) -> Attempt<()> {
+        match self.connection.State() {
+            Ok(AudioPlaybackConnectionState::Opened) => Ok(()),
+            Ok(_) => Err(Fault::Closed),
+            Err(e) => Err(Fault::Closed.with_error(e)),
+        }
+    }
 }
 impl Drop for Link {
     fn drop(&mut self) {
@@ -268,7 +345,7 @@ impl Receiver {
         loop {
             let remaining = deadline.saturating_duration_since(Instant::now());
             match self.wake.recv_timeout(remaining) {
-                Ok(Signal::Complete | Signal::Changed) => {}
+                Ok(Signal::Complete | Signal::Changed | Signal::Probe) => {}
                 Err(mpsc::RecvTimeoutError::Timeout) => return Ok(()),
                 _ => return Err(Fault::Cancelled),
             }
@@ -312,7 +389,7 @@ impl Receiver {
                         return value.map_err(|e| failure.with_error(e));
                     }
                 }
-                Ok(Signal::Changed) => {}
+                Ok(Signal::Changed | Signal::Probe) => {}
                 reason => {
                     let _ = cancel();
                     return Err(if matches!(reason, Err(mpsc::RecvTimeoutError::Timeout)) {
@@ -394,9 +471,7 @@ impl Receiver {
                 .map_err(|e| Fault::Open.with_error(e))?,
         );
         // Subscribe first to close the race with a remote route change.
-        if link.connection.State().ok() != Some(AudioPlaybackConnectionState::Opened) {
-            return Err(Fault::Closed);
-        }
+        link.check()?;
         Ok(link)
     }
 
@@ -415,34 +490,49 @@ impl Receiver {
             Request::Pick => return self.post(Outcome::Sources(self.sources())),
             Request::Connect(id) => (self.open(&id)?, Some(fingerprint(&id))),
             Request::Restore(target) => (self.restore(target)?, None),
+            Request::Recover(target) => {
+                // Let Windows restore the adapter, then make one cancellable
+                // attempt. No picker, alternate device or automatic PC copy.
+                self.delay(Duration::from_secs(2))?;
+                (self.open(&selected(self.sources()?, target)?)?, None)
+            }
         };
         self.post(Outcome::Connected(remember))?;
+        self.monitor(|| link.check())
+    }
+
+    fn monitor(&self, mut check: impl FnMut() -> Attempt<()>) -> Attempt<()> {
         // No polling on the UI thread. Normally StateChanged wakes this
-        // worker. A slow fallback covers a lost driver notification.
+        // worker. After resume also check immediately and once after a second
+        // in case a driver dropped its notification while the PC was asleep.
+        let fallback = Duration::from_secs(30);
+        let mut interval = fallback;
         loop {
-            match self.wake.recv_timeout(Duration::from_secs(30)) {
+            let received = self.wake.recv_timeout(interval);
+            match received {
                 Ok(Signal::Cancel) | Err(mpsc::RecvTimeoutError::Disconnected) => return Ok(()),
-                _ if link.connection.State().ok() != Some(AudioPlaybackConnectionState::Opened) => {
-                    return Err(Fault::Closed);
-                }
-                _ => {}
+                Ok(Signal::Probe) => interval = Duration::from_secs(1),
+                Err(mpsc::RecvTimeoutError::Timeout) => interval = fallback,
+                _ => (),
             }
+            check()?;
         }
     }
 }
 
 fn start(a: &mut App, request: Request) {
-    let progress = match request {
-        Request::Pick => "Looking for paired Bluetooth devices…",
-        Request::Connect(_) => "Connecting to the selected Bluetooth device…",
-        Request::Restore(_) => "Connecting to the saved Bluetooth device…",
+    let (progress, target) = match request {
+        Request::Pick => ("Looking for paired Bluetooth devices…", None),
+        Request::Connect(_) => ("Connecting to the selected Bluetooth device…", None),
+        Request::Restore(id) => ("Connecting to the saved Bluetooth device…", Some(id)),
+        Request::Recover(id) => ("Reconnecting the Bluetooth receiver…", Some(id)),
     };
     let (tx, results) = mpsc::channel();
-    let (cancel, wake) = mpsc::channel();
+    let (signal, wake) = mpsc::channel();
     let receiver = Receiver {
         hwnd: a.hwnd.0 as usize,
         results: tx,
-        signal: cancel.clone(),
+        signal: signal.clone(),
         wake,
     };
     let worker = std::thread::Builder::new()
@@ -469,35 +559,125 @@ fn start(a: &mut App, request: Request) {
     a.bt = if worker.is_ok() {
         State::Pending(Session {
             phone: phone_id(a),
+            target,
+            power: Power::Awake,
             progress,
             results,
-            cancel,
+            signal,
         })
     } else {
         State::Closed(Fault::Unavailable.description())
     };
-    panel::refresh();
+    changed(a);
 }
 
 fn accessible(a: &App) -> bool {
-    a.ui.live() && !a.ui.locked && !a.ui.paused && !a.exiting
+    a.ui.live() && !a.minimized && !a.ui.locked && !a.ui.paused && !a.exiting
+}
+
+fn changed(a: &App) {
+    panel::refresh();
+    a.redraw();
+}
+
+fn request_for(state: &State, saved: Option<Saved>, phone: Option<Fingerprint>) -> Option<Request> {
+    let id = saved_target(saved, phone)?;
+    match state {
+        State::Deferred {
+            phone: original,
+            target,
+            suspended,
+        } => (!suspended && Some(*original) == phone && *target == id)
+            .then_some(Request::Recover(id)),
+        State::Off | State::Closed(_) => Some(Request::Restore(id)),
+        _ => None,
+    }
 }
 
 pub(super) fn reconnect(a: &mut App) {
-    if !accessible(a) || a.prefs.output() != Output::Laptop || a.bt.enabled() {
+    if !accessible(a)
+        || a.prefs.output() != Output::Laptop
+        || a.bt.enabled()
+        || matches!(
+            a.bt,
+            State::Deferred {
+                suspended: true,
+                ..
+            }
+        )
+    {
         return;
     }
-    if let Some(id) = saved_target(preferred(&preference_path()), phone_id(a)) {
-        start(a, Request::Restore(id));
+    if let Some(request) = request_for(&a.bt, preferred(&preference_path()), phone_id(a)) {
+        start(a, request);
     } else {
         a.bt = State::Closed(CHOOSE);
-        panel::refresh();
+        changed(a);
     }
 }
 
 pub(super) fn disconnect(a: &mut App) {
     a.bt = State::Off;
-    panel::refresh();
+    changed(a);
+}
+
+// A picker or first-time manual connection must never restart itself on wake.
+// Defer only a previously bound route for the very same mirrored iPhone.
+fn defer(a: &mut App, suspended: bool) {
+    let session = match &a.bt {
+        State::Active(session, _) | State::Pending(session) => session,
+        _ => return,
+    };
+    if let (Some(phone), Some(target)) = (session.phone, session.target)
+        && a.ui.live()
+        && !a.exiting
+        && phone_id(a) == Some(phone)
+        && a.prefs.output() == Output::Laptop
+    {
+        a.bt = State::Deferred {
+            phone,
+            target,
+            suspended,
+        };
+        if !suspended {
+            a.audio_tried = false;
+            a.restore_output();
+        }
+    } else {
+        a.bt = State::Off;
+    }
+    changed(a);
+}
+
+pub(super) fn interrupt(a: &mut App) {
+    if a.bt.pending() {
+        defer(a, false);
+    }
+}
+
+pub(super) fn suspend(a: &mut App) {
+    match &mut a.bt {
+        State::Active(session, _) => session.power = Power::Suspended,
+        State::Pending(_) => defer(a, true),
+        State::Deferred { suspended, .. } => *suspended = true,
+        _ => (),
+    }
+}
+
+pub(super) fn resume(a: &mut App) {
+    match &mut a.bt {
+        State::Active(session, _) if matches!(session.power, Power::Suspended) => {
+            session.power = Power::Checking(Instant::now());
+            // An already-closed worker has a failure queued for ready().
+            let _ = session.signal.send(Signal::Probe);
+        }
+        State::Deferred { suspended, .. } if *suspended => {
+            *suspended = false;
+            a.audio_tried = false;
+            a.restore_output();
+        }
+        _ => (),
+    }
 }
 
 pub(super) fn toggle(a: &mut App) {
@@ -580,8 +760,12 @@ pub(super) fn ready(hwnd: HWND) {
         // open. Do not switch off working audio for a stale connection.
         let result = session.results.try_iter().last()?;
         let phone = session.phone;
-        if !a.ui.live() || a.exiting || phone_id(a) != phone || (a.bt.pending() && !accessible(a)) {
+        if !a.ui.live() || a.exiting || phone_id(a) != phone {
             disconnect(a);
+            return None;
+        }
+        if a.bt.pending() && !accessible(a) && !matches!(result, Outcome::Failed(_)) {
+            interrupt(a);
             return None;
         }
         match result {
@@ -593,7 +777,7 @@ pub(super) fn ready(hwnd: HWND) {
                     }
                     _ => State::Off,
                 };
-                panel::refresh();
+                changed(a);
                 let phones = result.unwrap_or_default();
                 let owner = unsafe { GetForegroundWindow() };
                 // The modeless settings window is owned by the viewer.
@@ -614,7 +798,7 @@ pub(super) fn ready(hwnd: HWND) {
                 }
             }
             Outcome::Connected(target) => {
-                let State::Pending(session) = std::mem::replace(&mut a.bt, State::Off) else {
+                let State::Pending(mut session) = std::mem::replace(&mut a.bt, State::Off) else {
                     return None;
                 };
                 // Commit the switch only on success. Setup, cancellation or
@@ -632,7 +816,8 @@ pub(super) fn ready(hwnd: HWND) {
                     None => true,
                 };
                 let detail = if persisted {
-                    "Connected. Check the output in Control Center."
+                    session.target = target.or(session.target);
+                    "Receiver open. Check the output in Control Center."
                 } else {
                     "Connected. Could not save this Bluetooth choice."
                 };
@@ -647,11 +832,19 @@ pub(super) fn ready(hwnd: HWND) {
                 );
             }
             Outcome::Failed(reason) => {
+                if reason == Fault::Closed
+                    && session.target.is_some()
+                    && session.power.sleep_related(Instant::now())
+                {
+                    let suspended = matches!(session.power, Power::Suspended);
+                    defer(a, suspended);
+                    return None;
+                }
                 a.bt = State::Closed(reason.description());
                 a.note(reason.description().into());
             }
         }
-        panel::refresh();
+        changed(a);
         None
     }) else {
         return;
@@ -683,7 +876,7 @@ pub(super) fn ready(hwnd: HWND) {
                     "p4.failed"
                 };
                 a.note(a.lang.t(message).into());
-                panel::refresh();
+                changed(a);
             } else if let Some((id, _)) =
                 choice.checked_sub(FIRST_DEVICE).and_then(|i| phones.get(i))
             {
@@ -794,9 +987,11 @@ mod tests {
         let (signal, wake) = mpsc::channel();
         let session = Session {
             phone: None,
+            target: None,
+            power: Power::Awake,
             progress: RETRY,
             results,
-            cancel: signal.clone(),
+            signal: signal.clone(),
         };
         (
             Receiver {
@@ -807,6 +1002,180 @@ mod tests {
             },
             session,
         )
+    }
+
+    #[test]
+    fn only_the_copy_meter_reports_signal_and_never_infers_the_ios_destination() {
+        let mut a = App::new(
+            HWND_MESSAGE,
+            Preferences::read(&serde_json::Value::Null),
+            1.,
+        );
+        a.prefs.set_output(Output::Laptop);
+        assert_eq!(summary(&a), "Laptop preferred");
+        a.ui.mode = Mode::Live;
+        a.bt = State::Closed(CHOOSE);
+        assert_eq!(summary(&a), "Choose iPhone");
+        let (_worker, open) = session();
+        a.bt = State::Active(open, "Connected");
+        assert_eq!(summary(&a), "Receiver open");
+        a.bt = State::Closed(Fault::Closed.description());
+        assert_eq!(summary(&a), "BT disconnected");
+        a.prefs.set_output(Output::Phone);
+        assert_eq!(summary(&a), "iPhone decides");
+        a.prefs.set_output(Output::Copy);
+        assert_eq!(summary(&a), "Copy unavailable");
+        a.meter = Some(Arc::new(crate::audio::Meter::default()));
+        assert_eq!(summary(&a), "Copy · waiting");
+        assert_eq!(copy_summary(Some("p5.playing")), "Copy · signal");
+        for key in ["p5.quiet", "p5.busy", "p14.audioRetry", "unknown"] {
+            assert_ne!(copy_summary(Some(key)), "Copy · signal");
+        }
+    }
+
+    #[test]
+    fn resume_rechecks_the_existing_link_once_and_limits_the_recovery_window() {
+        let mut a = App::new(
+            HWND_MESSAGE,
+            Preferences::read(&serde_json::Value::Null),
+            1.,
+        );
+        let (worker, live) = session();
+        a.bt = State::Active(live, "Connected");
+        resume(&mut a);
+        assert!(worker.wake.try_recv().is_err());
+        suspend(&mut a);
+        resume(&mut a);
+        resume(&mut a);
+        assert!(matches!(worker.wake.try_recv(), Ok(Signal::Probe)));
+        assert!(worker.wake.try_recv().is_err());
+        let State::Active(link, _) = &a.bt else {
+            panic!()
+        };
+        let Power::Checking(start) = link.power else {
+            panic!()
+        };
+        assert!(link.power.sleep_related(start + Duration::from_secs(1)));
+        assert!(!link.power.sleep_related(start + Duration::from_secs(3)));
+        assert!(!Power::Awake.sleep_related(start));
+        worker.signal.send(Signal::Probe).unwrap();
+        assert_eq!(worker.monitor(|| Err(Fault::Closed)), Err(Fault::Closed));
+        worker.signal.send(Signal::Changed).unwrap();
+        assert_eq!(worker.monitor(|| Err(Fault::Denied)), Err(Fault::Denied));
+        drop(a);
+        assert_eq!(worker.monitor(|| panic!("cancelled")), Ok(()));
+    }
+
+    #[test]
+    fn a_closed_link_waits_for_resume_and_an_unlocked_viewer_with_the_same_binding() {
+        let hwnd = unsafe {
+            CreateWindowExW(
+                WINDOW_EX_STYLE::default(),
+                w!("STATIC"),
+                None,
+                WINDOW_STYLE::default(),
+                0,
+                0,
+                1,
+                1,
+                Some(HWND_MESSAGE),
+                None,
+                None,
+                None,
+            )
+        }
+        .unwrap();
+        let mut a = App::new(hwnd, Preferences::read(&serde_json::Value::Null), 1.);
+        a.ui.mode = Mode::Live;
+        a.prefs.set_output(Output::Laptop);
+        a.ui.devices.push(devicesteer_core::DeviceInfo {
+            udid: "test-phone".into(),
+            transports: vec![],
+            name: None,
+            model_name: None,
+            product_type: None,
+            device_class: None,
+            os_version: None,
+            build_version: None,
+            unsupported: None,
+            setup: None,
+            error: None,
+        });
+        let phone = phone_id(&a);
+        let target = [19; 32];
+        let saved = Some(Saved { phone, target });
+        let (worker, mut live) = session();
+        live.phone = phone;
+        live.target = Some(target);
+        a.audio_tried = true;
+        a.bt = State::Active(live, "Connected");
+        suspend(&mut a);
+        APP.with(|cell| cell.replace(Some(a)));
+        assert!(worker.results.send(Outcome::Failed(Fault::Closed)).is_ok());
+        ready(hwnd);
+        let mut a = APP.with(|cell| cell.take().unwrap());
+        assert!(matches!(
+            a.bt,
+            State::Deferred {
+                suspended: true,
+                ..
+            }
+        ));
+        assert!(request_for(&a.bt, saved, phone).is_none());
+        a.ui.locked = true;
+        resume(&mut a);
+        assert!(!a.audio_tried && !a.bt.enabled());
+        assert!(
+            matches!(request_for(&a.bt, saved, phone), Some(Request::Recover(id)) if id == target)
+        );
+        assert!(request_for(&a.bt, None, phone).is_none());
+        assert!(
+            request_for(
+                &a.bt,
+                Some(Saved {
+                    phone,
+                    target: [2; 32]
+                }),
+                phone
+            )
+            .is_none()
+        );
+        let other = Some([7; 32]);
+        assert!(
+            request_for(
+                &a.bt,
+                Some(Saved {
+                    phone: other,
+                    target
+                }),
+                other
+            )
+            .is_none()
+        );
+        disconnect(&mut a);
+        a.prefs.set_output(Output::Phone);
+        a.ui.locked = false;
+        resume(&mut a);
+        assert!(matches!(a.bt, State::Off));
+        unsafe { DestroyWindow(hwnd).unwrap() };
+    }
+
+    #[test]
+    fn interrupts_never_restart_a_picker_or_a_manual_connection() {
+        let (worker, mut pick) = session();
+        pick.phone = Some([3; 32]);
+        let mut a = App::new(
+            HWND_MESSAGE,
+            Preferences::read(&serde_json::Value::Null),
+            1.,
+        );
+        a.ui.mode = Mode::Live;
+        a.audio_tried = true;
+        a.bt = State::Pending(pick);
+        a.ui.paused = true;
+        interrupt(&mut a);
+        assert!(a.audio_tried && matches!(a.bt, State::Off));
+        assert_eq!(worker.delay(Duration::ZERO), Err(Fault::Cancelled));
     }
 
     #[test]

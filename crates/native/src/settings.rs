@@ -3,7 +3,7 @@
 use crate::{
     draw::*,
     layout::Box2,
-    preferences::{Output, Preferences, Preset},
+    preferences::{Output, Preferences, Preset, Theme},
     ui::{Mode, Playback, Ui},
 };
 use devicesteer_core::ConnectionDiagnostic as Reason;
@@ -18,6 +18,8 @@ const SAMPLES: usize = 46;
 
 #[derive(Clone, Copy, Default, PartialEq, Eq, Debug)]
 pub enum Page {
+    Quick,
+    Updates,
     #[default]
     Performance,
     Sound,
@@ -28,6 +30,12 @@ pub enum Page {
 }
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Choice {
+    Privacy,
+    Pin,
+    Appearance(Theme),
+    AutoUpdates,
+    CheckUpdates,
+    Download(u32),
     Tab(Page),
     Tools,
     Apply(Preset),
@@ -51,6 +59,7 @@ pub enum Choice {
     SpeakerTest,
     ReleaseReceiver,
     RestartCopy,
+    ShowQuick,
     ShowAudio,
     ShowConnection,
     Mixer,
@@ -181,7 +190,10 @@ impl Panel<'_> {
         let access = u.live() && !u.locked && !u.paused;
         let video = (u.idle() || u.live()) && u.backend != Playback::Windows;
         match choice {
-            Tab(_) | ShowAudio | ShowConnection => true,
+            Tab(_) | ShowQuick | ShowAudio | ShowConnection => true,
+            Privacy | Pin | Appearance(_) | AutoUpdates => u.tools_available(),
+            CheckUpdates => !u.checking_updates,
+            Download(n) => !u.checking_updates && u.next_version == Some(n),
             PhoneOnly(on) => u.live() && u.floating != on,
             ReleaseReceiver => u.live() && self.speaker.connected,
             RestartCopy => access && p.audio,
@@ -250,16 +262,18 @@ impl Panel<'_> {
         c.rect(Box2(24., 68., 488., 42.), 12., SIDE);
         let mut x = 28.;
         for (page, label, width) in [
-            (Page::Performance, "Performance", 112.),
-            (Page::Sound, "Recording", 96.),
-            (Page::Audio, "Audio", 77.),
-            (Page::Connection, "Connection", 109.),
-            (Page::General, "General", 86.),
+            (Page::Quick, "Quick", 58.),
+            (Page::Performance, "Performance", 103.),
+            (Page::Sound, "Recording", 86.),
+            (Page::Audio, "Audio", 61.),
+            (Page::Connection, "Connection", 99.),
+            (Page::General, "General", 73.),
         ] {
             let b = Box2(x, 72., width, 34.);
             target(b, Tab(page));
-            let selected =
-                self.page == page || (self.page == Page::Hotspot && page == Page::Connection);
+            let selected = self.page == page
+                || (self.page == Page::Updates && page == Page::General)
+                || (self.page == Page::Hotspot && page == Page::Connection);
             if selected {
                 c.rect(b, 9., 0x203634);
             }
@@ -267,7 +281,7 @@ impl Panel<'_> {
                 x + width / 2.,
                 89.,
                 label,
-                13.,
+                12.,
                 if selected { MINT } else { DIM },
                 true,
             );
@@ -315,6 +329,166 @@ impl Panel<'_> {
             );
         };
         let footer = match self.page {
+            Page::Quick => {
+                c.rect(Box2(24., 126., 488., 220.), 14., SIDE);
+                let outputs = [
+                    ("Laptop", Route(Output::Laptop)),
+                    ("iPhone", Route(Output::Phone)),
+                    ("Both", Route(Output::Copy)),
+                ];
+                let sizes = [
+                    ("Full", Edge(0)),
+                    ("Fit", Fit),
+                    ("1440", Edge(1440)),
+                    ("960", Edge(960)),
+                    ("720", Edge(720)),
+                ];
+                let caps = [
+                    ("Auto", Rate(None)),
+                    ("15", Rate(Some(15))),
+                    ("24", Rate(Some(24))),
+                    ("30", Rate(Some(30))),
+                    ("60", Rate(Some(60))),
+                    ("Max", Rate(Some(0))),
+                ];
+                let themes = [
+                    ("Windows", Appearance(Theme::System)),
+                    ("Light", Appearance(Theme::Light)),
+                    ("Dark", Appearance(Theme::Dark)),
+                ];
+                for (i, (name, items)) in [
+                    ("Play audio on", &outputs[..]),
+                    ("Preview size", &sizes[..]),
+                    ("Frame limit", &caps[..]),
+                    ("Appearance", &themes[..]),
+                ]
+                .into_iter()
+                .enumerate()
+                {
+                    let y = 155. + i as f32 * 54.;
+                    c.text(40., y, name, 13., WHITE, true);
+                    c.rect(Box2(158., y - 18., 340., 36.), 9., BASE);
+                    let step = 336. / items.len() as f32;
+                    for (j, &(label, id)) in items.iter().enumerate() {
+                        let x = 160. + step * j as f32;
+                        let b = Box2(x, y - 16., step, 32.);
+                        let ok = target(b, id);
+                        let selected = match id {
+                            Edge(n) => !p.fit && p.edge == n,
+                            Fit => p.fit,
+                            Rate(n) => n == (!p.adaptive).then_some(p.fps),
+                            Route(mode) => mode == p.output(),
+                            Appearance(theme) => p.theme == theme,
+                            _ => false,
+                        };
+                        if selected {
+                            c.rect(b, 8., 0x203634);
+                        }
+                        c.center(
+                            x + step / 2.,
+                            y,
+                            label,
+                            12.,
+                            if !ok {
+                                MUTED
+                            } else if selected {
+                                MINT
+                            } else {
+                                WHITE
+                            },
+                            true,
+                        );
+                    }
+                }
+                c.rect(Box2(24., 358., 488., 108.), 14., SIDE);
+                toggle(
+                    c,
+                    385.,
+                    "Always on top",
+                    "Keep the viewer in front of other windows.",
+                    u.pinned,
+                    target(Box2(24., 358., 488., 54.), Pin),
+                );
+                c.line(&[(40., 412.), (496., 412.)], LINE, 1.);
+                toggle(
+                    c,
+                    439.,
+                    "Privacy mode",
+                    "Hide the mirror when you switch to another app.",
+                    p.privacy,
+                    target(Box2(24., 412., 488., 54.), Privacy),
+                );
+                for (x, label, id) in [
+                    (24., "Audio setup  ›", ShowAudio),
+                    (
+                        274.,
+                        if u.next_version.is_some() {
+                            "Update available  ›"
+                        } else {
+                            "Updates  ›"
+                        },
+                        Tab(Page::Updates),
+                    ),
+                ] {
+                    let b = Box2(x, 476., 238., 35.);
+                    button(c, b, label, false, target(b, id));
+                }
+                if p.privacy {
+                    "Hiding the mirror keeps audio, recording and clipboard sync running."
+                } else {
+                    "Laptop uses Bluetooth. Open Audio setup to choose your iPhone."
+                }
+            }
+            Page::Updates => {
+                c.rect(Box2(24., 130., 488., 134.), 14., SIDE);
+                c.text(42., 159., "DeviceSteer for Windows", 17., WHITE, true);
+                c.text(
+                    42.,
+                    188.,
+                    concat!("Version  ", env!("CARGO_PKG_VERSION")),
+                    13.,
+                    DIM,
+                    false,
+                );
+                c.fit(
+                    Box2(42., 231., 443., 0.),
+                    u.update_text
+                        .as_deref()
+                        .unwrap_or("Check GitHub for newer public releases."),
+                    14.,
+                    MINT,
+                    true,
+                );
+                c.rect(Box2(24., 278., 488., 70.), 14., SIDE);
+                toggle(
+                    c,
+                    313.,
+                    "Check for updates on startup",
+                    "Ask before downloading the installer for this PC.",
+                    p.updates,
+                    target(Box2(24., 278., 488., 70.), AutoUpdates),
+                );
+                c.wrap(Box2(268.,380.,460.,55.),"Review the installer in your browser. Close DeviceSteer before running Setup. Saved pairing and preferences stay on this PC.",13.,DIM);
+                let b = Box2(24., 454., 234., 44.);
+                button(
+                    c,
+                    b,
+                    if u.checking_updates {
+                        "Checking…"
+                    } else {
+                        "Check for updates"
+                    },
+                    u.next_version.is_none(),
+                    target(b, CheckUpdates),
+                );
+                let b = Box2(270., 454., 242., 44.);
+                if let Some(n) = u.next_version {
+                    button(c, b, "Get installer…", true, target(b, Download(n)));
+                } else {
+                    button(c, b, "Back to Quick", false, target(b, ShowQuick));
+                }
+                "Checks use GitHub Releases. Unpublished builds do not appear here."
+            }
             Page::Performance => {
                 self.chart.draw(c, 24., 0);
                 self.chart.draw(c, 274., 1);
@@ -495,7 +669,7 @@ impl Panel<'_> {
                         target(Box2(24., y, 488., 68.), id),
                     );
                 }
-                let b = Box2(24., 419., 238., 40.);
+                let b = Box2(24., 419., 151., 40.);
                 button(
                     c,
                     b,
@@ -507,7 +681,9 @@ impl Panel<'_> {
                     u.floating,
                     target(b, PhoneOnly(!u.floating)),
                 );
-                let b = Box2(274., 419., 238., 40.);
+                let b = Box2(359., 419., 153., 40.);
+                button(c, b, "Updates   ›", false, target(b, Tab(Page::Updates)));
+                let b = Box2(184., 419., 166., 40.);
                 button(c, b, "Keyboard shortcuts   ›", false, target(b, Keys));
                 for (x, label, video) in [
                     (24., "Open recordings", true),
@@ -817,7 +993,11 @@ impl Panel<'_> {
             Page::Connection => {
                 let reason = self.diagnostic();
                 let ok = u.connected.is_some();
-                let accent = if ok { MINT } else { 0xffca89 };
+                let accent = if ok && !u.link_health().1 {
+                    MINT
+                } else {
+                    0xffca89
+                };
                 c.rect(Box2(24., 130., 488., 134.), 14., SIDE);
                 c.circle(49., 164., 6., accent, 0.);
                 c.fit(
@@ -834,7 +1014,7 @@ impl Panel<'_> {
                 if u.live() {
                     let q = u.quality;
                     let window = q.map_or("Waiting for frames".to_owned(), |q| {
-                        format!("{:.1} s sample", q.window_secs)
+                        format!("{}  ·  {:.1} s", u.link_health().0, q.window_secs)
                     });
                     c.text(
                         496. - c.width(&window, 11., false),
@@ -845,21 +1025,27 @@ impl Panel<'_> {
                         false,
                     );
                     let vals = [
-                        ("Incoming video", q.map(|q| format!("{:.0} fps", q.fps))),
-                        ("Missing packets", q.map(|q| q.lost.to_string())),
+                        ("Video", q.map(|q| format!("{:.0} fps", q.fps))),
+                        ("Lost packets", q.map(|q| q.lost.to_string())),
                         (
-                            "Frame jitter",
+                            "Jitter",
                             q.and_then(|q| q.jitter_ms).map(|v| format!("{v:.1} ms")),
+                        ),
+                        ("Local p95", u.local_delay.map(|d| format!("{d} ms"))),
+                        (
+                            "Skipped",
+                            (u.live_codec != Some("HEVC · Windows") && u.live_codec.is_some())
+                                .then(|| u.skipped.to_string()),
                         ),
                     ];
                     for (i, (title, value)) in vals.into_iter().enumerate() {
-                        let x = 108. + 160. * i as f32;
+                        let x = 76. + 96. * i as f32;
                         c.center(x, 201., title, 12., DIM, false);
                         c.center(
                             x,
                             233.,
                             value.as_deref().unwrap_or("—"),
-                            18.,
+                            15.,
                             if i == 1 && q.is_some_and(|q| q.lost > 0) {
                                 0xffca89
                             } else {
@@ -930,7 +1116,7 @@ impl Panel<'_> {
                     button(c, b, title, id == Refresh, target(b, id));
                 }
                 if u.live() {
-                    "Recent incoming frames shown here can exceed your preview rate."
+                    "Local p95 measures PC delay. Skips include frame rate limits."
                 } else {
                     "Refreshing leaves saved Wi-Fi pairings in place."
                 }
@@ -976,6 +1162,8 @@ mod tests {
         for scale in [0.75, 1., 1.5, 2.] {
             let mut c = Canvas::new((W * scale) as u32, (H * scale) as u32, scale);
             for page in [
+                Page::Quick,
+                Page::Updates,
                 Page::Sound,
                 Page::Audio,
                 Page::Hotspot,
@@ -1014,6 +1202,17 @@ mod tests {
             chart: &Chart::default(),
         }
         .enabled(choice)
+    }
+    #[test]
+    fn installer_choice_expires_immediately_when_checking_again() {
+        let mut u = Ui {
+            next_version: Some(17),
+            ..Ui::default()
+        };
+        assert!(allowed(&u, Download(17)));
+        assert!(!allowed(&u, Download(16)));
+        u.checking_updates = true;
+        assert!(!allowed(&u, Download(17)) && !allowed(&u, CheckUpdates));
     }
     #[test]
     fn the_viewer_button_never_reverses_a_newer_change() {

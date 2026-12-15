@@ -29,6 +29,7 @@ impl Status {
         (a.ui.live()
             && a.ui.floating
             && !a.exiting
+            && !a.covered()
             && !a.minimized
             && !a.moving
             && !a.finger

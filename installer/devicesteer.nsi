@@ -1,7 +1,10 @@
 ; Build with scripts/build-installer.py. The NSIS wizard runs through Windows
-; emulation. The installed viewer and decoder are native ARM64 binaries.
+; emulation. The viewer and decoder match the selected architecture.
 Unicode true
 RequestExecutionLevel user
+!ifdef SIGN_UNINSTALLER
+  !uninstfinalize 'python -I sign_uninstaller.py "%1"' = 0
+!endif
 ManifestDPIAware true
 CRCCheck force
 AllowSkipFiles off
@@ -45,10 +48,21 @@ VIAddVersionKey "LegalCopyright" "DeviceSteer contributors"
   StrCpy $INSTDIR "$LOCALAPPDATA\Programs\DeviceSteer"
   System::Call 'kernel32::CreateMutexW(p 0, i 0, w "Local\DeviceSteerNativeSetup") p.r0 ?e'
   Pop $1
-  ${If} $1 = 183
-    MessageBox MB_OK|MB_ICONINFORMATION "Another DeviceSteer setup is running. Finish it first." /SD IDOK
+  ${If} $0 = 0
+  ${OrIf} $1 = 183
+    MessageBox MB_OK|MB_ICONINFORMATION "Setup could not get exclusive access. Close other copies of DeviceSteer Setup and try again." /SD IDOK
     Abort
   ${EndIf}
+  ; Protect a newer installation from a stale installer or uninstaller.
+  ReadRegStr $0 HKCU "${ARP}" "DisplayVersion"
+  StrCpy $1 "$0" 8
+  StrCpy $2 "$0" "" 8
+  ${If} $1 == "Preview "
+  ${AndIf} $2 > ${PREVIEW}
+    MessageBox MB_OK|MB_ICONSTOP "A newer version is installed. Use Installed apps in Windows Settings to remove that version first." /SD IDOK
+    Abort
+  ${EndIf}
+  ClearErrors
 !macroend
 
 Function .onInit
@@ -69,25 +83,63 @@ Function un.onInit
   !insertmacro CurrentUser
 FunctionEnd
 
-; Probe the installed binaries before modifying either. OPEN_EXISTING with
+; Avoid following a redirected app directory or file during install or removal.
+!macro RejectRedirect path
+  System::Call 'kernel32::GetFileAttributesW(w "${path}") i.r0'
+  ${If} $0 != -1
+    IntOp $1 $0 & 0x400
+    ${If} $1 != 0
+      MessageBox MB_OK|MB_ICONSTOP "Setup stopped because a DeviceSteer file or folder is a link. Check ${path}." /SD IDOK
+      Abort
+    ${EndIf}
+  ${EndIf}
+!macroend
+
+!macro CheckDirectory path
+  !insertmacro RejectRedirect "${path}"
+  ${If} $0 != -1
+    IntOp $1 $0 & 0x10
+    ${If} $1 = 0
+      MessageBox MB_OK|MB_ICONSTOP "Setup expected a folder at ${path}. Move the existing file to a safe location first." /SD IDOK
+      Abort
+    ${EndIf}
+  ${EndIf}
+!macroend
+
+; Probe all installed files before changing any of them. OPEN_EXISTING with
 ; write access fails on a running image without truncating the file.
-!macro RequireClosed filename
-  ${If} ${FileExists} "$INSTDIR\${filename}"
+!macro RequireClosed path
+  !insertmacro RejectRedirect "${path}"
+  ${If} ${FileExists} "${path}"
+    ${If} $3 != "$INSTDIR"
+      MessageBox MB_OK|MB_ICONSTOP "An existing file is outside a registered DeviceSteer installation. Move ${path} to a safe location first." /SD IDOK
+      Abort
+    ${EndIf}
     ${Do}
-      System::Call 'kernel32::CreateFileW(w "$INSTDIR\${filename}", i 0x40000000, i 0, p 0, i 3, i 0, p 0) p.r0'
+      System::Call 'kernel32::CreateFileW(w "${path}", i 0x40000000, i 0, p 0, i 3, i 0, p 0) p.r0'
       ${If} $0 != -1
         System::Call 'kernel32::CloseHandle(p r0)'
         ${ExitDo}
       ${EndIf}
-      MessageBox MB_RETRYCANCEL|MB_ICONEXCLAMATION "Setup cannot change ${filename}. Close DeviceSteer and choose Retry." /SD IDCANCEL IDRETRY +2
+      MessageBox MB_RETRYCANCEL|MB_ICONEXCLAMATION "Setup cannot change ${path}. Close DeviceSteer and choose Retry." /SD IDCANCEL IDRETRY +2
       Abort
     ${Loop}
   ${EndIf}
 !macroend
 
+!macro Preflight
+  ReadRegStr $3 HKCU "${ARP}" "InstallLocation"
+  !insertmacro CheckDirectory "$LOCALAPPDATA\Programs"
+  !insertmacro CheckDirectory "$INSTDIR"
+  !insertmacro CheckDirectory "$INSTDIR\Licenses"
+  !insertmacro RequireClosed "$SMPROGRAMS\DeviceSteer.lnk"
+  !include "preflight.nsh"
+  !insertmacro RequireClosed "$INSTDIR\Uninstall.exe"
+  ClearErrors
+!macroend
+
 Section "DeviceSteer"
-  !insertmacro RequireClosed "${APP}"
-  !insertmacro RequireClosed "DeviceSteerHEVC.dll"
+  !insertmacro Preflight
   SetOutPath "$INSTDIR"
   SetOverwrite on
   File /r "payload\*"
@@ -109,8 +161,7 @@ Section "DeviceSteer"
 SectionEnd
 
 Section "Uninstall"
-  !insertmacro RequireClosed "${APP}"
-  !insertmacro RequireClosed "DeviceSteerHEVC.dll"
+  !insertmacro Preflight
   SetOutPath "$TEMP"
   ; Exact filenames from the bundled ZIP. Leave any user-added files intact.
   ClearErrors

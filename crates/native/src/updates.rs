@@ -1,5 +1,5 @@
-//! Opt-in release notifications. Only a preview number crosses to the UI.
-//! Open the fixed project page for review. Never follow links from the response.
+//! Validate the release locally. Construct the installer URL using only
+//! recognized literals and a bounded version. Never run downloaded code.
 pub const RELEASES: &str = "https://github.com/N3moStudio/DeviceSteer-Windows/releases";
 const LIMIT: usize = 256 * 1024;
 
@@ -15,7 +15,29 @@ fn preview(tag: &str) -> Option<u32> {
     n.parse().ok()
 }
 
-fn available(status: u32, bytes: &[u8], current: u32, arch: &str) -> Result<Option<u32>, ()> {
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Release {
+    pub version: u32,
+    prefix: &'static str,
+    arch: &'static str,
+}
+impl Release {
+    fn name(self) -> String {
+        format!(
+            "DeviceSteer-Preview{}-Setup-{}.exe",
+            self.version, self.arch
+        )
+    }
+    pub fn installer(self) -> String {
+        format!(
+            "{RELEASES}/download/{}{}/{}",
+            self.prefix,
+            self.version,
+            self.name()
+        )
+    }
+}
+fn available(status: u32, bytes: &[u8], current: u32, arch: &str) -> Result<Option<Release>, ()> {
     if status == 404 {
         return Ok(None);
     }
@@ -31,8 +53,22 @@ fn available(status: u32, bytes: &[u8], current: u32, arch: &str) -> Result<Opti
     if version <= current {
         return Ok(None);
     }
-    let name = format!("DeviceSteer-Preview{version}-Setup-{arch}.exe");
-    let url = format!("{RELEASES}/download/{tag}/{name}");
+    let arch = match arch {
+        "ARM64" => "ARM64",
+        "x64" => "x64",
+        _ => return Err(()),
+    };
+    let prefix = ["v1.0.0-preview.", "1.0.0-preview.", "preview-"]
+        .into_iter()
+        .find(|s| tag.starts_with(s))
+        .ok_or(())?;
+    let release_info = Release {
+        version,
+        prefix,
+        arch,
+    };
+    let name = release_info.name();
+    let url = release_info.installer();
     let assets = release["assets"].as_array().ok_or(())?;
     let found = assets.iter().any(|a| {
         a["name"] == name
@@ -40,11 +76,11 @@ fn available(status: u32, bytes: &[u8], current: u32, arch: &str) -> Result<Opti
             && a["size"].as_u64().is_some_and(|n| n > 0)
             && a["browser_download_url"] == url
     });
-    Ok(found.then_some(version))
+    Ok(found.then_some(release_info))
 }
 
 #[cfg(windows)]
-pub fn check() -> Result<Option<u32>, ()> {
+pub fn check() -> Result<Option<Release>, ()> {
     let arch = match std::env::consts::ARCH {
         "aarch64" => "ARM64",
         "x86_64" => "x64",
@@ -172,17 +208,35 @@ mod tests {
     #[test]
     fn requires_a_newer_release_with_matching_architecture() {
         let data = fixture().to_string();
-        let check = |current, arch| available(200, data.as_bytes(), current, arch);
+        let check = |current, arch| {
+            available(200, data.as_bytes(), current, arch).map(|v| v.map(|r| r.version))
+        };
         assert_eq!(check(10, "ARM64"), Ok(Some(11)));
         assert_eq!(check(10, "x64"), Ok(None));
         assert_eq!(check(11, "ARM64"), Ok(None));
         assert_eq!(check(12, "ARM64"), Ok(None));
         assert_eq!(
-            available(200, data.replace("ARM64", "x64").as_bytes(), 10, "x64"),
+            available(200, data.replace("ARM64", "x64").as_bytes(), 10, "x64")
+                .map(|v| v.map(|r| r.version)),
             Ok(Some(11))
         );
     }
 
+    #[test]
+    fn download_prompt_only_uses_known_tags_and_the_current_build() {
+        let data = fixture().to_string();
+        for prefix in ["preview-", "1.0.0-preview.", "v1.0.0-preview."] {
+            let data = data.replace("v1.0.0-preview.", prefix);
+            let r = available(200, data.as_bytes(), 10, "ARM64")
+                .unwrap()
+                .unwrap();
+            assert_eq!(
+                r.installer(),
+                format!("{RELEASES}/download/{prefix}11/DeviceSteer-Preview11-Setup-ARM64.exe")
+            );
+        }
+        assert!(available(200, data.as_bytes(), 10, "../unsafe").is_err());
+    }
     #[test]
     fn rejects_incomplete_or_untrusted_assets() {
         let check = |v: serde_json::Value| available(200, v.to_string().as_bytes(), 10, "ARM64");

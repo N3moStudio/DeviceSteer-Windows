@@ -134,7 +134,7 @@ pub(super) fn receive(hwnd: HWND, handle: HDROP) {
     let Some((lang, key, direct)) = APP.with(|slot| {
         let mut guard = slot.try_borrow_mut().ok()?;
         let a = guard.as_mut()?;
-        if (!a.ui.live() && !a.ui.idle()) || a.finger || a.right {
+        if a.covered() || (!a.ui.live() && !a.ui.idle()) || a.finger || a.right {
             return None;
         }
         a.disarm();
@@ -259,7 +259,14 @@ pub(super) fn try_export(hwnd: HWND, p: LPARAM) -> bool {
     let path = APP.with(|slot| {
         let guard = slot.try_borrow().ok()?;
         let a = guard.as_ref()?;
-        if !a.ui.live() || a.ui.floating || a.ui.locked || a.ui.paused || a.right || a.finger {
+        if a.covered()
+            || !a.ui.live()
+            || a.ui.floating
+            || a.ui.locked
+            || a.ui.paused
+            || a.right
+            || a.finger
+        {
             return None;
         }
         let x = (p.0 as i16) as f32 / a.scale;

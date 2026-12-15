@@ -1,7 +1,7 @@
 name: Native viewer checks
 on:
   push:
-    branches: [main, preview-15]
+    branches: [main, preview-16]
   pull_request:
   workflow_dispatch:
 
@@ -41,6 +41,23 @@ jobs:
       - run: cargo clippy --workspace --locked --all-targets -- -D warnings
       - run: cargo test --workspace --locked
       - run: cargo build --locked --bin devicesteer-native
+      - name: Check local performance sampling with a sleeping test process
+        shell: pwsh
+        run: |
+          $stub = Join-Path $env:RUNNER_TEMP 'meter_fixture.rs'
+          $exe = Join-Path $env:RUNNER_TEMP 'devicesteer-native.exe'
+          'fn main() { std::thread::sleep(std::time::Duration::from_secs(30)) }' | Set-Content -Path $stub -Encoding ascii
+          rustc $stub -o $exe
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $fixture = Start-Process -FilePath $exe -PassThru
+          try {
+            $result = ./crates/native/Measure-DeviceSteer.ps1 -Scenario LongRun -Seconds 5
+            if ($result.Samples -lt 2 -or $null -eq $result.ChangeInPrivateCommitMiB -or $result.MaxSampledWorkingSetMiB -le 0) {
+              throw 'Missing performance samples'
+            }
+          } finally {
+            if (-not $fixture.HasExited) { $fixture.Kill() }
+          }
       - name: Verify the native PE architecture
         shell: pwsh
         run: |
@@ -58,6 +75,8 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - name: Test installer packaging safeguards
+        run: python3 installer/test_installer.py
       - name: Test the renderer and device logic without a phone
         run: cargo test --workspace --locked
       - name: Install the synthetic frame generator

@@ -8,6 +8,8 @@ use windows::Win32::{
     Graphics::Gdi::*,
     UI::{HiDpi::GetDpiForWindow, Input::KeyboardAndMouse::*, WindowsAndMessaging::*},
 };
+mod history;
+pub use history::select_phone;
 
 #[derive(Clone, Copy)]
 struct Floating {
@@ -98,6 +100,7 @@ fn saved_pin(settings: &Value) -> bool {
 }
 
 pub fn load(hwnd: HWND, settings: &Value) {
+    history::load(&settings["layouts"]);
     COMPACT.set(read_rect(&settings["compact"]));
     set_pinned(hwnd, saved_pin(settings));
     if let Some(r) = read_rect(&settings["normal"])
@@ -117,15 +120,21 @@ pub fn load(hwnd: HWND, settings: &Value) {
     }
 }
 
+fn maximized(p: WINDOWPLACEMENT) -> bool {
+    p.showCmd == SW_SHOWMAXIMIZED.0 as u32
+        || (p.showCmd == SW_SHOWMINIMIZED.0 as u32 && MAXIMIZED.get())
+}
+
 pub fn save(hwnd: HWND) -> Value {
+    history::remember(hwnd);
     let normal = FLOAT.get().map(|f| f.placement).or_else(|| placement(hwnd));
     let coords = |r: RECT| [r.left, r.top, r.right, r.bottom];
     json!({
         "normal": normal.map(|p| coords(p.rcNormalPosition)),
-        "maximized": normal.is_some_and(|p| p.showCmd == SW_SHOWMAXIMIZED.0 as u32
-            || (p.showCmd == SW_SHOWMINIMIZED.0 as u32 && MAXIMIZED.get())),
+        "maximized": normal.is_some_and(maximized),
         "compact": COMPACT.get().map(coords),
         "alwaysOnTop": pinned(hwnd),
+        "layouts": history::save(),
     })
 }
 
@@ -174,7 +183,7 @@ fn maximum_height(work: RECT, ratio: f32) -> f32 {
     ((work.right - work.left) as f32 / ratio).min((work.bottom - work.top) as f32)
 }
 
-// Retain the user's long side and center across rotation and F11. Center on
+// Retain the user's long side and center across rotation and view changes. Center on
 // first use or when the original monitor has been disconnected.
 fn compact_rect(ratio: f32, reference: Option<RECT>, work: RECT, scale: f32) -> RECT {
     let max_h = maximum_height(work, ratio);
@@ -206,7 +215,7 @@ fn compact_rect(ratio: f32, reference: Option<RECT>, work: RECT, scale: f32) -> 
 
 fn place(hwnd: HWND, ratio: f32, reference: RECT, entering: bool, scale: f32) -> bool {
     let saved = if entering {
-        COMPACT.get()
+        history::compact(hwnd, reference)
     } else {
         Some(reference)
     };
@@ -243,6 +252,7 @@ pub fn toggle(hwnd: HWND, aspect: f32) {
         if IsIconic(hwnd).as_bool() {
             return;
         }
+        history::remember(hwnd);
         let scale = dpi_scale(hwnd);
         if IsZoomed(hwnd).as_bool() {
             let _ = ShowWindow(hwnd, SW_RESTORE);
@@ -269,6 +279,9 @@ pub fn toggle(hwnd: HWND, aspect: f32) {
 }
 
 pub fn restore(hwnd: HWND) {
+    if active() {
+        history::remember(hwnd);
+    }
     let Some(mut f) = FLOAT.take() else { return };
     unsafe {
         // A stream can end while minimized. Preserve the minimized state,
@@ -292,6 +305,10 @@ pub fn restore(hwnd: HWND) {
             0,
             SWP_NOACTIVATE | SWP_NOZORDER | SWP_NOMOVE | SWP_NOSIZE | SWP_FRAMECHANGED,
         );
+        // The full viewer's monitor can disappear while the phone is floating.
+        if let Some(monitor) = monitor_info(&f.placement.rcNormalPosition) {
+            f.placement.rcNormalPosition = normal_rect(f.placement.rcNormalPosition, monitor);
+        }
         let _ = SetWindowPlacement(hwnd, &f.placement);
         if minimized {
             MAXIMIZED.set(f.placement.flags.contains(WPF_RESTORETOMAXIMIZED));
@@ -403,11 +420,35 @@ fn resize(r: &mut RECT, side: u32, ratio: f32, scale: f32) {
 /// Called before the main procedure borrows App. The lParam pointers are
 /// provided by Windows for the matching message only.
 pub fn message(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> Option<LRESULT> {
+    // A cross-monitor drag needs both endpoints. Avoid querying the display
+    // driver or serializing a profile for each intermediate mouse movement.
+    if matches!(msg, WM_ENTERSIZEMOVE | WM_EXITSIZEMOVE) {
+        history::remember(hwnd);
+    }
     let Some(f) = FLOAT.get() else {
         // GetWindowPlacement returns zero flags. Keep the last visible state
         // for a quit from the taskbar while the viewer is minimized.
         if msg == WM_SIZE && matches!(wp.0 as u32, SIZE_MAXIMIZED | SIZE_RESTORED) {
             MAXIMIZED.set(wp.0 as u32 == SIZE_MAXIMIZED);
+        }
+        // Windows normally relocates a detached display's windows itself.
+        // Recover a stranded viewer without disturbing a visible placement,
+        // activating the window, or reopening one hidden in the tray.
+        if msg == WM_DISPLAYCHANGE
+            && unsafe {
+                IsWindowVisible(hwnd).as_bool()
+                    && !IsIconic(hwnd).as_bool()
+                    && !IsZoomed(hwnd).as_bool()
+                    && MonitorFromWindow(hwnd, MONITOR_DEFAULTTONULL).is_invalid()
+            }
+            && let Some(mut p) = placement(hwnd)
+            && let Some(monitor) = monitor_info(&p.rcNormalPosition)
+        {
+            p.rcNormalPosition = normal_rect(p.rcNormalPosition, monitor);
+            p.showCmd = SW_SHOWNOACTIVATE.0 as u32;
+            unsafe {
+                let _ = SetWindowPlacement(hwnd, &p);
+            }
         }
         return None;
     };

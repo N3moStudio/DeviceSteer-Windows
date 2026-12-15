@@ -22,6 +22,8 @@
 !docs/images/audio.png
 !docs/images/hotspot.png
 !docs/images/more.png
+!docs/images/quick.png
+!docs/images/connection.png
 remote-pairing/
 preview-settings.json
 .env

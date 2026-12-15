@@ -18,7 +18,48 @@ pub fn mix(a: u32, b: u32, t: f32) -> u32 {
     };
     c(16) | c(8) | c(0)
 }
+// Apply theme colors at the point of drawing the app chrome. The decoder,
+// device content, app logo and exported media never go through this palette.
+thread_local! {static LIGHT:std::cell::Cell<bool>=const {std::cell::Cell::new(false)};}
+pub fn set_light(on: bool) {
+    LIGHT.set(on);
+}
+pub fn light() -> bool {
+    LIGHT.get()
+}
+fn palette(c: u32) -> u32 {
+    if !light() {
+        return c;
+    }
+    match c {
+        BASE => 0xf4f6fa,
+        SIDE | 0x17171b | 0x1b1b20 | 0x1c1c22 => 0xffffff,
+        LINE | 0x41424a | 0x424248 => 0xd5dbe5,
+        WHITE => 0x142036,
+        DIM => 0x526176,
+        MINT => 0x006b60,
+        0x06221e | 0x101d1b => 0xffffff,
+        0x29292f | 0x26262c | 0x27272e | 0x303037 | 0x35353e | 0x2b2b33 => 0xe6ebf2,
+        0x193c37 | 0x163b39 | 0x183438 | 0x1a3c36 | 0x172f32 | 0x203634 | 0x203d38 | 0x203d39
+        | 0x20403f | 0x24433e | 0x233f3c | 0x152e2c => 0xd3f2ec,
+        0x265249 | 0x254a45 | 0x2d615e => 0xb6e4dc,
+        0x466d65 | 0x44444e => 0xb1bdc9,
+        0x686871 | 0x74747d | 0x8d8d99 | 0x93939c => 0x708094,
+        0x352129 | 0x3b232c | 0x542733 | 0x572633 => 0xffe5e9,
+        0xff676f | 0xff858b | 0xff858c | 0xff969e | 0xff868d => 0xb41a3c,
+        0xffca89 => 0x925200,
+        0xada9ff => 0x594cbb,
+        0x82bcff => 0x235fa4,
+        0x1b232e | 0x24313c | 0x283646 => 0xe0edf9,
+        0x9ff5de | 0x89f3df => 0x005b4e,
+        0xc8c8d0 | 0xb1cecc => 0x3d5064,
+        // Interpolated dark badges should also have a pale background.
+        _ if (c >> 16) < 55 && ((c >> 8) & 255) < 65 && (c & 255) < 76 && c != 0x030304 => 0xe3edf1,
+        _ => c,
+    }
+}
 fn color(c: u32) -> Color {
+    let c = palette(c);
     Color::from_rgba8((c >> 16) as u8, (c >> 8) as u8, c as u8, 255)
 }
 pub struct Canvas {
@@ -123,6 +164,7 @@ impl Canvas {
         let width = self.p.width() as i32;
         let height = self.p.height() as i32;
         let pixels = self.p.data_mut();
+        let c = palette(c);
         let rgb = [(c >> 16) as u8, (c >> 8) as u8, c as u8];
         for ch in text.chars() {
             let id = f.glyph_id(ch);

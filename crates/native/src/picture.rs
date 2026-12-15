@@ -27,6 +27,8 @@ pub struct Picture {
     pub pixels: Vec<u32>,
     pub w: usize,
     pub h: usize,
+    /// The viewer can reuse the last blit and any cached rotation.
+    pub unchanged: bool,
     pub gpu: bool,
     pub processor: bool,
     pub direct: bool,
@@ -35,6 +37,30 @@ pub struct Picture {
     pub dropped: u64,
 }
 impl Picture {
+    fn same_image(&self, other: &Self) -> bool {
+        if self.direct
+            || other.direct
+            || self.w != other.w
+            || self.h != other.h
+            || self.decoded != other.decoded
+            || self.processor != other.processor
+            || self.gpu != other.gpu
+        {
+            return false;
+        }
+        // Never suppress a repaint based solely on compressed size or a
+        // sampled hash. Ignore only the SIMD padding after the final pixel.
+        let Some(len) = self.w.checked_mul(self.h) else {
+            return false;
+        };
+        len > 0
+            && self
+                .pixels
+                .get(..len)
+                .zip(other.pixels.get(..len))
+                .is_some_and(|(a, b)| a == b)
+    }
+
     // The decoder's SIMD stores require 64 bytes of tail padding.
     pub fn prepare_pixels(&mut self) {
         resize_pixels(&mut self.pixels, self.w * self.h + 16);
@@ -292,14 +318,28 @@ struct Queue {
     boost_until: Option<Instant>,
     pacing: Pacing,
     adaptive: Adaptive,
+    force_repaint: bool,
+    compare_after: Option<Instant>,
     target: Option<(u32, Instant)>,
 }
 impl Queue {
+    fn interacting(&self, now: Instant) -> bool {
+        self.boost_until.is_some_and(|until| until > now)
+    }
+
+    fn compare_quiet(&self, now: Instant) -> bool {
+        self.pacing.adaptive
+            && self.pacing.fps == 0
+            && self.adaptive.quiet >= 48
+            && !self.hidden
+            && !self.moving
+            && !self.force_repaint
+            && !self.interacting(now)
+            && self.compare_after.is_none_or(|after| now >= after)
+    }
+
     fn fps(&self, now: Instant) -> u32 {
-        let rate = self.adaptive.limit(
-            self.pacing,
-            self.boost_until.is_some_and(|until| until > now),
-        );
+        let rate = self.adaptive.limit(self.pacing, self.interacting(now));
         if self.moving && (rate == 0 || rate > 15) {
             15
         } else {
@@ -345,6 +385,21 @@ impl Queue {
         };
         let deadline = origin + interval;
         if now >= deadline {
+            // During a gesture prefer the freshest buffered image over a
+            // stale one. recv() is already ready, so this doesn't sleep to
+            // collect another frame. Stop catching up as soon as the queue
+            // empties or we've spent a small part of this frame interval.
+            if buffered
+                && self.pacing.adaptive
+                && self.pacing.fps == 0
+                && self.interacting(now)
+                && !self.moving
+            {
+                let bound = deadline + (interval / 4).min(Duration::from_millis(2));
+                if now < bound {
+                    return bound;
+                }
+            }
             self.target = Some((fps, deadline));
         }
         deadline
@@ -468,21 +523,48 @@ impl Mailbox {
         }
         p.dropped += q.replaced;
         q.skipped = p.dropped;
+        // The spare can come from an earlier, repeated image.
+        p.unchanged = false;
+        q.force_repaint = force || (!wake && q.force_repaint);
         q.latest = Some(p);
         wake
     }
     pub fn take(&self, previous: Option<Picture>) -> Option<Picture> {
         let mut q = self.0.queue.lock().unwrap();
-        if let Some(p) = q.latest.take() {
-            if !p.direct {
+        if let Some(mut p) = q.latest.take() {
+            if !p.direct
+                && let Some(old) = &previous
+                && q.compare_quiet(Instant::now())
+            {
+                // Both buffers are owned here. Let the decoder and input
+                // progress while checking the (occasionally large) pixels.
+                drop(q);
+                p.unchanged = p.same_image(old);
+                q = self.0.queue.lock().unwrap();
+                if !p.unchanged {
+                    // Small animated regions can also encode very cheaply.
+                    // Avoid scanning each update while something is moving.
+                    q.compare_after = Some(Instant::now() + Duration::from_secs(1));
+                }
+            }
+            if !p.direct && !p.unchanged {
                 q.displayed(&p);
             }
             // A stalled viewer may already have returned a buffer when a
             // pending picture was replaced. Preserve it on the first take.
-            let discard = if !q.hidden
-                && let Some(cpu) = previous.filter(|p| !p.direct)
-            {
-                q.spare.replace(cpu)
+            // After a live downscale, release the obsolete allocation on
+            // this frame. A still phone may never send another update.
+            let usable = |old: &Picture| {
+                !p.direct
+                    && !old.direct
+                    && (p.w == 0
+                        || p.h == 0
+                        || old.pixels.capacity() <= p.pixels.len() + p.pixels.len() / 4)
+            };
+            let discard = if !q.hidden && previous.as_ref().is_some_and(usable) {
+                std::mem::replace(&mut q.spare, previous)
+            } else if q.spare.as_ref().is_some_and(|s| !usable(s)) {
+                q.spare.take()
             } else {
                 None
             };
@@ -838,6 +920,36 @@ mod tests {
     }
 
     #[test]
+    fn four_hours_of_simulated_auto_pacing_recover_from_quiet_and_stalls() {
+        let mut q = Queue {
+            pacing: AUTO,
+            ..Default::default()
+        };
+        let start = Instant::now();
+        let mut last = start;
+        let mut count = 0;
+        // Synthetic 60 Hz arrivals with periodic 5 s stalls, low-power,
+        // quiet-screen and scroll intervals. This is not a wall-clock soak.
+        for i in 1..=864_000u64 {
+            if i % 36_000 < 300 {
+                continue;
+            }
+            let now = start + Duration::from_nanos(i * 1_000_000_000 / 60);
+            q.adaptive.quiet = if i % 3600 < 1800 { 60 } else { 0 };
+            q.pacing.low_power = i % 7200 < 1200;
+            if i % 600 == 0 {
+                q.boost_until = Some(now + Duration::from_millis(250));
+            }
+            let due = q.deadline(now, last, false);
+            assert!(due > last && due <= last + Duration::from_millis(201));
+            if due <= now {
+                last = now;
+                count += 1;
+            }
+        }
+        assert!(count > 250_000 && count < 800_000);
+    }
+    #[test]
     fn conversion_deadlines_recover_small_timer_delays_without_post_stall_bursts() {
         let mut q = Queue {
             pacing: AUTO,
@@ -859,6 +971,157 @@ mod tests {
             q.deadline(last, last, false),
             last + Duration::from_secs_f64(1. / 30.)
         );
+    }
+
+    #[test]
+    fn active_input_catches_up_only_on_ready_frames_within_a_bounded_budget() {
+        let last = Instant::now();
+        let mut q = Queue {
+            pacing: AUTO,
+            boost_until: Some(last + Duration::from_secs(1)),
+            ..Default::default()
+        };
+        let period = Duration::from_secs_f64(1. / 60.);
+        let due = last + period;
+        let bound = due + Duration::from_millis(2);
+        // No waiting for a new packet once the queue has drained.
+        assert_eq!(q.deadline(due, last, true), bound);
+        assert_eq!(q.target, None);
+        assert_eq!(q.deadline(due, last, false), due);
+        // An always-ready receiver cannot starve presentation.
+        assert_eq!(q.deadline(bound, last, true), due);
+        q.boost_until = None;
+        assert_eq!(q.deadline(due, last, true), due);
+        q.boost_until = Some(last + Duration::from_secs(1));
+        q.pacing.fps = 60;
+        assert_eq!(q.deadline(due, last, true), due);
+        q.pacing = Pacing {
+            refresh: 240,
+            smooth: true,
+            ..AUTO
+        };
+        let period = Duration::from_secs_f64(1. / 240.);
+        let due = last + period;
+        assert_eq!(q.deadline(due, last, true), due + period / 4);
+    }
+
+    fn quiet_image() -> Picture {
+        Picture {
+            w: 8,
+            h: 4,
+            decoded: (8, 4),
+            pixels: vec![9; 32 + 16],
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn quiet_repaints_require_an_exact_visible_match_and_never_hide_a_changed_pixel() {
+        let m = Mailbox::default();
+        m.set_statistics(true);
+        m.set_pacing(AUTO);
+        m.0.queue.lock().unwrap().adaptive.quiet = 48;
+        let mut padding = quiet_image();
+        padding.pixels[32] = 42;
+        assert!(m.publish(padding, false));
+        let visible = m.take(Some(quiet_image())).unwrap();
+        assert!(visible.unchanged);
+        assert_eq!(m.presented(), 0);
+        assert_eq!(m.take_stats(), (0, None));
+        let mut different = m.buffer();
+        different.pixels[31] = 12;
+        assert!(m.publish(different, false));
+        let visible = m.take(Some(visible)).unwrap();
+        assert!(!visible.unchanged);
+        assert_eq!(visible.pixels[31], 12);
+        assert_eq!(m.presented(), 1);
+        assert_eq!(m.take_stats(), (1, None));
+        let q = m.0.queue.lock().unwrap();
+        let after = q.compare_after.unwrap();
+        assert!(!q.compare_quiet(after - Duration::from_millis(1)));
+        assert!(q.compare_quiet(after));
+    }
+
+    #[test]
+    fn quiet_optimization_excludes_input_recovery_explicit_rates_and_path_changes() {
+        let m = Mailbox::default();
+        m.set_pacing(AUTO);
+        let check = |force| {
+            assert!(m.publish(
+                Picture {
+                    unchanged: true,
+                    ..quiet_image()
+                },
+                force
+            ));
+            assert!(!m.take(Some(quiet_image())).unwrap().unchanged);
+        };
+        check(false);
+        m.0.queue.lock().unwrap().adaptive.quiet = 48;
+        check(true);
+        assert!(m.publish(quiet_image(), true));
+        assert!(!m.publish(quiet_image(), false));
+        assert!(!m.take(Some(quiet_image())).unwrap().unchanged);
+        m.set_window_state(false, true);
+        check(false);
+        m.set_window_state(true, false);
+        check(false);
+        m.set_window_state(false, false);
+        m.set_pacing(Pacing { fps: 24, ..AUTO });
+        check(false);
+        m.set_pacing(AUTO);
+        m.interact();
+        check(false);
+        for changed in [
+            Picture {
+                direct: true,
+                ..quiet_image()
+            },
+            Picture {
+                gpu: true,
+                ..quiet_image()
+            },
+            Picture {
+                processor: true,
+                ..quiet_image()
+            },
+            Picture {
+                w: 4,
+                h: 8,
+                ..quiet_image()
+            },
+            Picture {
+                decoded: (16, 8),
+                ..quiet_image()
+            },
+            Picture {
+                pixels: vec![9; 31],
+                ..quiet_image()
+            },
+        ] {
+            assert!(!quiet_image().same_image(&changed));
+        }
+    }
+
+    #[test]
+    fn the_first_smaller_frame_releases_the_full_size_spare_even_if_stream_goes_quiet() {
+        let m = Mailbox::default();
+        let mut old = Picture {
+            w: 1320,
+            h: 2868,
+            ..Default::default()
+        };
+        old.prepare_pixels();
+        let mut small = Picture {
+            w: 336,
+            h: 720,
+            ..Default::default()
+        };
+        small.prepare_pixels();
+        assert!(m.publish(small, false));
+        let visible = m.take(Some(old)).unwrap();
+        assert_eq!(m.buffer().pixels.capacity(), 0);
+        assert_eq!(visible.pixels.len(), 336 * 720 + 16);
     }
 
     #[tokio::test]

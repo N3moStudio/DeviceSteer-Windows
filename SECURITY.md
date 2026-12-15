@@ -12,9 +12,13 @@ The viewer stages a new Wi-Fi credential file before replacing the previous file
 
 Hotspot gateway review reads local adapter information on demand. The suggested IP can be a router. Verify your own hotspot before confirming. A directed connection checks the saved pairing. No gateway address is added to settings.
 
-The optional update check contacts the GitHub Releases API over HTTPS. Like any website, GitHub receives the connection's network address. The request includes no phone identifiers or pairing data. Checking on startup is disabled by default. The viewer only opens the fixed project releases page on request. It never installs code from a release response.
+The optional update check contacts the GitHub Releases API over HTTPS. Like any website, GitHub receives the connection's network address. The request includes no phone identifiers or pairing data. Checking on startup is disabled by default.
 
-## Dependency review for Preview 15
+Window positions use a composite digest of the phone and monitor identifiers. Up to 64 layouts are stored locally. Privacy mode covers the visible mirror on application switch. It does not secure recordings, disable sharing, block other capture software or mute the speakers.
+
+Optional update checks validate a public release, a newer version number and the expected GitHub installer asset for this CPU architecture. After confirmation the app hands the download to the browser. It never executes a downloaded installer. Check publisher trust and review the [signing and packaging notes](installer/README.md).
+
+## Dependency review for Preview 16
 
 The [pinned idevice update](https://github.com/jkcoxson/idevice/commit/49e95846aede47a819177fcd51fcfbf92f1087a1) brings in curve25519-dalek 5.1.0. This resolves [RUSTSEC-2026-0620](https://rustsec.org/advisories/RUSTSEC-2026-0620.html). A locally generated Preview 8 pairing record loaded in the updated library with the same identity and matching keys. Physical pairing and reconnect tests remain necessary.
 

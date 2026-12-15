@@ -1,6 +1,15 @@
-# Preview 15 verification
+# Preview 16 verification
 
 Local testing used Linux x86-64, a Windows x64 build under Wine, and Windows cross-compilers. No physical iPhone or Windows laptop was attached. See [GitHub Actions](https://github.com/N3moStudio/DeviceSteer-Windows/actions) for the native Windows jobs for each commit.
+
+## Preview 16 changes
+
+- On Windows, an in-process message test simulates an application switch. It confirms that the privacy cover releases typing, discards touch targets, leaves an existing recording active and consumes the activation click. Test actual screen composition and task switching on a laptop as well.
+- The layout suite exercises Quick, Audio, Connection and update controls. It checks both palettes, ten locales, horizontal and vertical placement, and both expanded and collapsed controls in a 365 × 595 client area. The sample viewer images use synthetic content.
+- Wake tests use a mock stream identity, connection failures and simulated receiver transitions. They check the exact stream, opt-out, input release, matching saved receiver, expired callbacks and bounded Wi-Fi rejoin. A connected Bluetooth receiver cannot confirm the iPhone playback destination.
+- The pacing test advances a simulated clock over four hours at 60 Hz with stalls and periods of quiet, low battery and interaction. It checks deadline bounds and recovery. It does not stream for four hours or establish a leak-free memory profile. Use the [Windows meter](../BUILDING.md#measure-the-viewer-on-windows) on a live phone for that comparison.
+- Additional tests check byte-for-byte comparison of quiet frames, a changed pixel, stale flags and spare storage after a smaller frame. A full-size spare at 1320 × 2868 can hold 14.44 MiB. Releasing a buffer may not immediately reduce Task Manager memory.
+- The installer tests cover missing and extra payloads, invalid hashes, mismatched architecture, incorrect preview numbers and signing failures. SignTool has only been exercised with a simulated provider here. Actual signing requires a release certificate.
 
 ## Preview 15 changes
 
@@ -78,27 +87,27 @@ Motion time runs from the first movement to the last scheduled movement. It excl
 
 | Check | Result |
 | --- | --- |
-| Linux Rust tests | 146 core and 125 viewer tests passed |
-| Windows x64 under Wine | 146 core and 149 viewer tests passed |
+| Linux Rust tests | 147 core and 135 viewer tests passed |
+| Windows x64 under Wine | 147 core and 171 viewer tests passed |
 | ARM64 Windows Clippy | Passed for all targets with warnings denied |
 | Synthetic HEVC | 60 frames passed with 8-bit and 10-bit input, cropping, scaling, flush and buffer guards |
 | Windows x64 decoder DLL under Wine | With software decoding, Direct GPU display returned unavailable. The same 1320 × 2868 visible frame rendered successfully into memory. |
 | AAC-ELD | Left, right and silent fixtures passed |
 | Pairing compatibility | A synthetic pairing serialized by the Preview 8 library was read by the updated library. Its identifier, public key, corresponding signing key and discovery identity matched. |
-| Offline layouts | The renderer generated 15 viewer screens and seven settings views. Minimum-size button tests cover all ten locales. Native menus require Windows. |
+| Offline layouts | The renderer generated 17 viewer screens and ten settings views. Minimum-size button tests cover all ten locales. Native menus require Windows. |
 | Dependency audit | [One unresolved advisory](../SECURITY.md) across 252 lockfile entries. No advisories suppressed. |
 | Publication checks | actionlint passed. Gitleaks found no known secret patterns in the source directory. |
 
 ## Checks to repeat on hardware
 
-1. Install over Preview 14 and verify the selected device and settings survive. Follow the [installer checklist](../installer/README.md) for uninstall tests.
+1. Install over Preview 15 and verify the selected device and settings survive. Follow the [installer checklist](../installer/README.md) for uninstall tests.
 2. In Settings on an unlocked phone, scroll one notch, reverse several times and make a slow two-finger drag. Check for accidental taps, missed movements and motion after release. Repeat over USB and Wi-Fi. In Photos, hold Ctrl and rotate the wheel for a second, then switch away and check that zoom stops.
 3. Use [the measurement procedure](../BUILDING.md#measure-the-viewer-on-windows) for the same static, scrolling, resizing and minimized cases. Compare the default path and **Direct GPU display** at the same resolution. Check the codec label, colors, rotation, rounded corners, keyboard focus and a static screen immediately after restoring.
 4. Wake a saved phone after more than a minute and confirm discovery leaves the viewer idle. Choose Reconnect while the phone is asleep, then unlock it on the same Wi-Fi. Verify that viewing starts without a new code. Repeat with Cancel and confirm viewing stays off.
 5. Test Bluetooth with a working device and an unavailable device. Confirm failed connections preserve the previous audio setting. Test a local video and select the PC as the iPhone media output. Check that recordings finish normally when closing the viewer.
 6. With a local clip playing, enable **Include iPhone audio**, disable speaker duplication and click **Start recording**. Verify the viewer keeps its connection, click **Stop recording**, then play the file and check speech synchronization. If the dot stays amber for six seconds, try **Restart & record** and confirm the next session has automatic recording off. Repeat with a silent clip.
 7. Compare the default GPU decision with both fixed conversion modes under the same load. Check the settings window at laptop and external monitor scaling and make sure keyboard input stays local while it has focus.
-8. Check the **Settings → All tools → Updates** status on Windows with and without network access. Verify startup checking remains off until explicitly enabled.
+8. Check the **Settings → Quick → Updates** status on Windows with and without network access. Verify startup checking remains off until explicitly enabled.
 
 9. During a live session try Full, Fit and Full again at a fixed window size while scrolling. Compare working set and FPS in the Performance tab. Try Smooth, then resize and move to another display. Confirm the entire screen remains visible and a Calculator tap lands correctly.
 10. With both transports ready and USB active, disconnect the cable. Confirm the same phone returns over Wi-Fi, check the transport label and verify that any recording and clipboard sharing stay stopped. Repeat with switching off. Verify that a different phone cannot take over the session.

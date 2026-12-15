@@ -30,9 +30,9 @@ Use Linux x86-64, Bash, stable Rust with Clippy, [LLVM-MinGW UCRT](https://githu
 rustup target add aarch64-pc-windows-gnullvm x86_64-pc-windows-gnullvm
 rustup component add clippy
 bash scripts/build-native-arm64.sh
-python3 scripts/build-installer.py target/DeviceSteer-Preview15-ARM64.zip
+python3 scripts/build-installer.py target/DeviceSteer-Preview16-ARM64.zip
 bash scripts/build-native-x64.sh
-python3 scripts/build-installer.py target/DeviceSteer-Preview15-x64.zip
+python3 scripts/build-installer.py target/DeviceSteer-Preview16-x64.zip
 ```
 
 Each script builds the native EXE and a separate DLL, checks the architecture and collects license texts. The installer builder extracts the finished installer and compares the payload with the original ZIP. See [installer checks](installer/README.md).
@@ -62,6 +62,12 @@ Start one copy of the viewer. In PowerShell, run the read-only measurement scrip
 
 ```powershell
 ./crates/native/Measure-DeviceSteer.ps1 -Scenario Scrolling -Seconds 30
+```
+
+For a real four-hour run, use the following command with one live viewer. The meter samples every 15 seconds for long runs and reports average private commit in the final five minutes minus the first five minutes. A positive difference alone cannot diagnose a leak. Use a consistent workload, connection, window size and power mode. The script never captures phone content.
+
+```powershell
+./crates/native/Measure-DeviceSteer.ps1 -Scenario LongRun -Seconds 14400
 ```
 
 Repeat at the same window size with a static screen and while minimized. Note the connection, decoder and preview size for each measurement. The on-screen p95 delay measures local processing. It excludes capture, network transit and display scanout. For a GPU comparison, keep the same preview size, decoder and frame limit, and record the displayed codec name for each run. Test with Direct GPU display off first, then enable it while stopped and reconnect.

@@ -51,6 +51,7 @@ pub enum Event {
 }
 pub enum Input {
     Presented(Instant),
+    Resume,
     Button(Button),
     Touch(TouchPhase, Option<(f64, f64)>),
     Drag(DragBatch),
@@ -101,9 +102,13 @@ pub fn listen(udid: String, notify: Notify) -> Option<oneshot::Sender<()>> {
                         biased;
                         _ = &mut cancel => return,
                         nearby = watch_wifi(windows, |wait| ds::wifi_answer(&udid,wait)) => {
-                            if nearby.is_ok() {
-                                notify(Event::Nearby(udid.clone()));
-                                return;
+                            match nearby {
+                                Ok(_) => {
+                                    notify(Event::Nearby(udid.clone()));
+                                    return;
+                                }
+                                Err(reason) if requires_action(reason) => return,
+                                Err(_) => {}
                             }
                         }
                     }
@@ -117,10 +122,29 @@ pub fn listen(udid: String, notify: Notify) -> Option<oneshot::Sender<()>> {
     Some(tx)
 }
 
+// A transport change cannot repair a rejected pairing, identity mismatch
+// or missing setup. Only a new explicit request may retry these conditions.
+fn requires_action(reason: ds::ConnectionDiagnostic) -> bool {
+    use ds::ConnectionDiagnostic as D;
+    matches!(
+        reason,
+        D::IdentityMismatch
+            | D::NoPairing
+            | D::PairingWriteFailed
+            | D::PairingIncomplete
+            | D::PairingRejected
+            | D::PairingFailed
+            | D::PairingUnavailable
+            | D::PairingUnreadable
+            | D::SetupRequired
+            | D::UnsupportedOs
+    )
+}
+
 // On resume the Wi-Fi adapter may still be starting. An immediate DNS-SD
 // error should neither end the search nor burn through all attempts at once.
-async fn watch_wifi<T, F: Future<Output = Result<Option<T>>>>(
-    windows: [Duration; 4],
+async fn watch_wifi<T, F: Future<Output = Result<Option<T>>>, const N: usize>(
+    windows: [Duration; N],
     mut find: impl FnMut(Duration) -> F,
 ) -> std::result::Result<T, ds::ConnectionDiagnostic> {
     let mut failure = ds::ConnectionDiagnostic::WifiUnanswered;
@@ -136,12 +160,19 @@ async fn watch_wifi<T, F: Future<Output = Result<Option<T>>>>(
                 .unwrap_or(ds::ConnectionDiagnostic::WifiDiscoveryFailed),
             Err(_) => ds::ConnectionDiagnostic::WifiDiscoveryFailed,
         };
+        if requires_action(failure) {
+            return Err(failure);
+        }
         if tokio::time::Instant::now() < end {
             tokio::time::sleep_until(end).await;
         }
     }
     Err(failure)
 }
+
+// A resolver which fails immediately cannot deliver a late answer. Never
+// leave a rejoined adapter unobserved for the last two minutes of a wait.
+const REJOIN_WINDOWS: [u64; 8] = [5, 10, 15, 30, 30, 30, 30, 30];
 
 pub struct Worker {
     pub input: mpsc::Sender<(usize, usize, Input)>,
@@ -151,11 +182,19 @@ pub struct Worker {
 impl Worker {
     #[cfg(test)]
     pub fn inert() -> Self {
-        Self {
-            input: mpsc::channel(1).0,
-            stop: None,
-            thread: None,
-        }
+        Self::test_channel().0
+    }
+    #[cfg(test)]
+    pub fn test_channel() -> (Self, mpsc::Receiver<(usize, usize, Input)>) {
+        let (input, rx) = mpsc::channel(8);
+        (
+            Self {
+                input,
+                stop: None,
+                thread: None,
+            },
+            rx,
+        )
     }
     pub fn start(job: Job, notify: Notify) -> Self {
         let (tx, rx) = mpsc::channel(128);
@@ -287,6 +326,21 @@ struct PlaybackState {
 struct Resume {
     previous: ds::Transport,
     switch: bool,
+}
+
+// Some Windows adapters report DNS-SD errors while rejoining a network.
+// Give a lost Wi-Fi view the same bounded, cancellable watch as a sleeping
+// saved phone. Keep first-time discovery failures visible immediately.
+fn watch_after_failure(private: bool, route: Option<Resume>, error: &anyhow::Error) -> bool {
+    use ds::ConnectionDiagnostic as D;
+    !private
+        && match D::from_error(error) {
+            Some(D::WifiUnanswered) => true,
+            Some(D::WifiDiscoveryFailed) => {
+                route.is_some_and(|r| r.switch && r.previous == ds::Transport::Wifi)
+            }
+            _ => false,
+        }
 }
 
 // Do not jump between Wi-Fi and USB just because a local presentation path
@@ -425,11 +479,11 @@ async fn run(
                 }
                 // Only a user-requested Watch job can resume viewing. Never
                 // create a pairing or silently change the selected device.
-                Err(e) if address.is_none() && e.is::<ds::WifiUnanswered>() => {
+                Err(e) if watch_after_failure(address.is_some(), resume, &e) => {
                     if !waited_for_wifi {
                         waited_for_wifi = true;
                         notify(Event::WaitingWifi);
-                        let windows = [5, 15, 40, 120].map(Duration::from_secs);
+                        let windows = REJOIN_WINDOWS.map(Duration::from_secs);
                         let seen = tokio::select! {
                             biased;
                             _ = &mut cancel => return Ok(()),
@@ -441,13 +495,18 @@ async fn run(
                                 returning = Some(answer);
                                 continue;
                             }
+                            Err(reason) if requires_action(reason) => return Err(reason.into()),
                             Err(reason) => {
                                 notify(Event::Offline(id, reason));
                                 return Ok(());
                             }
                         }
                     }
-                    notify(Event::Offline(id, ds::ConnectionDiagnostic::WifiUnanswered));
+                    notify(Event::Offline(
+                        id,
+                        ds::ConnectionDiagnostic::from_error(&e)
+                            .unwrap_or(ds::ConnectionDiagnostic::WifiUnanswered),
+                    ));
                     return Ok(());
                 }
                 Err(e) => Err(e),
@@ -471,6 +530,9 @@ async fn run(
                     restart_recording = Some(*audio);
                     Some(Duration::ZERO)
                 }
+                Err(e) if ds::ConnectionDiagnostic::from_error(e).is_some_and(requires_action) => {
+                    None
+                }
                 Err(e) => retries.after_failure(
                     started.elapsed(),
                     state.presented.map(|at| at.elapsed()),
@@ -488,10 +550,10 @@ async fn run(
                 let _ = timeout(Duration::from_secs(3), controller.close()).await;
             }
             let Some(delay) = delay else {
-                if outcome
-                    .as_ref()
-                    .is_err_and(|e| e.is::<ds::WifiUnanswered>())
-                {
+                if outcome.as_ref().is_err_and(|e| {
+                    ds::ConnectionDiagnostic::from_error(e)
+                        == Some(ds::ConnectionDiagnostic::WifiUnanswered)
+                }) {
                     notify(Event::Offline(id, ds::ConnectionDiagnostic::WifiUnanswered));
                     return Ok(());
                 }
@@ -783,6 +845,25 @@ async fn suspend(
     detach(c).await
 }
 
+// A still iPhone may send no pictures for a long time. Probe the existing
+// media control channel once on wake and ask for a fresh frame. A healthy
+// session keeps its recorder. A failed probe follows the normal close and
+// verified reconnect path, without starting a new recording or clipboard sync.
+async fn check_after_wake(c: &mut Controller, stream: &FrameStream) -> Result<()> {
+    let media = c.media_mut().context("Media session ended during sleep")?;
+    let active = timeout(Duration::from_secs(3), media.video_active())
+        .await
+        .context("No response from the iPhone after sleep")??;
+    if !active {
+        bail!("The iPhone stopped streaming during sleep");
+    }
+    if let Some(ssrc) = stream.ssrc() {
+        // A phone can ignore refresh requests while showing a static image.
+        let _ = timeout(Duration::from_millis(300), media.request_keyframe(ssrc)).await;
+    }
+    Ok(())
+}
+
 impl Input {
     // Presentation acknowledges the same video stream across a rotation or
     // lock. Release commands must still unwind contacts from the old view.
@@ -1050,6 +1131,10 @@ async fn watch(
                         state.presented.get_or_insert_with(Instant::now);
                         startup = None;
                         recovery.displayed = Some(at);
+                    } else if matches!(cmd, Input::Resume) {
+                        if options.failover && state.presented.is_some() && recovery.deadline.is_none() {
+                            check_after_wake(c, &stream).await?;
+                        }
                     } else {
                         let wake = matches!(cmd, Input::Button(Button::Lock | Button::Home | Button::VolumeUp | Button::VolumeDown));
                         if !cmd.cleanup() && (recovery.deadline.is_some() || (startup.is_some() && !wake) || (locked && !wake)) {
@@ -1062,7 +1147,7 @@ async fn watch(
                             c.touch(Up, None).await?;
                         }
                         match cmd {
-                            Input::Presented(_) | Input::Zoom(_) => unreachable!(),
+                            Input::Presented(_) | Input::Resume | Input::Zoom(_) => unreachable!(),
                             Input::RightUp(point) => {
                                 // Button-up can arrive before the next sampled move.
                                 // A stale release still cleans up, without old coordinates.
@@ -1184,6 +1269,7 @@ mod tests {
         assert!(!tap.current(0, 1));
         assert!(!Input::Button(Button::Home).current(0, 2));
         assert!(!Input::Capture(Command::Send).current(0, 2));
+        assert!(!Input::Resume.current(0, 2));
         assert!(Input::Capture(Command::Sync(false)).current(0, 1));
         assert!(Input::Release.current(0, 1));
         assert!(Input::Detach.current(0, 2));
@@ -1204,6 +1290,7 @@ mod tests {
         }
         for input in [
             Input::Audio(true),
+            Input::Resume,
             Input::Dim(true),
             Input::Switcher,
             Input::Capture(Command::Sync(true)),
@@ -1214,6 +1301,67 @@ mod tests {
             Input::Zoom(ZoomBatch::default()),
         ] {
             assert!(!input.allowed_during_recovery());
+        }
+    }
+
+    #[test]
+    fn a_rejoining_adapter_gets_a_bounded_search_only_for_the_active_wifi_route() {
+        use ds::{ConnectionDiagnostic as D, Transport};
+        assert_eq!(REJOIN_WINDOWS.iter().sum::<u64>(), 180);
+        assert!(REJOIN_WINDOWS.into_iter().all(|s| (1..=30).contains(&s)));
+        let wifi = Resume {
+            previous: Transport::Wifi,
+            switch: true,
+        };
+        let error = anyhow::Error::new(D::WifiDiscoveryFailed).context("adapter not ready");
+        assert!(watch_after_failure(false, Some(wifi), &error));
+        assert!(!watch_after_failure(true, Some(wifi), &error));
+        assert!(!watch_after_failure(false, None, &error));
+        assert!(!watch_after_failure(
+            false,
+            Some(Resume {
+                switch: false,
+                ..wifi
+            }),
+            &error
+        ));
+        assert!(!watch_after_failure(
+            false,
+            Some(Resume {
+                previous: Transport::Usb,
+                ..wifi
+            }),
+            &error
+        ));
+        let unanswered = anyhow::Error::new(ds::WifiUnanswered);
+        assert!(watch_after_failure(false, None, &unanswered));
+        assert!(!watch_after_failure(true, None, &unanswered));
+        let rejected = unanswered.context(D::PairingRejected);
+        assert!(!watch_after_failure(false, Some(wifi), &rejected));
+        for reason in [D::SetupRequired, D::PairingRejected, D::IdentityMismatch] {
+            assert!(!watch_after_failure(false, Some(wifi), &reason.into()));
+        }
+    }
+
+    #[tokio::test]
+    async fn discovery_does_not_keep_trying_after_pairing_changes() {
+        use ds::ConnectionDiagnostic as D;
+        for reason in [
+            D::PairingUnreadable,
+            D::PairingRejected,
+            D::IdentityMismatch,
+            D::NoPairing,
+        ] {
+            let mut calls = 0;
+            let answer = watch_wifi([Duration::from_millis(5); 4], |_| {
+                calls += 1;
+                std::future::ready(Err::<Option<u8>, _>(
+                    anyhow::Error::new(reason).context("opening saved phone"),
+                ))
+            })
+            .await;
+            assert_eq!(answer, Err(reason));
+            assert_eq!(calls, 1);
         }
     }
 

@@ -4,6 +4,8 @@ use serde_json::{Value, json};
 
 #[derive(Clone, Copy)]
 pub struct Preferences {
+    pub privacy: bool,
+    pub theme: Theme,
     pub wifi: bool,
     pub failover: bool,
     pub fit: bool,
@@ -30,6 +32,28 @@ pub struct Preferences {
     pub hidden: bool,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Theme {
+    System,
+    Light,
+    Dark,
+}
+impl Theme {
+    pub fn light(self, system: bool) -> bool {
+        match self {
+            Self::System => system,
+            Self::Dark => false,
+            Self::Light => true,
+        }
+    }
+    fn name(self) -> &'static str {
+        match self {
+            Self::System => "system",
+            Self::Light => "light",
+            Self::Dark => "dark",
+        }
+    }
+}
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Output {
     Laptop,
@@ -63,6 +87,12 @@ impl Preferences {
     pub fn read(v: &Value) -> Self {
         let flag = |k: &str| v[k].as_bool().unwrap_or(false);
         Self {
+            privacy: flag("privacy"),
+            theme: match v["theme"].as_str() {
+                Some("light") => Theme::Light,
+                Some("dark") => Theme::Dark,
+                _ => Theme::System,
+            },
             wifi: v["wifi"].as_bool().unwrap_or(true),
             failover: v["failover"].as_bool().unwrap_or(true),
             fit: flag("fit_window"),
@@ -113,7 +143,7 @@ impl Preferences {
         }
     }
     pub fn write(&self, window: Value) -> Value {
-        json!({"window":window, "stop_minimized":self.stop_minimized, "wifi":self.wifi, "auto_record":self.auto, "speaker_mode":self.output().name(),
+        json!({"window":window,"privacy":self.privacy,"theme":self.theme.name(), "stop_minimized":self.stop_minimized, "wifi":self.wifi, "auto_record":self.auto, "speaker_mode":self.output().name(),
             "fit_window":self.fit,"smooth":self.smooth,"battery_cap":self.battery_cap,"failover":self.failover,
             "tray":self.tray,"shortcuts":self.shortcuts.write(),"record_audio":self.record_audio,"tune_gpu":self.tune_gpu,
             "processor":self.processor,"direct_gpu":self.direct,"stats":self.stats,"side":self.side,"hidden":self.hidden,
@@ -125,6 +155,16 @@ impl Preferences {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn privacy_is_opt_in_and_theme_follows_windows_unless_overridden() {
+        let mut p = Preferences::read(&Value::Null);
+        assert!(!p.privacy && p.theme.light(true) && !p.theme.light(false));
+        p.theme = Theme::Light;
+        p.privacy = true;
+        let restored = Preferences::read(&p.write(Value::Null));
+        assert!(restored.privacy && restored.theme.light(false));
+        assert!(!Theme::Dark.light(true));
+    }
     #[test]
     fn direct_display_is_separate_from_older_scaling_preference() {
         let mut p = Preferences::read(&json!({"processor":true}));

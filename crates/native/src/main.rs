@@ -427,6 +427,69 @@ mod tests {
         }
     }
     #[test]
+    fn quality_uses_loss_and_jitter_independently_of_idle_fps() {
+        let mut u = demo();
+        u.mode = Mode::Live;
+        let mut q = devicesteer_core::StreamQuality {
+            fps: 0.5,
+            lost: 0,
+            jitter_ms: Some(3.),
+            window_secs: 4.,
+        };
+        assert_eq!(u.link_health(), ("Waiting", false));
+        u.quality = Some(q);
+        assert_eq!(u.link_health(), ("Stable", false));
+        q.jitter_ms = Some(24.);
+        u.quality = Some(q);
+        assert_eq!(u.link_health(), ("Uneven", true));
+        q.lost = 1;
+        u.quality = Some(q);
+        assert_eq!(u.link_health(), ("Packet loss", true));
+        u.paused = true;
+        assert_eq!(u.link_health(), ("Recovering", true));
+    }
+    #[test]
+    fn quick_access_survives_both_themes_and_the_smallest_window() {
+        let mut u = demo();
+        u.mode = Mode::Live;
+        u.output_status = "BT disconnected";
+        u.details = true;
+        u.stats = "CPU 1%".into();
+        u.exported = Some("sample.png".into());
+        let mut previous = None;
+        for light in [false, true] {
+            crate::draw::set_light(light);
+            for locale in [
+                "en", "it", "es", "de", "fr", "pt-BR", "ja", "ko", "zh-Hant", "zh-Hans",
+            ] {
+                let lang = Catalog::load(locale);
+                for side in [true, false] {
+                    for expanded in [true, false] {
+                        u.side = side;
+                        u.expanded = expanded;
+                        let mut c = Canvas::new(365, 595, 1.);
+                        let view = u.render(&mut c, &lang);
+                        let screen = view.screen.unwrap();
+                        for id in [Action::Quick, Action::LinkPanel, Action::AudioPanel] {
+                            let (b, _) = view.targets.iter().find(|(_, a)| *a == id).unwrap();
+                            assert_eq!(view.hit(b.0 + b.2 / 2., b.1 + b.3 / 2.), Some(id));
+                            assert!(b.0 >= 0. && b.0 + b.2 <= 365. && b.1 + b.3 < screen.1);
+                        }
+                        if locale == "en" && !side && !expanded {
+                            let px = c.p.pixels()[0];
+                            if let Some(old) = previous {
+                                assert_ne!(old, px);
+                            }
+                            previous = Some(px);
+                        }
+                    }
+                }
+            }
+        }
+        crate::draw::set_light(false);
+    }
+
+    #[test]
     fn stale_record_clicks_and_unavailable_phone_actions_are_ignored() {
         use Action::*;
         let mut u = demo();

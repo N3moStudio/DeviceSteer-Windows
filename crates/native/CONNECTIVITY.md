@@ -18,6 +18,10 @@ Wi-Fi needs an existing DeviceSteer pairing and a reachable phone. The viewer ca
 notice a reconnected cable while waiting for that phone. Recovery may interrupt viewing.
 No automatic switching occurs during a healthy stream or a private address session.
 Check the transport after recovery and restart any recording and clipboard sync you need.
+If a live PC wakes with switching enabled, the viewer asks the existing media session for
+its video stream identity and requests a fresh frame. A failed check can trigger recovery
+to the same verified phone. An idle viewer only resumes discovery. Authentication or
+setup failures require your attention. Sleeping or locked phones may still need unlocking.
 
 **Prefer Wi-Fi** controls the first connection. It cannot create a Wi-Fi pairing or keep both
 transports streaming at once. The Connection tab shows recent incoming video rate, packet
@@ -75,6 +79,6 @@ Use the matching ARM64 or x64 build on your own compatible host. Pair that PC lo
 
 ## How this compares with a Mac
 
-[Apple iPhone Mirroring](https://support.apple.com/en-us/120421) also requires a nearby iPhone for live control. It keeps the phone locked, routes audio and integrates notifications, the clipboard and supported file transfers. Notifications can reach the Mac from farther away. Windows Preview 15 uses developer services, requires Developer Mode and provides local screen control, optional PC sound, text and image clipboard transfer and session recording. For file transfers, drop local files on the viewer or drag an exported clipboard item into Explorer. Other files and Windows notifications can use Microsoft Phone Link on a nearby PC. See START HERE.txt for setup. Arbitrary items inside a mirrored iPhone app cannot be dragged straight into Explorer.
+[Apple iPhone Mirroring](https://support.apple.com/en-us/120421) also requires a nearby iPhone for live control. It keeps the phone locked, routes audio and integrates notifications, the clipboard and supported file transfers. Notifications can reach the Mac from farther away. Windows Preview 16 uses developer services, requires Developer Mode and provides local screen control, optional PC sound, text and image clipboard transfer and session recording. For file transfers, drop local files on the viewer or drag an exported clipboard item into Explorer. Other files and Windows notifications can use Microsoft Phone Link on a nearby PC. See START HERE.txt for setup. Arbitrary items inside a mirrored iPhone app cannot be dragged straight into Explorer.
 
 **Dim iPhone screen** sends six brightness decreases. Turning it off or closing normally attempts the same number of increases. iOS auto-brightness, a minimum level and connection loss can affect the result. Dimming does not lock or secure the physical display.

@@ -2,7 +2,7 @@
 
 Mirror a paired iPhone in a resizable Windows window and control it with a mouse, trackpad or keyboard. The viewer is written in Rust and uses Win32. Native builds are available for Windows 11 on Arm and for Intel or AMD PCs.
 
-**Preview 15** is an independent, community-maintained adaptation of [DeviceSteer by Sunghyun Kim](https://github.com/sunghyun-k/devicesteer/tree/5faf52bcc319f999dbe7baa90d6944480d476c94). The Windows viewer, installer and release process in this repository are separate from the original project. This preview is unaffiliated with Apple and the upstream project.
+**Preview 16** is an independent, community-maintained adaptation of [DeviceSteer by Sunghyun Kim](https://github.com/sunghyun-k/devicesteer/tree/5faf52bcc319f999dbe7baa90d6944480d476c94). The Windows viewer, installer and release process in this repository are separate from the original project. This preview is unaffiliated with Apple and the upstream project.
 
 <p>
   <img src="docs/images/viewer.png" width="265" alt="Compact viewer with a synthetic Calculator screen and phone controls">
@@ -12,7 +12,22 @@ Mirror a paired iPhone in a resizable Windows window and control it with a mouse
 
 *These examples use the viewer's offline renderer and sample data.*
 
-## New in Preview 15
+## New in Preview 16
+
+- Click **Quick settings** below the viewer title to change speaker preference, preview size, frame limit, appearance, pinning or privacy mode. Click the signal or audio label to see details.
+- **Privacy mode** covers the mirror when you switch apps. Audio, clipboard sync and recording can continue. The viewer remembers full and phone-only layouts per phone and monitor.
+- A live view can recheck its stream after sleep and recover the same trusted connection. **Receiver open** describes the PC Bluetooth receiver. Check the iPhone media output to confirm where audio plays.
+- **Settings → Quick → Updates** offers optional startup checks and asks before opening an architecture-specific installer download. It requires a public GitHub Release. Preview builds remain unsigned unless a maintainer signs them.
+- Auto can skip identical quiet frames. A smaller preview now discards oversized spare image storage sooner. [Test scope and hardware checklist](docs/VERIFICATION.md).
+
+<p>
+  <img src="docs/images/quick.png" width="355" alt="Quick settings in light mode with Windows appearance selected">
+  <img src="docs/images/connection.png" width="355" alt="Connection diagnostics with sample local delay, jitter and packet loss">
+</p>
+
+*The panels use illustrative data.*
+
+## Viewer controls
 
 - Click **Apps** for App Switcher, **Controls** for Control Center or **Alerts** for Notification Center. Use **More** for volume, sleep, typing, phone-only mode and toolbar position.
 - Hover at the top of the phone-only window and click **Full viewer**. You can also right-click the DeviceSteer tray icon and choose **Show full viewer**.

@@ -86,6 +86,9 @@ pub struct Direct {
     corners: CompositionRoundedRectangleGeometry,
 }
 impl Direct {
+    pub fn visible(&self, on: bool) -> Result<()> {
+        self.sprite.SetIsVisible(on)
+    }
     pub fn place(&self, rect: Box2, display: &Display, scale: f32, floating: bool) -> Result<()> {
         let (x, y, w, h, angle) = placement(rect, display.rotation);
         let size = Vector2 {
@@ -126,7 +129,7 @@ impl Layer {
         let target = unsafe { interop.CreateDesktopWindowTarget(hwnd, true) }?;
         Ok(Self { target, compositor })
     }
-    pub fn attach(&self, chain: &IDXGISwapChain1) -> Result<Direct> {
+    pub fn attach(&self, chain: &IDXGISwapChain1, visible: bool) -> Result<Direct> {
         let interop: ICompositorInterop = self.compositor.cast()?;
         // The decoder transferred an owned, free-threaded DXGI reference.
         let surface = unsafe { interop.CreateCompositionSurfaceForSwapChain(chain)? };
@@ -136,6 +139,7 @@ impl Layer {
         sprite.SetBrush(&brush)?;
         let corners = self.compositor.CreateRoundedRectangleGeometry()?;
         sprite.SetClip(&self.compositor.CreateGeometricClipWithGeometry(&corners)?)?;
+        sprite.SetIsVisible(visible)?;
         self.target.SetRoot(&sprite)?;
         Ok(Direct {
             target: self.target.clone(),
@@ -143,7 +147,7 @@ impl Layer {
             corners,
         })
     }
-    pub fn play(&self, start: Start, notify: Notify) -> Result<Video> {
+    pub fn play(&self, start: Start, notify: Notify, visible: bool) -> Result<Video> {
         let (w, h) = start.coded;
         let props = VideoEncodingProperties::CreateHevc()?;
         props.SetWidth(w)?;
@@ -216,6 +220,7 @@ impl Layer {
             clip,
             coded: (w, h),
         };
+        video.sprite.SetIsVisible(visible)?;
         self.target.SetRoot(&video.sprite)?;
         video.player.SetSource(&video.source)?;
         video.player.Play()?;
@@ -232,6 +237,9 @@ pub struct Video {
     coded: (u32, u32),
 }
 impl Video {
+    pub fn visible(&self, on: bool) -> Result<()> {
+        self.sprite.SetIsVisible(on)
+    }
     pub fn place(&self, rect: Box2, display: &Display, scale: f32) -> Result<()> {
         let (x, y, w, h, angle) = placement(rect, display.rotation);
         let (pw, ph) = display.picture_px(self.coded);

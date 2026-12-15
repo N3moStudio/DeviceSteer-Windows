@@ -1,25 +1,44 @@
-# DeviceSteer Native · Preview 15 · Windows 11 ARM64 and x64
+# DeviceSteer Native · Preview 16 · Windows 11 ARM64 and x64
 
 ## Install or update
 
 Close all copies of DeviceSteer. Choose one package. The viewer can reuse your existing DeviceSteer Wi-Fi pairing on the same Windows account.
 
-- **ARM64 setup for Windows on Arm** — Run `DeviceSteer-Preview15-Setup-ARM64.exe`, then open DeviceSteer from Start.
-- **x64 setup for Intel and AMD** — Run `DeviceSteer-Preview15-Setup-x64.exe`.
+- **ARM64 setup for Windows on Arm** — Run `DeviceSteer-Preview16-Setup-ARM64.exe`, then open DeviceSteer from Start.
+- **x64 setup for Intel and AMD** — Run `DeviceSteer-Preview16-Setup-x64.exe`.
 
   Both installers update the app for your Windows account in
   `%LOCALAPPDATA%\Programs\DeviceSteer`. For future updates, close the app and run the new Setup.
-- **Portable ZIP** — Use Extract All on `DeviceSteer-Preview15-ARM64.zip` in a new folder on ARM64.
-  Use `DeviceSteer-Preview15-x64.zip` on an Intel or AMD PC.
+- **Portable ZIP** — Use Extract All on `DeviceSteer-Preview16-ARM64.zip` in a new folder on ARM64.
+  Use `DeviceSteer-Preview16-x64.zip` on an Intel or AMD PC.
   Run `devicesteer-native.exe` with its matching `DeviceSteerHEVC.dll` beside it.
 
-Check that the title says Preview 15. This prototype is unsigned. Keep Windows protections enabled.
+Check that the title says Preview 16. This prototype is unsigned. Keep Windows protections enabled.
 
-**Settings → All tools → Updates → Check for updates** asks GitHub for the latest published release and
-looks for a newer preview installer for this build's architecture. **Check GitHub on startup**
-is optional and off by default. You can review the result under **Updates** and open the
-project's releases page. Source changes and prereleases do not trigger a notification.
-The app never downloads or runs an installer by itself.
+**Settings → Quick → Updates** checks GitHub for a newer public release with the matching
+Windows installer. **Check for updates on startup** is off by default. The automatic prompt
+waits for the idle viewer. Choose **Get installer** or confirm the prompt to open a browser
+download. Close DeviceSteer before running Setup yourself. Downloads never run automatically.
+Source commits, draft releases and prereleases do not trigger notifications.
+
+## Quick settings
+
+While viewing, click the three sections below the title to open **Connection**, **Audio**
+or **Quick settings**. Click **Settings → Quick** to reach the same controls in either layout.
+
+- **Play audio on** changes the requested output. Choose **Audio setup** to pair Bluetooth.
+  **Receiver open** confirms Windows opened a Bluetooth receiver. Check where iOS actually
+  sends the audio in Control Center. Only **Both** has a meter for the copied audio signal.
+- **Full** preserves incoming resolution. **Fit** reduces preview storage in a small window.
+  **Auto** adjusts the frame rate to activity. A fixed limit takes precedence.
+- **Windows** follows the system app color. Choose **Light** or **Dark** to override it.
+- **Privacy mode** hides the mirror when you switch applications. The first click back
+  activates the viewer without tapping the iPhone. This is a visual cover only. Audio,
+  recording and clipboard sync can continue, and the cover cannot prevent screen capture.
+  Choose **Stop viewing** to end the connection.
+- The viewer remembers normal and phone-only bounds for each iPhone and monitor.
+  A monitor change or different Windows scaling can move or resize the restored window.
+  The pin setting applies across phones.
 
 ## Connect and check the picture
 
@@ -72,6 +91,15 @@ and clipboard sync yourself. Turn off switching under **Settings → Connection*
 over the most recent sample. Jitter measures the average difference between frame spacing at
 the sender and at the receiver. The last sample can remain visible on a static screen.
 Compare incoming FPS with **Settings → Performance** to distinguish a quiet phone from a busy viewer.
+**Packet loss** flags missing sequence numbers. **Uneven** flags at least 20 ms of average
+frame jitter. **Waiting** means there is no recent timing sample. A still screen can be healthy
+even at very low FPS. **Local p95** is the recent 95th percentile of the PC processing delay.
+**Skipped** counts local skips including rate limiting. Neither measures network round-trip time.
+
+With **Switch on disconnect** on, waking the PC during a live session checks that the same
+video stream is still active and asks for a fresh frame. If the link fails, recovery can wait
+up to three minutes for that paired iPhone to reappear on Wi-Fi. Stop or cancel at any time.
+Waking an idle viewer only restarts discovery.
 
 ## Window and controls
 
@@ -190,8 +218,9 @@ The picture can still travel over USB or Wi-Fi. Keep Bluetooth on for both devic
 4. On later connections, Laptop mode tries the last successful Bluetooth device only
    when its saved fingerprint and the mirrored iPhone fingerprint both match. A missing
    device or timeout gets one automatic retry. Use **Retry saved iPhone** for another
-   attempt or **Choose iPhone…** if pairing changed. After an established link closes,
-   the viewer leaves the choice to you so it will not take audio back from headphones.
+   attempt or **Choose iPhone…** if pairing changed. If an open receiver drops during
+   sleep or just after wake, the viewer can retry the same receiver once. Other established
+   disconnects wait for your choice, so you can switch to headphones.
 
 Choose **iPhone** to close the viewer’s receiver and stop copying sound on Windows.
 To forget a selection, disconnect the receiver and use **Choose iPhone… → Forget
@@ -257,6 +286,10 @@ You can turn off audio duplication, clipboard sync or dimming during recovery. N
 recordings and phone controls remain unavailable until the video recovers.
 
 ## Picture quality and battery
+
+On quiet screens, Auto can reuse identical software preview frames and skip repeated
+rotations and drawing. Changing to a smaller size releases oversized spare storage at
+the first smaller frame. The Windows allocator decides when process memory falls.
 
 Change the preview size, frame limit and preset in **Settings → Performance** even while live.
 Use the default **D3D11 / CPU** decoder to access all options. Stop viewing before changing
@@ -345,5 +378,5 @@ Settings are in `%LOCALAPPDATA%\local.devicesteer.viewer\preview-settings.json`.
 folder private because it also holds pairing data. Uninstalling via Windows Settings →
 Apps → Installed apps leaves settings, pairings and captures in place.
 
-See `DeviceSteer-Preview15-Source.zip` for source and build scripts and `Licenses\FFmpeg.txt`
+See `DeviceSteer-Preview16-Source.zip` for source and build scripts and `Licenses\FFmpeg.txt`
 for library licensing and rebuild instructions.

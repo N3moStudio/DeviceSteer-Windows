@@ -1,0 +1,526 @@
+//! A single HWND switches between the normal viewer and a borderless phone.
+//! Win32 sends nested messages synchronously during style, region and placement
+//! changes. Copy state out of the Cell before calling Win32, independently of App.
+use serde_json::{Value, json};
+use std::cell::Cell;
+use windows::Win32::{
+    Foundation::*,
+    Graphics::Gdi::*,
+    UI::{HiDpi::GetDpiForWindow, Input::KeyboardAndMouse::*, WindowsAndMessaging::*},
+};
+
+#[derive(Clone, Copy)]
+struct Floating {
+    placement: WINDOWPLACEMENT,
+    style: i32,
+    ratio: f32,
+    region_size: (i32, i32),
+}
+
+thread_local! {
+    static FLOAT: Cell<Option<Floating>> = const { Cell::new(None) };
+    static COMPACT: Cell<Option<RECT>> = const { Cell::new(None) };
+    static MAXIMIZED: Cell<bool> = const { Cell::new(false) };
+}
+
+pub fn active() -> bool {
+    FLOAT.get().is_some()
+}
+
+fn bounds(hwnd: HWND) -> Option<RECT> {
+    let mut r = RECT::default();
+    unsafe { GetWindowRect(hwnd, &mut r) }.ok()?;
+    Some(r)
+}
+
+fn placement(hwnd: HWND) -> Option<WINDOWPLACEMENT> {
+    let mut p = WINDOWPLACEMENT {
+        length: size_of::<WINDOWPLACEMENT>() as u32,
+        ..Default::default()
+    };
+    unsafe { GetWindowPlacement(hwnd, &mut p) }.ok()?;
+    Some(p)
+}
+
+fn monitor_info(r: &RECT) -> Option<MONITORINFO> {
+    let mut info = MONITORINFO {
+        cbSize: size_of::<MONITORINFO>() as u32,
+        ..Default::default()
+    };
+    unsafe {
+        let monitor = MonitorFromRect(r, MONITOR_DEFAULTTONEAREST);
+        GetMonitorInfoW(monitor, &mut info)
+            .as_bool()
+            .then_some(info)
+    }
+}
+
+fn work_area(r: &RECT) -> RECT {
+    monitor_info(r).map_or(*r, |info| info.rcWork)
+}
+
+fn read_rect(value: &Value) -> Option<RECT> {
+    // Win32's virtual screen coordinates fit signed 16-bit values. Reject
+    // malformed settings before doing arithmetic or passing them to USER32.
+    let [left, top, right, bottom] = serde_json::from_value::<[i16; 4]>(value.clone()).ok()?;
+    (right > left && bottom > top).then_some(RECT {
+        left: left.into(),
+        top: top.into(),
+        right: right.into(),
+        bottom: bottom.into(),
+    })
+}
+
+fn normal_rect(r: RECT, monitor: MONITORINFO) -> RECT {
+    // WINDOWPLACEMENT uses workspace coordinates for our overlapped window.
+    // A taskbar on the top or left changes the origin of screen coordinates.
+    let area = monitor.rcWork;
+    let origin = monitor.rcMonitor;
+    let max_w = area.right - area.left;
+    let max_h = area.bottom - area.top;
+    let w = (r.right - r.left).min(max_w);
+    let h = (r.bottom - r.top).min(max_h);
+    let left = r.left.clamp(origin.left, origin.left + max_w - w);
+    let top = r.top.clamp(origin.top, origin.top + max_h - h);
+    RECT {
+        left,
+        top,
+        right: left + w,
+        bottom: top + h,
+    }
+}
+
+// The same HWND owns both views. Never repin just because the user changed
+// layouts. Earlier releases saved two implicit default-on flags, so only an
+// explicit choice in this version opts the window into staying on top.
+fn saved_pin(settings: &Value) -> bool {
+    settings["alwaysOnTop"] == true
+}
+
+pub fn load(hwnd: HWND, settings: &Value) {
+    COMPACT.set(read_rect(&settings["compact"]));
+    set_pinned(hwnd, saved_pin(settings));
+    if let Some(r) = read_rect(&settings["normal"])
+        && let Some(monitor) = monitor_info(&r)
+        && let Some(mut p) = placement(hwnd)
+    {
+        p.rcNormalPosition = normal_rect(r, monitor);
+        p.showCmd = if settings["maximized"] == true {
+            SW_SHOWMAXIMIZED
+        } else {
+            SW_SHOWNORMAL
+        }
+        .0 as u32;
+        unsafe {
+            let _ = SetWindowPlacement(hwnd, &p);
+        }
+    }
+}
+
+pub fn save(hwnd: HWND) -> Value {
+    let normal = FLOAT.get().map(|f| f.placement).or_else(|| placement(hwnd));
+    let coords = |r: RECT| [r.left, r.top, r.right, r.bottom];
+    json!({
+        "normal": normal.map(|p| coords(p.rcNormalPosition)),
+        "maximized": normal.is_some_and(|p| p.showCmd == SW_SHOWMAXIMIZED.0 as u32
+            || (p.showCmd == SW_SHOWMINIMIZED.0 as u32 && MAXIMIZED.get())),
+        "compact": COMPACT.get().map(coords),
+        "alwaysOnTop": pinned(hwnd),
+    })
+}
+
+fn dpi_scale(hwnd: HWND) -> f32 {
+    (unsafe { GetDpiForWindow(hwnd) } as f32 / 96.).max(1.)
+}
+
+pub fn pinned(hwnd: HWND) -> bool {
+    unsafe { GetWindowLongW(hwnd, GWL_EXSTYLE) as u32 & WS_EX_TOPMOST.0 != 0 }
+}
+
+pub fn set_pinned(hwnd: HWND, on: bool) {
+    if on == pinned(hwnd) {
+        return;
+    }
+    unsafe {
+        let order = if on { HWND_TOPMOST } else { HWND_NOTOPMOST };
+        let _ = SetWindowPos(
+            hwnd,
+            Some(order),
+            0,
+            0,
+            0,
+            0,
+            SWP_NOACTIVATE | SWP_NOMOVE | SWP_NOSIZE,
+        );
+    }
+}
+
+// Round the short side last, keeping both orientations within the monitor.
+fn dimensions(ratio: f32, height: f32) -> (i32, i32) {
+    if ratio > 1. {
+        let w = (height * ratio).round() as i32;
+        (w, (w as f32 / ratio).round() as i32)
+    } else {
+        let h = height.round() as i32;
+        ((h as f32 * ratio).round() as i32, h)
+    }
+}
+
+fn minimum_height(ratio: f32, scale: f32) -> f32 {
+    scale * 90_f32.max(140. / ratio)
+}
+
+fn maximum_height(work: RECT, ratio: f32) -> f32 {
+    ((work.right - work.left) as f32 / ratio).min((work.bottom - work.top) as f32)
+}
+
+// Retain the user's long side and center across rotation and F11. Center on
+// first use or when the original monitor has been disconnected.
+fn compact_rect(ratio: f32, reference: Option<RECT>, work: RECT, scale: f32) -> RECT {
+    let max_h = maximum_height(work, ratio);
+    let preferred = reference.map_or(max_h * 0.88, |r| {
+        (r.right - r.left).max(r.bottom - r.top) as f32 / ratio.max(1.)
+    });
+    let anchor = reference
+        .filter(|r| {
+            r.left < work.right && r.right > work.left && r.top < work.bottom && r.bottom > work.top
+        })
+        .unwrap_or(work);
+    let (w, h) = dimensions(
+        ratio,
+        preferred.max(minimum_height(ratio, scale)).min(max_h),
+    );
+    let left = ((anchor.left + anchor.right - w) / 2)
+        .max(work.left)
+        .min(work.right - w);
+    let top = ((anchor.top + anchor.bottom - h) / 2)
+        .max(work.top)
+        .min(work.bottom - h);
+    RECT {
+        left,
+        top,
+        right: left + w,
+        bottom: top + h,
+    }
+}
+
+fn place(hwnd: HWND, ratio: f32, reference: RECT, entering: bool, scale: f32) -> bool {
+    let saved = if entering {
+        COMPACT.get()
+    } else {
+        Some(reference)
+    };
+    let work = work_area(saved.as_ref().unwrap_or(&reference));
+    let r = compact_rect(ratio, saved, work, scale);
+    let mut flags = SWP_NOACTIVATE | SWP_NOZORDER;
+    if entering {
+        flags |= SWP_FRAMECHANGED;
+    }
+    unsafe {
+        SetWindowPos(
+            hwnd,
+            None,
+            r.left,
+            r.top,
+            r.right - r.left,
+            r.bottom - r.top,
+            flags,
+        )
+        .is_ok()
+    }
+}
+
+pub fn toggle(hwnd: HWND, aspect: f32) {
+    if active() {
+        restore(hwnd);
+        return;
+    }
+    let Some(original) = bounds(hwnd) else { return };
+    let Some(placement) = placement(hwnd) else {
+        return;
+    };
+    unsafe {
+        if IsIconic(hwnd).as_bool() {
+            return;
+        }
+        let scale = dpi_scale(hwnd);
+        if IsZoomed(hwnd).as_bool() {
+            let _ = ShowWindow(hwnd, SW_RESTORE);
+        }
+        let style = GetWindowLongW(hwnd, GWL_STYLE);
+        let ratio = if aspect.is_finite() && aspect > 0. {
+            aspect
+        } else {
+            0.46
+        };
+        FLOAT.set(Some(Floating {
+            placement,
+            style,
+            ratio,
+            region_size: (0, 0),
+        }));
+        // Keep the native size loop and system menu, remove caption and maximize.
+        let popup = (style as u32 & !(WS_CAPTION | WS_MAXIMIZEBOX).0) | WS_POPUP.0;
+        SetWindowLongW(hwnd, GWL_STYLE, popup as i32);
+        if !place(hwnd, ratio, original, true, scale) {
+            restore(hwnd);
+        }
+    }
+}
+
+pub fn restore(hwnd: HWND) {
+    let Some(mut f) = FLOAT.take() else { return };
+    unsafe {
+        // A stream can end while minimized. Preserve the minimized state,
+        // previous bounds and restore-to-maximized flag.
+        let minimized = IsIconic(hwnd).as_bool();
+        if minimized {
+            if f.placement.showCmd == SW_SHOWMAXIMIZED.0 as u32 {
+                f.placement.flags |= WPF_RESTORETOMAXIMIZED;
+            }
+            f.placement.showCmd = SW_SHOWMINNOACTIVE.0 as u32;
+            f.style |= WS_MINIMIZE.0 as i32;
+        }
+        SetWindowRgn(hwnd, None, false);
+        SetWindowLongW(hwnd, GWL_STYLE, f.style);
+        let _ = SetWindowPos(
+            hwnd,
+            None,
+            0,
+            0,
+            0,
+            0,
+            SWP_NOACTIVATE | SWP_NOZORDER | SWP_NOMOVE | SWP_NOSIZE | SWP_FRAMECHANGED,
+        );
+        let _ = SetWindowPlacement(hwnd, &f.placement);
+        if minimized {
+            MAXIMIZED.set(f.placement.flags.contains(WPF_RESTORETOMAXIMIZED));
+        }
+        let _ = InvalidateRect(Some(hwnd), None, false);
+    }
+}
+
+pub fn aspect(hwnd: HWND, ratio: f32) {
+    let Some(mut f) = FLOAT.get() else { return };
+    if unsafe { IsIconic(hwnd) }.as_bool()
+        || !ratio.is_finite()
+        || ratio <= 0.
+        || (f.ratio - ratio).abs() < 0.0001
+    {
+        return;
+    }
+    if let Some(rect) = bounds(hwnd) {
+        f.ratio = ratio;
+        FLOAT.set(Some(f));
+        place(hwnd, ratio, rect, false, dpi_scale(hwnd));
+    }
+}
+
+fn corners(hwnd: HWND, mut f: Floating, w: i32, h: i32) {
+    if w <= 0 || h <= 0 || f.region_size == (w, h) {
+        return;
+    }
+    let diameter = (w.min(h) / 5).max(2);
+    unsafe {
+        let region = CreateRoundRectRgn(0, 0, w + 1, h + 1, diameter, diameter);
+        if region.is_invalid() {
+            return;
+        }
+        // Updating the region may send another WM_SIZE. Cache before entering.
+        f.region_size = (w, h);
+        FLOAT.set(Some(f));
+        if SetWindowRgn(hwnd, Some(region), true) == 0 {
+            // Windows owns the region only after a successful call.
+            let _ = DeleteObject(region.into());
+        }
+    }
+}
+
+fn hit(hwnd: HWND, lp: LPARAM) -> Option<LRESULT> {
+    let r = bounds(hwnd)?;
+    let x = (lp.0 as i16) as i32 - r.left;
+    let y = ((lp.0 >> 16) as i16) as i32 - r.top;
+    let (w, h) = (r.right - r.left, r.bottom - r.top);
+    let edge = (4. * dpi_scale(hwnd)).round() as i32;
+    let near = (w.min(h) / 12).max(edge * 2);
+    let area = if unsafe { GetKeyState(VK_MENU.0 as i32) } < 0 {
+        HTCAPTION
+    } else if x < near && y < near {
+        HTTOPLEFT
+    } else if x >= w - near && y < near {
+        HTTOPRIGHT
+    } else if x < near && y >= h - near {
+        HTBOTTOMLEFT
+    } else if x >= w - near && y >= h - near {
+        HTBOTTOMRIGHT
+    } else if x < edge {
+        HTLEFT
+    } else if x >= w - edge {
+        HTRIGHT
+    } else if y < edge {
+        HTTOP
+    } else if y >= h - edge {
+        HTBOTTOM
+    } else if y < edge * 5 && x < w / 3 {
+        HTCAPTION
+    } else {
+        HTCLIENT
+    };
+    Some(LRESULT(area as isize))
+}
+
+// Side handles preserve the opposite edge and center the perpendicular axis.
+// Project corner drags onto the aspect line, keeping the opposite corner fixed.
+fn resize(r: &mut RECT, side: u32, ratio: f32, scale: f32) {
+    let (width, height) = ((r.right - r.left) as f32, (r.bottom - r.top) as f32);
+    let requested = match side {
+        WMSZ_LEFT | WMSZ_RIGHT => width / ratio,
+        WMSZ_TOP | WMSZ_BOTTOM => height,
+        _ => (width * ratio + height) / (1. + ratio * ratio),
+    };
+    // A wide horizontal drag on a portrait phone mustn't hide the drag strip.
+    let work = work_area(r);
+    let height = requested
+        .max(minimum_height(ratio, scale))
+        .min(maximum_height(work, ratio));
+    let (w, h) = dimensions(ratio, height);
+    r.left = match side {
+        WMSZ_LEFT | WMSZ_TOPLEFT | WMSZ_BOTTOMLEFT => r.right - w,
+        WMSZ_TOP | WMSZ_BOTTOM => (r.left + r.right - w) / 2,
+        _ => r.left,
+    };
+    r.top = match side {
+        WMSZ_TOP | WMSZ_TOPLEFT | WMSZ_TOPRIGHT => r.bottom - h,
+        WMSZ_LEFT | WMSZ_RIGHT => (r.top + r.bottom - h) / 2,
+        _ => r.top,
+    };
+    r.left = r.left.max(work.left).min(work.right - w);
+    r.top = r.top.max(work.top).min(work.bottom - h);
+    r.right = r.left + w;
+    r.bottom = r.top + h;
+}
+
+/// Called before the main procedure borrows App. The lParam pointers are
+/// provided by Windows for the matching message only.
+pub fn message(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> Option<LRESULT> {
+    let Some(f) = FLOAT.get() else {
+        // GetWindowPlacement returns zero flags. Keep the last visible state
+        // for a quit from the taskbar while the viewer is minimized.
+        if msg == WM_SIZE && matches!(wp.0 as u32, SIZE_MAXIMIZED | SIZE_RESTORED) {
+            MAXIMIZED.set(wp.0 as u32 == SIZE_MAXIMIZED);
+        }
+        return None;
+    };
+    match msg {
+        WM_NCCALCSIZE => Some(LRESULT(0)),
+        WM_NCHITTEST => hit(hwnd, lp),
+        WM_SYSCOMMAND if wp.0 as u32 & 0xfff0 == SC_MAXIMIZE => Some(LRESULT(0)),
+        WM_GETMINMAXINFO => {
+            let (x, y) = dimensions(f.ratio, minimum_height(f.ratio, dpi_scale(hwnd)));
+            unsafe {
+                (*(lp.0 as *mut MINMAXINFO)).ptMinTrackSize = POINT { x, y };
+            }
+            Some(LRESULT(0))
+        }
+        WM_SIZING => {
+            let r = unsafe { &mut *(lp.0 as *mut RECT) };
+            resize(r, wp.0 as u32, f.ratio, dpi_scale(hwnd));
+            Some(LRESULT(1))
+        }
+        WM_DPICHANGED => {
+            let suggested = unsafe { *(lp.0 as *const RECT) };
+            place(hwnd, f.ratio, suggested, false, (wp.0 as u16) as f32 / 96.);
+            Some(LRESULT(0))
+        }
+        WM_DISPLAYCHANGE => {
+            if !unsafe { IsIconic(hwnd) }.as_bool()
+                && let Some(r) = bounds(hwnd)
+            {
+                place(hwnd, f.ratio, r, false, dpi_scale(hwnd));
+            }
+            None
+        }
+        WM_SIZE if wp.0 != SIZE_MINIMIZED as usize => {
+            corners(hwnd, f, lp.0 as u16 as i32, (lp.0 >> 16) as u16 as i32);
+            None
+        }
+        WM_WINDOWPOSCHANGED => {
+            // Never remember the coordinates of a minimized icon.
+            if !unsafe { IsIconic(hwnd) }.as_bool()
+                && let Some(r) = bounds(hwnd)
+            {
+                COMPACT.set(Some(r));
+            }
+            None
+        }
+        _ => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn rect(left: i32, top: i32, right: i32, bottom: i32) -> RECT {
+        RECT {
+            left,
+            top,
+            right,
+            bottom,
+        }
+    }
+
+    #[test]
+    fn only_explicit_pin_survives_layout_changes() {
+        assert!(!saved_pin(&Value::Null));
+        assert!(!saved_pin(&json!({"pinned":true, "compactPinned":true})));
+        assert!(!saved_pin(&json!({"alwaysOnTop":false})));
+        assert!(saved_pin(&json!({"alwaysOnTop":true})));
+    }
+
+    #[test]
+    fn invalid_saved_geometry_is_ignored() {
+        for invalid in [
+            json!(null),
+            json!([0, 0, 5]),
+            json!([1, 2, 1, 3]),
+            json!([0, 0, 10, i32::MAX]),
+        ] {
+            assert_eq!(read_rect(&invalid), None);
+        }
+        assert_eq!(
+            read_rect(&json!([-1200, 60, -900, 660])),
+            Some(rect(-1200, 60, -900, 660))
+        );
+    }
+
+    #[test]
+    fn normal_bounds_follow_taskbar_and_monitor_changes() {
+        let monitor = MONITORINFO {
+            rcMonitor: rect(-1920, 0, 0, 1080),
+            rcWork: rect(-1920, 40, 0, 1080),
+            ..Default::default()
+        };
+        let saved = rect(-1600, 0, -650, 900);
+        assert_eq!(normal_rect(saved, monitor), saved);
+        assert_eq!(
+            normal_rect(rect(2400, 120, 4500, 1400), monitor),
+            rect(-1920, 0, 0, 1040)
+        );
+    }
+
+    #[test]
+    fn compact_keeps_size_when_rotating_and_recenters_on_monitor_loss() {
+        let work = rect(-1920, 0, 0, 1040);
+        let saved = rect(-1200, 60, -900, 660);
+        assert_eq!(compact_rect(0.5, Some(saved), work, 1.), saved);
+        assert_eq!(
+            compact_rect(2., Some(saved), work, 1.),
+            rect(-1350, 210, -750, 510)
+        );
+        assert_eq!(
+            compact_rect(0.5, Some(saved), rect(0, 0, 1600, 1000), 1.),
+            rect(650, 200, 950, 800)
+        );
+    }
+}

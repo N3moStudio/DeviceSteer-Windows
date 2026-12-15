@@ -1,0 +1,412 @@
+#![cfg_attr(windows, windows_subsystem = "windows")]
+#[cfg(any(windows, test))]
+mod audio;
+#[cfg(any(windows, test))]
+mod capture;
+#[cfg(windows)]
+mod codec;
+#[cfg(any(windows, test))]
+mod controls;
+mod draw;
+#[cfg(windows)]
+mod engine;
+mod layout;
+#[cfg(windows)]
+mod metrics;
+#[cfg(any(windows, test))]
+mod picture;
+#[cfg(any(windows, test))]
+mod preferences;
+#[cfg(not(windows))]
+mod preview;
+mod ui;
+#[cfg(windows)]
+mod video;
+#[cfg(not(windows))]
+fn main() {
+    preview::run()
+}
+#[cfg(windows)]
+mod desktop;
+#[cfg(windows)]
+mod floating;
+#[cfg(windows)]
+fn main() {
+    if let Err(e) = desktop::run() {
+        desktop::report(e)
+    }
+}
+
+#[cfg(all(test, not(windows)))]
+mod tests {
+    use super::{draw::Canvas, layout::*, preview::demo, ui::*};
+    use devicesteer_core::{Rotation, SetupStep};
+    #[test]
+    fn only_the_selected_idle_saved_phone_can_become_ready() {
+        let mut ui = demo();
+        ui.devices[0].udid = "saved".into();
+        ui.devices[0].transports.clear();
+        for mode in [
+            Mode::Live,
+            Mode::Starting,
+            Mode::List,
+            Mode::Pair,
+            Mode::Error,
+        ] {
+            ui.mode = mode;
+            assert!(!ui.nearby("saved"));
+        }
+        ui.mode = Mode::Idle;
+        ui.private = Some(std::net::Ipv4Addr::new(10, 0, 0, 3));
+        assert!(!ui.nearby("saved"));
+        ui.private = None;
+        assert!(!ui.nearby("different"));
+        assert!(ui.offline());
+        assert!(ui.nearby("saved"));
+        assert!(!ui.nearby("saved"));
+        assert_eq!(ui.mode, Mode::Idle);
+        assert_eq!(
+            ui.devices[0].transports,
+            [devicesteer_core::Transport::Wifi]
+        );
+    }
+
+    #[test]
+    fn tools_stay_separate_from_status_while_scanning_and_offline() {
+        let mut ui = demo();
+        ui.devices[0].transports.clear();
+        let lang = Catalog::load("en");
+        for width in [365, 378, 760, 1016] {
+            for mode in [Mode::Idle, Mode::List, Mode::Error] {
+                ui.mode = mode;
+                let v = ui.render(&mut Canvas::new(width, 595, 1.), &lang);
+                assert_eq!(v.spinner.is_some(), mode == Mode::List);
+                let r = v
+                    .targets
+                    .iter()
+                    .find(|(_, a)| *a == Action::Tools)
+                    .unwrap()
+                    .0;
+                let status = v.badge.unwrap();
+                assert!(status.0 + status.2 + 24. <= r.0);
+                assert_eq!(v.hit(r.0 + 20., r.1 + 20.), Some(Action::Tools));
+                if mode == Mode::Idle {
+                    for action in [Action::View, Action::Refresh, Action::Pair] {
+                        let b = v.targets.iter().find(|(_, a)| *a == action).unwrap().0;
+                        assert!(
+                            b.0 >= 0.
+                                && b.1 >= 0.
+                                && b.0 + b.2 <= width as f32
+                                && b.1 + b.3 <= 595.
+                        );
+                        assert_eq!(v.hit(b.0 + b.2 * 0.5, b.1 + b.3 * 0.5), Some(action));
+                    }
+                }
+            }
+        }
+        ui.devices.clear();
+        ui.mode = Mode::Idle;
+        let v = ui.render(&mut Canvas::new(365, 595, 1.), &lang);
+        assert_eq!(
+            v.targets
+                .iter()
+                .filter(|(_, a)| *a == Action::Refresh)
+                .count(),
+            1
+        );
+        assert!(v.targets.iter().any(|(_, a)| *a == Action::Pair));
+        assert!(!v.targets.iter().any(|(_, a)| *a == Action::View));
+    }
+
+    #[test]
+    fn connection_controls_never_intersect_even_at_minimum_height() {
+        for (width, height) in [(365, 595), (378, 620), (760, 595), (1016, 754)] {
+            for n in [1, 2] {
+                let mut ui = demo();
+                if n == 2 {
+                    ui.devices.push(demo().devices.remove(0));
+                }
+                for saved in [false, true] {
+                    if saved {
+                        ui.devices[0].transports.clear();
+                    }
+                    let v = ui.render(&mut Canvas::new(width, height, 1.), &Catalog::load("en"));
+                    for (i, (a, first)) in v.targets.iter().enumerate() {
+                        for (b, second) in &v.targets[..i] {
+                            assert!(
+                                a.0 + a.2 <= b.0
+                                    || b.0 + b.2 <= a.0
+                                    || a.1 + a.3 <= b.1
+                                    || b.1 + b.3 <= a.1,
+                                "{first:?} {a:?} overlaps {second:?} {b:?}"
+                            );
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn discovery_animation_stays_inside_the_reusable_patch() {
+        let mut canvas = Canvas::new(148, 148, 1.);
+        let bg = canvas.p.pixels()[0];
+        canvas.discovery(74., 74., 0.);
+        let first = canvas.p.clone();
+        canvas.clear();
+        canvas.discovery(74., 74., 0.49);
+        assert!(first.data() != canvas.p.data());
+        for pixmap in [&first, &canvas.p] {
+            for (i, pixel) in pixmap.pixels().iter().enumerate() {
+                if i % 148 == 0 || i % 148 == 147 || i / 148 == 0 || i / 148 == 147 {
+                    assert_eq!(*pixel, bg);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn visible_corners_map_to_phone_points() {
+        let r = Box2(50., 20., 220., 478.);
+        assert_eq!(r.point(160., 259., (440., 956.)), (220., 478.));
+        assert_eq!(r.point(-2., 0., (440., 956.)), (0., 0.));
+        assert_eq!(r.point(800., 900., (440., 956.)), (439.99, 955.99));
+        assert!(!r.contains(270., 40.));
+    }
+    #[test]
+    fn rotation_keeps_the_video_inside_its_viewport() {
+        let r = Box2(13., 21., 360., 160.);
+        for rot in [Rotation::R0, Rotation::R90, Rotation::R180, Rotation::R270] {
+            let (x, y, w, h, a) = placement(r, rot);
+            let (sin, cos) = a.to_radians().sin_cos();
+            for (i, j) in [(0., 0.), (0., h), (w, 0.), (w, h)] {
+                assert!([13., 373.].contains(&(x + i * cos - j * sin).round()));
+                assert!([21., 181.].contains(&(y + i * sin + j * cos).round()));
+            }
+        }
+    }
+    #[test]
+    fn shortcuts_map_to_hid() {
+        assert_eq!(key_usage(0x41), Some(4));
+        assert_eq!(key_usage(0x5a), Some(29));
+        assert_eq!(key_usage(17), Some(227));
+        assert_eq!(key_usage(0x30), Some(39));
+        assert_eq!(key_usage(0x5b), None);
+    }
+    #[test]
+    fn numeric_keypad_matches_the_digit_row_with_num_lock() {
+        for i in 0..10 {
+            assert_eq!(key_usage(0x60 + i), key_usage(0x30 + i));
+        }
+        assert_eq!(key_usage(0x6e), key_usage(0xbe));
+    }
+    #[test]
+    fn phone_only_has_no_controls_or_screen_crop() {
+        let mut ui = demo();
+        ui.mode = Mode::Live;
+        ui.floating = true;
+        let lang = Catalog::load("en");
+        for (w, h) in [(140, 304), (320, 695), (695, 320), (478, 220)] {
+            ui.aspect = w as f32 / h as f32;
+            let v = ui.render(&mut Canvas::new(w, h, 1.), &lang);
+            assert!(v.targets.is_empty());
+            assert_eq!(v.screen, Some(Box2(0., 0., w as f32, h as f32)));
+        }
+    }
+    #[test]
+    fn narrow_details_and_complete_dock_remain_accessible() {
+        let mut ui = demo();
+        ui.mode = Mode::Live;
+        ui.keyboard = true;
+        let lang = Catalog::load("en");
+        for side in [true, false] {
+            ui.side = side;
+            for details in [true, false] {
+                ui.details = details;
+                let v = ui.render(&mut Canvas::new(365, 595, 1.), &lang);
+                for a in [
+                    Action::Tools,
+                    Action::Shot,
+                    Action::Details,
+                    Action::Stop,
+                    Action::Home,
+                    Action::Back,
+                    Action::Switcher,
+                    Action::Up,
+                    Action::Down,
+                    Action::Lock,
+                    Action::Keyboard,
+                    Action::Pin,
+                    Action::Float,
+                    Action::Dock,
+                ] {
+                    let (r, _) = v.targets.iter().find(|(_, item)| *item == a).unwrap();
+                    assert_eq!(v.hit(r.0 + r.2 * 0.5, r.1 + r.3 * 0.5), Some(a));
+                    assert!(r.0 >= 0. && r.1 >= 0. && r.0 + r.2 <= 365. && r.1 + r.3 <= 595.);
+                }
+                if details {
+                    assert!(v.screen.unwrap().1 > 103.);
+                }
+            }
+        }
+    }
+    #[test]
+    fn live_controls_do_not_cover_screen() {
+        let mut ui = demo();
+        ui.mode = Mode::Live;
+        let lang = Catalog::load("en");
+        for (w, h, scale, side) in [
+            (365, 595, 1., true),
+            (1016, 754, 1., true),
+            (1300, 940, 1.5, false),
+            (400, 790, 1., false),
+            (760, 595, 1., true),
+        ] {
+            ui.side = side;
+            for ratio in [0.46, 2.17] {
+                ui.aspect = ratio;
+                let view = ui.render(&mut Canvas::new(w, h, scale), &lang);
+                let Box2(x, y, a, b) = view.screen.unwrap();
+                assert!(
+                    x >= 0. && y >= 65. && x + a <= w as f32 / scale && y + b <= h as f32 / scale
+                );
+                for &(r, action) in &view.targets {
+                    assert!(
+                        r.0 >= 0.
+                            && r.1 >= 0.
+                            && r.0 + r.2 <= w as f32 / scale
+                            && r.1 + r.3 <= h as f32 / scale,
+                        "{action:?} {r:?}"
+                    );
+                    assert!(
+                        r.0 + r.2 <= x || r.0 >= x + a || r.1 + r.3 <= y || r.1 >= y + b,
+                        "{action:?} {r:?}"
+                    );
+                    assert_eq!(view.hit(r.0 + r.2 / 2., r.1 + r.3 / 2.), Some(action));
+                }
+                assert!(view.targets.iter().any(|(_, a)| *a == Action::Stop));
+            }
+        }
+    }
+    #[test]
+    fn setup_and_pairing_gate_control() {
+        let lang = Catalog::load("en");
+        let mut ui = demo();
+        for mode in [
+            Mode::Idle,
+            Mode::List,
+            Mode::Pair,
+            Mode::Starting,
+            Mode::Setup,
+            Mode::Error,
+            Mode::Closing,
+        ] {
+            ui.mode = mode;
+            ui.devices[0].setup = Some(SetupStep::Trust);
+            let v = ui.render(&mut Canvas::new(790, 600, 1.), &lang);
+            assert!(v.screen.is_none());
+            assert_eq!(
+                v.targets.iter().any(|(_, a)| *a == Action::View),
+                mode == Mode::Idle
+            );
+            assert!(!v.targets.iter().any(|(_, a)| *a == Action::Home));
+        }
+    }
+    #[test]
+    fn decoder_choice_is_available_after_a_failed_connection() {
+        let mut ui = demo();
+        ui.mode = Mode::Error;
+        for (idx, expected) in [
+            Playback::Auto,
+            Playback::Cpu,
+            Playback::Windows,
+            Playback::Auto,
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            assert_eq!(ui.backend, expected);
+            let width = if idx % 2 == 0 { 395 } else { 1024 };
+            let v = ui.render(&mut Canvas::new(width, 640, 1.), &Catalog::load("en"));
+            let (target, _) = v
+                .targets
+                .iter()
+                .find(|(_, a)| *a == Action::Decoder)
+                .unwrap();
+            assert_eq!(v.hit(target.0 + 10., target.1 + 12.), Some(Action::Decoder));
+            ui.backend = ui.backend.next();
+        }
+        ui.mode = Mode::Live;
+        ui.live_codec = Some("HEVC · CPU");
+        let v = ui.render(&mut Canvas::new(395, 640, 1.), &Catalog::load("en"));
+        assert!(!v.targets.iter().any(|(_, a)| *a == Action::Decoder));
+    }
+    #[test]
+    fn private_and_recovery_controls_fit_the_smallest_window() {
+        let mut ui = demo();
+        ui.private = Some(std::net::Ipv4Addr::new(172, 20, 10, 1));
+        let lang = Catalog::load("en");
+        for mode in [Mode::Idle, Mode::Error, Mode::Live] {
+            ui.mode = mode;
+            ui.stats = "CPU 1.2% · 178 MiB".into();
+            ui.details = true;
+            ui.locked = true;
+            ui.recording = true;
+            for side in [true, false] {
+                ui.side = side;
+                let view = ui.render(&mut Canvas::new(365, 595, 1.), &lang);
+                assert!(view.targets.iter().any(|(_, a)| *a == Action::Tools));
+                for &(r, a) in &view.targets {
+                    assert_eq!(view.hit(r.0 + r.2 / 2., r.1 + r.3 / 2.), Some(a));
+                    assert!(
+                        r.0 >= 0. && r.1 >= 0. && r.0 + r.2 <= 365. && r.1 + r.3 <= 595.,
+                        "{a:?} {r:?}"
+                    );
+                    if let Some(Box2(x, y, w, h)) = view.screen {
+                        assert!(
+                            r.0 + r.2 <= x || r.0 >= x + w || r.1 + r.3 <= y || r.1 >= y + h,
+                            "{a:?}"
+                        );
+                    }
+                }
+            }
+        }
+    }
+    #[test]
+    fn exported_item_only_available_on_active_unlocked_screen() {
+        let mut ui = demo();
+        ui.exported = Some("Test.png".into());
+        ui.stats = "CPU 1.2% · 178 MiB".into();
+        let lang = Catalog::load("en");
+        for side in [true, false] {
+            ui.side = side;
+            for (mode, locked, paused, show) in [
+                (Mode::Idle, false, false, false),
+                (Mode::Live, true, false, false),
+                (Mode::Live, false, true, false),
+                (Mode::Live, false, false, true),
+            ] {
+                ui.mode = mode;
+                ui.locked = locked;
+                ui.paused = paused;
+                let view = ui.render(&mut Canvas::new(365, 595, 1.), &lang);
+                assert_eq!(view.targets.iter().any(|(_, a)| *a == Action::Export), show);
+                for &(r, a) in &view.targets {
+                    assert_eq!(view.hit(r.0 + r.2 / 2., r.1 + r.3 / 2.), Some(a));
+                    assert!(r.1 >= 0. && r.1 + r.3 <= 595., "{a:?} {r:?}");
+                    if a == Action::Export {
+                        assert!(r.1 + r.3 <= view.screen.unwrap().1);
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn unsupported_phones_cannot_start() {
+        let mut ui = demo();
+        ui.devices[0].unsupported = Some("iOS 26".to_string());
+        let v = ui.render(&mut Canvas::new(975, 640, 1.), &Catalog::load("en"));
+        assert!(!v.targets.iter().any(|(_, a)| *a == Action::View));
+    }
+}

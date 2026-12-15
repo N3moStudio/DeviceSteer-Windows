@@ -1,0 +1,1701 @@
+//! HWND host. The UI thread sleeps in GetMessage between user or connection events.
+mod address;
+mod bluetooth;
+mod sharing;
+mod tools;
+use crate::{
+    capture::{Command, Update},
+    controls::{Choice, Edge, Focus, Pan, Route, Wheel, WheelBatch},
+    draw::Canvas,
+    engine::{Event, Input, Job, Notify, Worker},
+    floating,
+    layout::{Box2, key_usage},
+    metrics::Monitor,
+    picture::{Picture, Rotated},
+    preferences::Preferences,
+    ui::*,
+    video::{Layer, Video},
+};
+use devicesteer_core::{Button, Display, TouchPhase};
+use std::{
+    cell::RefCell,
+    sync::{Arc, mpsc},
+    time::{Duration, Instant},
+};
+use windows::{
+    Win32::{
+        Foundation::*,
+        Graphics::{Dwm::*, Gdi::*},
+        System::{LibraryLoader::GetModuleHandleW, WinRT::*},
+        UI::{HiDpi::*, Input::KeyboardAndMouse::*, WindowsAndMessaging::*},
+    },
+    core::{HSTRING, Result, w},
+};
+const EDGE_TIMER: usize = 1;
+const WAKE: u32 = WM_APP + 28;
+const POPUP: u32 = WM_APP + 29;
+const ADDRESS: u32 = WM_APP + 30;
+const SPEAKERS: u32 = WM_APP + 31;
+const BT_READY: u32 = WM_APP + 32;
+const STATS_TIMER: usize = 2;
+const PINCH_TIMER: usize = 3;
+const TOAST_TIMER: usize = 4;
+const USB_TIMER: usize = 5;
+const ANIM_TIMER: usize = 6;
+fn settings_path() -> std::path::PathBuf {
+    devicesteer_core::paths::state_dir().join("preview-settings.json")
+}
+
+struct Rounded {
+    region: HRGN,
+    geometry: [i32; 5],
+}
+impl Drop for Rounded {
+    fn drop(&mut self) {
+        unsafe {
+            let _ = DeleteObject(self.region.into());
+        }
+    }
+}
+
+thread_local! {static APP:RefCell<Option<App>>=const{RefCell::new(None)};}
+struct App {
+    hwnd: HWND,
+    ui: Ui,
+    lang: Catalog,
+    view: View,
+    worker: Option<Worker>,
+    exiting: bool,
+    video: Option<Video>,
+    picture: Option<Picture>,
+    mailbox: Option<crate::picture::Mailbox>,
+    moving: bool,
+    minimized: bool,
+    turned: Rotated,
+    layer: Option<Layer>,
+    display: Option<Display>,
+    generation: usize,
+    wake_watch: Option<tokio::sync::oneshot::Sender<()>>,
+    animation: Option<Instant>,
+    sprite: Option<Canvas>,
+    tx: mpsc::Sender<(usize, Option<usize>, Event)>,
+    rx: mpsc::Receiver<(usize, Option<usize>, Event)>,
+    pressed: Option<Action>,
+    finger: bool,
+    focus: Option<Focus>,
+    edge: Option<Edge>,
+    pan: Pan,
+    wheel: WheelBatch,
+    moved: Instant,
+    scale: f32,
+    error: Option<String>,
+    epoch: usize,
+    input_revision: usize,
+    prefs: Preferences,
+    monitor: Monitor,
+    count: u32,
+    since: Instant,
+    latency: u128,
+    sync: bool,
+    dim: bool,
+    right: bool,
+    pinch: Option<((f64, f64), f64)>,
+    corners: Option<Rounded>,
+    share: Option<sharing::Share>,
+    meter: Option<Arc<crate::audio::Meter>>,
+    testing_sound: bool,
+    bt: bluetooth::State,
+}
+impl App {
+    fn new(hwnd: HWND, prefs: Preferences, scale: f32) -> Self {
+        let (tx, rx) = mpsc::channel();
+        Self {
+            hwnd,
+            ui: Ui {
+                side: prefs.side,
+                pinned: floating::pinned(hwnd),
+                stop_minimized: prefs.stop_minimized,
+                hidden: prefs.hidden,
+                backend: prefs.backend,
+                reversed: prefs.wheel.reversed,
+                ..Default::default()
+            },
+            lang: Catalog::load("en"),
+            view: View::default(),
+            worker: None,
+            exiting: false,
+            video: None,
+            picture: None,
+            mailbox: None,
+            moving: false,
+            minimized: false,
+            turned: Rotated::default(),
+            layer: None,
+            display: None,
+            generation: 0,
+            wake_watch: None,
+            animation: None,
+            sprite: None,
+            tx,
+            rx,
+            pressed: None,
+            finger: false,
+            focus: None,
+            edge: None,
+            pan: Pan::default(),
+            wheel: WheelBatch::default(),
+            moved: Instant::now(),
+            scale,
+            error: None,
+            epoch: 0,
+            input_revision: 0,
+            prefs,
+            monitor: Monitor::default(),
+            count: 0,
+            since: Instant::now(),
+            latency: 0,
+            sync: false,
+            dim: false,
+            right: false,
+            pinch: None,
+            corners: None,
+            share: None,
+            meter: None,
+            testing_sound: false,
+            bt: bluetooth::State::Off,
+        }
+    }
+    fn preferences(&self) -> Preferences {
+        let mut p = self.prefs;
+        p.side = self.ui.side;
+        p.hidden = self.ui.hidden;
+        p.backend = self.ui.backend;
+        p.wheel.reversed = self.ui.reversed;
+        p
+    }
+    fn save(&self) {
+        let v = self.preferences().write(floating::save(self.hwnd));
+        let path = settings_path();
+        let tmp = path.with_extension(format!("{}.tmp", std::process::id()));
+        if std::fs::write(&tmp, v.to_string()).is_ok() {
+            let _ = std::fs::rename(tmp, path);
+        }
+    }
+    fn toggle_pin(&mut self) {
+        floating::set_pinned(self.hwnd, !floating::pinned(self.hwnd));
+        self.ui.pinned = floating::pinned(self.hwnd);
+        if !self.ui.floating {
+            self.note(
+                self.lang
+                    .t(if self.ui.pinned { "p6.on" } else { "p6.off" })
+                    .into(),
+            );
+        }
+        self.save();
+    }
+    fn update_limit(&self) {
+        if let Some(mailbox) = &self.mailbox {
+            mailbox.set_window_state(self.minimized, self.moving);
+        }
+    }
+    fn size_changed(&mut self, minimized: bool) {
+        if self.minimized != minimized {
+            self.minimized = minimized;
+            if minimized {
+                self.wake_watch.take();
+                self.turned = Rotated::default();
+            } else {
+                self.watch_saved();
+            }
+            self.moving = false;
+            self.sync_animation();
+            self.update_limit();
+            if minimized {
+                if self.prefs.stop_minimized && matches!(self.ui.mode, Mode::Live | Mode::Starting)
+                {
+                    self.stop();
+                    return;
+                }
+                self.leave_viewer();
+            } else if self.ui.floating {
+                floating::aspect(self.hwnd, self.ui.aspect);
+            }
+            self.reset_stats();
+        }
+        if !minimized {
+            self.redraw();
+        }
+    }
+    fn note(&mut self, text: String) {
+        self.ui.toast = text;
+        unsafe {
+            let _ = SetTimer(Some(self.hwnd), TOAST_TIMER, 3200, None);
+        }
+        self.redraw();
+    }
+    fn reset_stats(&mut self) {
+        self.ui.stats.clear();
+        self.monitor = Monitor::default();
+        self.since = Instant::now();
+        self.count = 0;
+        unsafe {
+            let _ = KillTimer(Some(self.hwnd), STATS_TIMER);
+            if self.ui.live() && !self.minimized && self.prefs.stats && !self.ui.floating {
+                self.monitor.sample();
+                let _ = SetTimer(Some(self.hwnd), STATS_TIMER, 1010, None);
+            }
+        }
+    }
+    fn stats(&mut self) {
+        if !self.ui.live() || self.minimized || !self.prefs.stats || self.ui.floating {
+            return;
+        }
+        let usage = self.monitor.sample();
+        let cpu = usage
+            .cpu_percent
+            .map(|f| format!("{f:.1}%"))
+            .unwrap_or("—".into());
+        let mem = usage
+            .working_set_mib
+            .map(|n| format!("{n:.0} MiB"))
+            .unwrap_or("—".into());
+        let fps = self.count as f32 / self.since.elapsed().as_secs_f32().max(0.01);
+        self.since = Instant::now();
+        self.count = 0;
+        self.ui.stats = format!("CPU {cpu}   ·   {mem}");
+        if let Some(p) = &self.picture {
+            let latency = if fps > 0. {
+                format!("{} ms", self.latency)
+            } else {
+                "—".into()
+            };
+            self.ui.stats.push_str(&format!(
+                "   ·   {fps:.0} FPS   ·   {latency}   ·   ↓{}",
+                p.dropped
+            ));
+            if self.ui.details || !self.ui.hidden {
+                self.ui.stats.push_str(&format!(
+                    "   ·   {}×{} → {}×{}",
+                    p.decoded.0, p.decoded.1, p.w, p.h
+                ));
+            }
+        }
+        self.redraw();
+    }
+    fn reset_input(&mut self) {
+        self.take_edge();
+        self.cut_wheel();
+        self.pan = Pan::default();
+        self.finger = false;
+        self.pressed = None;
+        self.right = false;
+        if let Some(f) = self.focus.take() {
+            f.cancel();
+        }
+        self.ui.keyboard = false;
+        unsafe {
+            if GetCapture() == self.hwnd {
+                let _ = ReleaseCapture();
+            }
+        }
+    }
+    fn leave_viewer(&mut self) {
+        let typing = self.focus.is_some();
+        // A switch in the middle of a drag can consume the matching button-up.
+        // Return capture to Windows before sending any cleanup to the phone.
+        self.reset_input();
+        self.send(Input::Release);
+        if typing {
+            self.send(Input::Detach);
+            self.redraw();
+        }
+    }
+    fn acknowledge(&mut self) {
+        if let Some(p) = &self.picture {
+            self.send(Input::Presented(p.arrived.unwrap_or_else(Instant::now)));
+        }
+    }
+    fn notify(&self) -> Notify {
+        let tx = self.tx.clone();
+        let hwnd = self.hwnd.0 as usize;
+        let generation = self.generation;
+        Arc::new(move |event| {
+            if tx.send((generation, None, event)).is_ok() {
+                // Only a wake-up flag crosses the window boundary. No posted addresses.
+                let _ = unsafe { PostMessageW(Some(HWND(hwnd as _)), WAKE, WPARAM(0), LPARAM(0)) };
+            }
+        })
+    }
+    fn redraw(&self) {
+        let _ = unsafe { InvalidateRect(Some(self.hwnd), None, false) };
+    }
+    fn watch_saved(&mut self) {
+        if self.ui.mode == Mode::Idle
+            && self.ui.private.is_none()
+            && !self.minimized
+            && self.worker.is_none()
+            && self.wake_watch.as_ref().is_none_or(|s| s.is_closed())
+            && let Some(d) = self.ui.device().filter(|d| d.transports.is_empty())
+        {
+            self.wake_watch = crate::engine::listen(d.udid.clone(), self.notify());
+        }
+    }
+    fn end_animation(&mut self) {
+        if self.animation.take().is_some() {
+            let _ = unsafe { KillTimer(Some(self.hwnd), ANIM_TIMER) };
+        }
+        self.sprite = None;
+        self.ui.phase = 0.;
+    }
+    fn sync_animation(&mut self) {
+        if self.minimized || self.moving || !matches!(self.ui.mode, Mode::List | Mode::Starting) {
+            if self.animation.is_some() {
+                self.end_animation();
+            }
+            return;
+        }
+        if self.animation.is_none() {
+            let mut enabled = 1i32;
+            unsafe {
+                let _ = SystemParametersInfoW(
+                    SPI_GETCLIENTAREAANIMATION,
+                    0,
+                    Some((&mut enabled as *mut i32).cast()),
+                    SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS(0),
+                );
+                if enabled != 0 && SetTimer(Some(self.hwnd), ANIM_TIMER, 33, None) != 0 {
+                    self.animation = Some(Instant::now());
+                }
+            }
+        }
+    }
+    // Reuse one small opaque patch. Never rasterize the entire window on a tick.
+    fn animate(&mut self) {
+        let (Some(start), Some((x, y))) = (self.animation, self.view.spinner) else {
+            return;
+        };
+        self.ui.phase = (start.elapsed().as_secs_f32() / 1.35).fract();
+        let side = (148. * self.scale).round().max(1.) as i32;
+        let size = side.min(592) as u32;
+        if self.sprite.as_ref().is_none_or(|c| c.p.width() != size) {
+            self.sprite = Some(Canvas::new(size, size, size as f32 / 148.));
+        }
+        let Some(c) = self.sprite.as_mut() else {
+            return;
+        };
+        c.clear();
+        c.discovery(74., 74., self.ui.phase);
+        unsafe {
+            let dc = GetDC(Some(self.hwnd));
+            if !dc.0.is_null() {
+                Self::blit(
+                    dc,
+                    c,
+                    ((x - 74.) * self.scale).round() as i32,
+                    ((y - 74.) * self.scale).round() as i32,
+                    side,
+                    side,
+                );
+                let _ = ReleaseDC(Some(self.hwnd), dc);
+            }
+        }
+    }
+    fn begin(&mut self, job: Job) {
+        if self.worker.is_some() || self.exiting {
+            return;
+        }
+        self.error = None;
+        self.epoch = 0;
+        self.input_revision = 0;
+        self.ui.toast.clear();
+        self.wake_watch.take();
+        self.view = View::default();
+        self.generation += 1;
+        self.ui.detail.clear();
+        self.ui.pin.clear();
+        self.ui.hover = None;
+        self.ui.mode = match job {
+            Job::List | Job::Direct(_) => Mode::List,
+            Job::Watch(..) => Mode::Starting,
+            Job::Pair => Mode::Pair,
+            Job::Setup(..) => Mode::Setup,
+        };
+        self.worker = Some(Worker::start(job, self.notify()));
+        self.sync_animation();
+        self.redraw();
+    }
+    fn stop(&mut self) {
+        self.wake_watch.take();
+        self.end_animation();
+        self.reset_input();
+        self.ui.floating = false;
+        floating::restore(self.hwnd);
+        self.ui.toast.clear();
+        self.ui.recording = false;
+        self.sync = false;
+        self.dim = false;
+        self.ui.paused = false;
+        self.ui.locked = false;
+        self.ui.connected = None;
+        self.meter = None;
+        self.bt = bluetooth::State::Off;
+        self.ui.exported = None;
+        self.ui.stats.clear();
+        self.corners = None;
+        unsafe {
+            let _ = KillTimer(Some(self.hwnd), STATS_TIMER);
+        }
+        self.ui.pixels = None;
+        self.finger = false;
+        self.pressed = None;
+        self.ui.pin.clear();
+        self.ui.detail.clear();
+        if let Some(job) = self.worker.as_mut() {
+            self.ui.mode = Mode::Closing;
+            job.stop();
+        }
+        self.video.take();
+        self.mailbox = None;
+        self.picture = None;
+        self.turned = Rotated::default();
+        self.ui.live_codec = None;
+        self.display.take();
+        self.redraw();
+    }
+    // The recording writer and phone may still be finalizing a session.
+    // Keep pumping Windows messages until the worker posts Done.
+    fn request_exit(&mut self) {
+        if self.exiting {
+            return;
+        }
+        self.exiting = true;
+        self.save();
+        self.share = None;
+        self.stop();
+        if self.worker.is_none() {
+            self.finish_exit();
+        }
+    }
+    fn finish_exit(&mut self) {
+        self.layer.take();
+        let _ = unsafe { DestroyWindow(self.hwnd) };
+    }
+    fn fail(&mut self, reason: String) {
+        self.error = Some(reason);
+        self.stop()
+    }
+    fn events(&mut self) {
+        while let Ok((id, only_epoch, e)) = self.rx.try_recv() {
+            if only_epoch.is_some_and(|n| n != self.epoch) {
+                continue;
+            }
+            if id != self.generation || (self.worker.is_none() && !matches!(e, Event::Nearby(_))) {
+                continue;
+            }
+            if self.ui.mode == Mode::Closing && !matches!(e, Event::Done) {
+                continue;
+            }
+            match e {
+                Event::Restart => {
+                    self.epoch += 1;
+                    self.reset_input();
+                    self.mailbox = None;
+                    self.picture = None;
+                    self.video = None;
+                    self.turned = Rotated::default();
+                    self.ui.live_codec = None;
+                    self.ui.paused = false;
+                    self.ui.locked = false;
+                    self.ui.recording = false;
+                    self.ui.toast.clear();
+                    self.sync = false;
+                    self.dim = false;
+                    self.ui.connected = None;
+                    self.meter = None;
+                    self.bt = bluetooth::State::Off;
+                    self.ui.exported = None;
+                    self.ui.mode = Mode::Starting;
+                    self.ui.detail = self.lang.t("p4.reconnect").into();
+                    self.reset_stats();
+                }
+                Event::Paused(paused) => {
+                    self.ui.paused = paused;
+                    if paused {
+                        self.epoch += 1;
+                        self.reset_input();
+                        self.acknowledge();
+                    }
+                }
+                Event::Offline(udid) => {
+                    if let Some(d) = self
+                        .ui
+                        .devices
+                        .get_mut(self.ui.selected)
+                        .filter(|d| d.udid == udid)
+                    {
+                        d.transports.clear();
+                    }
+                }
+                Event::Nearby(udid) => {
+                    if !self.minimized && self.ui.nearby(&udid) {
+                        self.wake_watch.take();
+                        self.ui.hover = None;
+                        self.view = View::default();
+                    }
+                }
+                Event::Transport(link) => {
+                    if let Some(d) = self.ui.devices.get_mut(self.ui.selected)
+                        && !d.transports.contains(&link)
+                    {
+                        d.transports.push(link);
+                    }
+                    self.ui.connected = Some(link);
+                }
+                Event::Lock(state, revision) => {
+                    self.input_revision = revision;
+                    self.ui.locked = state.unwrap_or(self.ui.locked);
+                    if self.ui.locked {
+                        self.ui.exported = None;
+                        self.reset_input();
+                    }
+                }
+                Event::Audio(meter) => {
+                    self.prefs.audio = meter.is_some();
+                    self.meter = meter;
+                }
+                Event::Dim(on) => self.dim = on,
+                Event::Failed(key) => self.note(self.lang.t(key).into()),
+                Event::Capture(update) => match update {
+                    Update::Exported(path) => {
+                        if !self.ui.live() || self.ui.locked || self.ui.paused {
+                            continue;
+                        }
+                        self.ui.exported = Some(path);
+                        if self.ui.floating {
+                            self.activate(Action::Float);
+                        }
+                        self.note(self.lang.t("p4.saved").into());
+                    }
+                    Update::Sent => self.note(self.lang.t("p4.sent").into()),
+                    Update::Received => self.note(self.lang.t("p4.received").into()),
+                    Update::Recording(on) => self.ui.recording = on,
+                    Update::Sync(on) => self.sync = on,
+                    Update::Saved(path) => self.note(format!(
+                        "{}  ·  {}",
+                        self.lang.t("p4.saved"),
+                        path.file_name().unwrap_or_default().to_string_lossy()
+                    )),
+                    Update::Failed(key) => self.note(self.lang.t(key).into()),
+                },
+                Event::Located(ip, d) => {
+                    self.ui.private = Some(ip);
+                    self.ui.selected = 0;
+                    self.ui.devices = vec![*d];
+                }
+                Event::Found(list) => {
+                    self.ui.private = None;
+                    let selected = self
+                        .ui
+                        .device()
+                        .and_then(|old| list.devices.iter().position(|d| d.udid == old.udid));
+                    self.ui.devices = list.devices;
+                    self.ui.no_usb = list.usbmuxd_missing.is_some();
+                    self.ui.selected = selected.unwrap_or_default();
+                }
+                Event::Progress(s, pin) => {
+                    if let Some(code) = pin {
+                        self.ui.pin = code;
+                    }
+                    self.ui.detail = s;
+                }
+                Event::Display(d, revision) => {
+                    self.input_revision = revision;
+                    // Never route a tap through a viewport from the old orientation.
+                    self.view = View::default();
+                    let (w, h) = d.size();
+                    self.ui.aspect = (w / h) as f32;
+                    let (pw, ph) = d.panel_px();
+                    self.ui.pixels = Some((pw as u32, ph as u32));
+                    if self.display.is_some() {
+                        self.disarm();
+                    }
+                    self.reset_input();
+                    self.turned = Rotated::default();
+                    floating::aspect(self.hwnd, self.ui.aspect);
+                    self.display = Some(d);
+                }
+                Event::Start(stream) => {
+                    let result = (|| -> Result<Video> {
+                        if self.layer.is_none() {
+                            self.layer = Some(Layer::new(self.hwnd)?);
+                        }
+                        let tx = self.tx.clone();
+                        let hwnd = self.hwnd.0 as usize;
+                        let epoch = self.epoch;
+                        let generation = self.generation;
+                        let cb: Notify = Arc::new(move |event| {
+                            if tx.send((generation, Some(epoch), event)).is_ok() {
+                                let _ = unsafe {
+                                    PostMessageW(Some(HWND(hwnd as _)), WAKE, WPARAM(0), LPARAM(0))
+                                };
+                            }
+                        });
+                        self.layer.as_ref().unwrap().play(stream, cb)
+                    })();
+                    match result {
+                        Ok(v) => self.video = Some(v),
+                        Err(e) => self.fail(format!("{e}  {}", self.lang.t("native.decoder"))),
+                    }
+                }
+                Event::Playing => {
+                    self.ui.live_codec = Some("HEVC · Windows");
+                    self.ui.mode = Mode::Live;
+                    self.send(Input::Presented(Instant::now()));
+                    self.reset_stats();
+                }
+                Event::Picture(mailbox) => {
+                    let was_live = self.ui.live();
+                    if self.mailbox.is_none() {
+                        self.mailbox = Some(mailbox.clone());
+                        self.update_limit();
+                    }
+                    self.picture = mailbox.take(self.picture.take());
+                    self.turned.invalidate();
+                    if let Some(p) = self.picture.as_ref() {
+                        let codec = if p.processor {
+                            "HEVC · D3D11 VP"
+                        } else if p.gpu {
+                            "HEVC · D3D11"
+                        } else {
+                            "HEVC · CPU"
+                        };
+                        self.ui.mode = Mode::Live;
+                        if !was_live {
+                            self.end_animation();
+                        }
+                        let changed = self.ui.live_codec != Some(codec);
+                        self.ui.live_codec = Some(codec);
+                        if !was_live || self.ui.paused {
+                            self.acknowledge();
+                        }
+                        if !was_live {
+                            self.reset_stats();
+                        }
+                        if self.minimized {
+                            continue;
+                        }
+                        if self.prefs.stats {
+                            self.count = self.count.saturating_add(1);
+                            if let Some(t) = self.picture.as_ref().and_then(|p| p.arrived) {
+                                self.latency = t.elapsed().as_millis();
+                            }
+                        }
+                        if was_live && !changed && self.view.screen.is_some() {
+                            // Bypass full-window rendering for video-only updates.
+                            unsafe {
+                                let dc = GetDC(Some(self.hwnd));
+                                if !dc.0.is_null() {
+                                    self.present(dc);
+                                    let _ = ReleaseDC(Some(self.hwnd), dc);
+                                    // Each queued event posts its own WAKE. Yield to window
+                                    // and input messages before blitting another frame.
+                                    return;
+                                }
+                            }
+                        }
+                    }
+                }
+                Event::Error(e) => {
+                    let e = if e.starts_with("Windows HEVC") {
+                        format!("{e}  {}", self.lang.t("native.decoder"))
+                    } else {
+                        e
+                    };
+                    self.fail(e);
+                }
+                Event::Done => {
+                    self.worker.take();
+                    if self.exiting {
+                        self.finish_exit();
+                        return;
+                    }
+                    self.stop();
+                    self.ui.mode = if let Some(e) = self.error.take() {
+                        self.ui.detail = e;
+                        Mode::Error
+                    } else {
+                        Mode::Idle
+                    };
+                    self.ui.hover = None;
+                    self.watch_saved();
+                }
+            }
+            self.sync_animation();
+            self.redraw();
+        }
+    }
+    fn send(&mut self, input: Input) {
+        if !self.ui.live() {
+            return;
+        }
+        if self.ui.paused && !matches!(input, Input::Presented(_) | Input::Release | Input::Detach)
+        {
+            return;
+        }
+        // A busy connection can skip motion. Never silently lose a finger/key release.
+        let motion = matches!(input, Input::Touch(TouchPhase::Move, _));
+        if let Some(job) = self.worker.as_ref() {
+            if motion && job.input.capacity() < 112 {
+                return;
+            }
+            if job
+                .input
+                .try_send((self.epoch, self.input_revision, input))
+                .is_err()
+                && !motion
+            {
+                self.fail(self.lang.t("native.overload").into());
+            }
+        }
+    }
+    fn arm(&mut self) {
+        if self.focus.is_none() && self.ui.live() && !self.ui.locked && !self.ui.paused {
+            self.focus = Some(Focus::new());
+            self.ui.keyboard = true;
+            self.redraw();
+        }
+    }
+    fn disarm(&mut self) {
+        if let Some(f) = self.focus.take() {
+            f.cancel();
+            self.ui.keyboard = false;
+            self.send(Input::Detach);
+            self.redraw();
+        }
+    }
+    fn take_edge(&mut self) -> Option<Edge> {
+        let e = self.edge.take()?;
+        unsafe {
+            let _ = KillTimer(Some(self.hwnd), EDGE_TIMER);
+        }
+        Some(e)
+    }
+    fn activate(&mut self, a: Action) {
+        use Action::*;
+        if matches!(a, Home | Lock | Back | Switcher) {
+            self.cut_wheel();
+            self.disarm();
+        }
+        match a {
+            Tools if !self.finger && !self.right && self.ui.tools_available() => {
+                self.disarm();
+                self.cut_wheel();
+                unsafe {
+                    let _ = PostMessageW(Some(self.hwnd), POPUP, WPARAM(0), LPARAM(0));
+                }
+            }
+            Pin => self.toggle_pin(),
+            Shot => self.send(Input::Capture(Command::Screenshot)),
+            Decoder => {
+                if self.ui.idle() {
+                    self.ui.backend = self.ui.backend.next();
+                    self.ui.mode = Mode::Idle;
+                }
+            }
+            Back => self.send(Input::Back),
+            Switcher => self.send(Input::Switcher),
+            Details => self.ui.details = !self.ui.details,
+            Float if self.ui.live() && !self.finger => {
+                floating::toggle(self.hwnd, self.ui.aspect);
+                self.ui.floating = floating::active();
+                self.reset_stats();
+                self.view = crate::ui::View::default();
+                self.ui.hover = None;
+            }
+            Sidebar => self.ui.hidden = !self.ui.hidden,
+            Dock => self.ui.side = !self.ui.side,
+            Stop | Cancel => self.stop(),
+            Keyboard if self.ui.live() => {
+                if self.ui.keyboard {
+                    self.disarm()
+                } else {
+                    self.arm()
+                }
+            }
+            Next if self.ui.idle() && !self.ui.devices.is_empty() => {
+                self.wake_watch.take();
+                self.ui.selected = (self.ui.selected + 1) % self.ui.devices.len();
+                self.ui.mode = Mode::Idle;
+                self.watch_saved();
+            }
+            Pair => self.begin(Job::Pair),
+            Refresh => self.begin(Job::List),
+            View if self.ui.idle() => {
+                if let Some(d) = self.ui.device() {
+                    let id = d.udid.clone();
+                    self.begin(match d.setup {
+                        Some(s) => Job::Setup(id, s),
+                        None => Job::Watch(id, self.preferences(), self.ui.private),
+                    });
+                }
+            }
+            Home => self.send(Input::Button(Button::Home)),
+            Down => self.send(Input::Button(Button::VolumeDown)),
+            Up => self.send(Input::Button(Button::VolumeUp)),
+            Lock => self.send(Input::Button(Button::Lock)),
+            _ => {}
+        }
+        self.redraw()
+    }
+    // An older queued wake must never consume a new scroll after a tap or focus change.
+    fn cut_wheel(&mut self) {
+        if self.pinch.take().is_some() {
+            unsafe {
+                let _ = KillTimer(Some(self.hwnd), PINCH_TIMER);
+            }
+        }
+        if self.wheel.take().is_some() {
+            self.wheel = WheelBatch::default();
+        }
+    }
+    fn scroll(&mut self, msg: u32, wp: WPARAM, p: LPARAM) {
+        if !self.ui.live()
+            || self.finger
+            || self.right
+            || self.pressed.is_some()
+            || self.ui.paused
+            || self.ui.locked
+        {
+            return;
+        }
+        let (Some(r), Some(d)) = (self.view.screen, self.display.as_ref()) else {
+            return;
+        };
+        let mut pt = POINT {
+            x: (p.0 as i16) as i32,
+            y: ((p.0 >> 16) as i16) as i32,
+        };
+        if !unsafe { ScreenToClient(self.hwnd, &mut pt) }.as_bool() {
+            return;
+        }
+        let (x, y) = (pt.x as f32 / self.scale, pt.y as f32 / self.scale);
+        let size = d.size();
+        let delta = (wp.0 >> 16) as i16;
+        let bar = Edge::begin(r, x, y, r.point(x, y, size)).is_some();
+        if delta == 0 || (!r.contains(x, y) && !(bar && self.prefs.wheel.switcher)) {
+            return;
+        }
+        if wp.0 & 8 != 0 && r.contains(x, y) {
+            if msg == WM_MOUSEHWHEEL {
+                return;
+            }
+            let old = self.pinch.map(|p| p.1).unwrap_or_default();
+            self.pinch = Some((
+                r.point(x, y, size),
+                (old + f64::from(delta) / 120.).clamp(-4., 4.),
+            ));
+            unsafe {
+                let _ = SetTimer(Some(self.hwnd), PINCH_TIMER, 85, None);
+            }
+            return;
+        }
+        match self.pan.feed(
+            Instant::now(),
+            msg == WM_MOUSEHWHEEL,
+            bar,
+            delta,
+            wp.0 & 4 != 0,
+            self.preferences().wheel,
+        ) {
+            Route::Scroll { horizontal, delta } => {
+                if let Some(w) = Wheel::inside(r, x, y, size, horizontal, delta)
+                    && self.wheel.add(w)
+                {
+                    self.send(Input::Wheel(self.wheel.clone()));
+                }
+            }
+            Route::Back => self.activate(Action::Back),
+            Route::Switcher => self.activate(Action::Switcher),
+            Route::Ignore => {}
+        }
+    }
+    fn pointer(&mut self, msg: u32, p: LPARAM) {
+        let x = (p.0 as i16) as f32 / self.scale;
+        let y = ((p.0 >> 16) as i16) as f32 / self.scale;
+        let action = self.view.hit(x, y);
+        let screen = self.view.screen;
+        let point = screen
+            .zip(self.display.as_ref())
+            .map(|(r, d)| r.point(x, y, d.size()));
+        match msg {
+            WM_RBUTTONUP if self.right => {
+                self.right = false;
+                self.send(Input::RightUp);
+                unsafe {
+                    let _ = ReleaseCapture();
+                }
+            }
+            WM_MOUSEMOVE if self.right => {
+                if self.moved.elapsed() >= Duration::from_millis(10) {
+                    self.moved = Instant::now();
+                    self.send(Input::Touch(TouchPhase::Move, point));
+                }
+            }
+            WM_RBUTTONDOWN
+                if !self.finger && self.ui.live() && !self.ui.paused && !self.ui.locked =>
+            {
+                if let Some(p) = point
+                    && screen.is_some_and(|r| r.contains(x, y))
+                {
+                    self.cut_wheel();
+                    self.disarm();
+                    self.right = true;
+                    self.moved = Instant::now();
+                    unsafe {
+                        let _ = SetCapture(self.hwnd);
+                    }
+                    self.send(Input::LongPress(p));
+                }
+            }
+            WM_LBUTTONDOWN if !self.finger && !self.right => {
+                self.pressed = action;
+                self.cut_wheel();
+                if let (Some(r), Some(p)) = (screen, point)
+                    && self.ui.live()
+                    && action.is_none()
+                    && !self.ui.paused
+                    && !self.ui.locked
+                {
+                    self.edge = Edge::begin(r, x, y, p);
+                    if self.edge.is_some() || r.contains(x, y) {
+                        self.finger = true;
+                        self.moved = Instant::now();
+                        if r.contains(x, y) {
+                            self.arm();
+                        }
+                        if self.edge.is_some() {
+                            unsafe {
+                                let _ = SetTimer(Some(self.hwnd), EDGE_TIMER, 320, None);
+                            }
+                        } else {
+                            self.send(Input::Touch(TouchPhase::Down, point));
+                        }
+                    }
+                }
+                if !self.finger && action != Some(Action::Keyboard) {
+                    self.disarm();
+                }
+                if action.is_some() || self.finger {
+                    unsafe {
+                        let _ = SetCapture(self.hwnd);
+                    }
+                }
+            }
+            WM_MOUSEMOVE if self.finger => {
+                if let Some(e) = self.edge.as_mut() {
+                    match e.check(x, y, false) {
+                        Choice::Wait => return,
+                        Choice::Pass => {
+                            let e = self.take_edge().unwrap();
+                            self.send(Input::Touch(TouchPhase::Down, e.phone));
+                        }
+                        Choice::Cancel | Choice::Home => {
+                            self.take_edge();
+                            self.finger = false;
+                            unsafe {
+                                let _ = ReleaseCapture();
+                            }
+                            return;
+                        }
+                    }
+                }
+                if self.moved.elapsed() >= Duration::from_millis(8) {
+                    self.moved = Instant::now();
+                    self.send(Input::Touch(TouchPhase::Move, point));
+                }
+            }
+            WM_MOUSEMOVE => {
+                if self.ui.hover != action {
+                    self.ui.hover = action;
+                    self.redraw();
+                }
+            }
+            WM_LBUTTONUP if !self.right => {
+                let was = self.pressed.take();
+                let finger = std::mem::take(&mut self.finger);
+                unsafe {
+                    let _ = ReleaseCapture();
+                }
+                if finger {
+                    if let Some(mut e) = self.take_edge() {
+                        match e.check(x, y, true) {
+                            Choice::Home => self.activate(Action::Home),
+                            Choice::Pass => {
+                                self.send(Input::Touch(TouchPhase::Down, e.phone));
+                                self.send(Input::Touch(TouchPhase::Up, point));
+                            }
+                            _ => {}
+                        }
+                    } else {
+                        self.send(Input::Touch(TouchPhase::Up, point));
+                    }
+                } else if let Some(a) = action
+                    && was == Some(a)
+                {
+                    self.activate(a);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn key(&mut self, vk: usize, down: bool, repeat: bool) {
+        let ctrl = unsafe { GetKeyState(VK_CONTROL.0 as i32) < 0 };
+        if !ctrl && matches!(vk, 0x71..=0x73) {
+            if down && !repeat && !self.finger && !self.right {
+                match vk {
+                    0x71 => self.activate(Action::Tools),
+                    0x72 => self.activate(Action::Shot),
+                    _ => self.send(Input::Capture(Command::Record(!self.ui.recording))),
+                }
+            }
+        } else if self.ui.live() && !ctrl && matches!(vk, 0x24 | 0x75 | 0x76 | 0x78 | 0x7a | 0xa6) {
+            if down && !repeat && !self.finger {
+                match vk {
+                    0x24 => self.activate(Action::Home),
+                    0x75 => self.activate(Action::Switcher),
+                    0x76 => {
+                        self.ui.reversed = !self.ui.reversed;
+                        self.pan = Pan::default();
+                        self.redraw();
+                    }
+                    0x78 => self.activate(Action::Lock),
+                    0x7a => self.activate(Action::Float),
+                    _ => self.activate(Action::Back),
+                }
+            }
+        } else if vk == 0x4b && ctrl {
+            if down && !repeat {
+                self.activate(Action::Keyboard);
+            }
+        } else if vk == 27 && down && !repeat {
+            if self.ui.keyboard {
+                self.activate(Action::Keyboard)
+            } else if self.ui.floating {
+                self.activate(Action::Float)
+            } else if !self.ui.idle() {
+                self.stop()
+            }
+        } else if self.ui.keyboard && self.ui.live() {
+            if let Some(usage) = key_usage(vk)
+                && !repeat
+                && let Some(focus) = self.focus.clone()
+            {
+                self.send(Input::Key(usage, down, focus));
+            }
+        } else if down && !repeat && self.ui.idle() {
+            if vk == 0x77 {
+                self.activate(Action::Decoder)
+            }
+            if vk == 0x74 {
+                self.activate(Action::Refresh)
+            }
+            if vk == 13 && self.view.targets.iter().any(|(_, a)| *a == Action::View) {
+                self.activate(Action::View)
+            }
+        }
+    }
+    fn present(&mut self, dc: HDC) {
+        let (Some(p), Some(screen), Some(d)) = (&self.picture, self.view.screen, &self.display)
+        else {
+            return;
+        };
+        let (w, h, ptr) = if d.rotation == devicesteer_core::Rotation::R0 {
+            (p.w, p.h, p.pixels.as_ptr())
+        } else {
+            let (w, h, pixels) = self.turned.get(p, d.rotation);
+            (w, h, pixels.as_ptr())
+        };
+        let info = BITMAPINFO {
+            bmiHeader: BITMAPINFOHEADER {
+                biSize: size_of::<BITMAPINFOHEADER>() as u32,
+                biWidth: w as i32,
+                biHeight: -(h as i32),
+                biPlanes: 1,
+                biBitCount: 32,
+                biCompression: BI_RGB.0,
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let px = |n: f32| (n * self.scale).round() as i32;
+        // Cache the rounded clip until the viewport changes. Preserve the paint
+        // region and avoid allocating a texture-sized mask on every frame.
+        unsafe {
+            let mut saved = 0;
+            if !self.ui.floating {
+                let [x, y, w, h] = [screen.0, screen.1, screen.2, screen.3].map(px);
+                let radius = ((w.min(h) as f32) * 0.154).round() as i32;
+                let geometry = [x, y, w, h, radius];
+                if self.corners.as_ref().is_none_or(|r| r.geometry != geometry) {
+                    let region = CreateRoundRectRgn(x, y, x + w + 1, y + h + 1, radius, radius);
+                    self.corners = (!region.is_invalid()).then_some(Rounded { region, geometry });
+                }
+                if let Some(c) = &self.corners {
+                    saved = SaveDC(dc);
+                    if saved != 0 {
+                        let _ = ExtSelectClipRgn(dc, Some(c.region), RGN_AND);
+                    }
+                }
+            }
+            StretchDIBits(
+                dc,
+                px(screen.0),
+                px(screen.1),
+                px(screen.2),
+                px(screen.3),
+                0,
+                0,
+                w as i32,
+                h as i32,
+                Some(ptr.cast()),
+                &info,
+                DIB_RGB_COLORS,
+                SRCCOPY,
+            );
+            if saved != 0 {
+                let _ = RestoreDC(dc, saved);
+            }
+        }
+    }
+    fn paint(&mut self, dc: HDC) {
+        let mut rect = RECT::default();
+        if unsafe { GetClientRect(self.hwnd, &mut rect) }.is_err() {
+            return;
+        }
+        let (w, h) = (rect.right, rect.bottom);
+        if w < 1 || h < 1 {
+            return;
+        }
+        let dpi = unsafe { GetDpiForWindow(self.hwnd) } as f32 / 96.;
+        self.scale = if self.ui.floating {
+            dpi
+        } else {
+            dpi.min(w as f32 / 365.).min(h as f32 / 595.)
+        };
+        if self.ui.floating && self.ui.live() && self.picture.is_some() {
+            // The borderless window is already sized to the display aspect. Skip
+            // allocating, painting and color-swapping a hidden UI behind the phone.
+            self.view = View::default();
+            self.view.screen = Some(Box2(0., 0., w as f32 / dpi, h as f32 / dpi));
+            self.present(dc);
+            return;
+        }
+        // A very large external monitor shouldn't require a full-resolution UI scratch buffer.
+        let raster = (3_200_000. / (w as f32 * h as f32)).sqrt().min(1.);
+        let (rw, rh) = (
+            (w as f32 * raster).ceil() as i32,
+            (h as f32 * raster).ceil() as i32,
+        );
+        let mut c = Canvas::new(rw as u32, rh as u32, self.scale * raster);
+        self.view = self.ui.render(&mut c, &self.lang);
+        if let (Some(video), Some(rect), Some(display)) =
+            (&self.video, self.view.screen, &self.display)
+            && let Err(e) = video.place(rect, display, self.scale)
+        {
+            self.fail(e.to_string());
+        }
+        Self::blit(dc, &mut c, 0, 0, w, h);
+        self.present(dc);
+    }
+    fn blit(dc: HDC, c: &mut Canvas, x: i32, y: i32, w: i32, h: i32) {
+        let rw = c.p.width() as i32;
+        let rh = c.p.height() as i32;
+        for pixel in c.p.data_mut().as_chunks_mut::<4>().0 {
+            pixel.swap(0, 2);
+        }
+        let info = BITMAPINFO {
+            bmiHeader: BITMAPINFOHEADER {
+                biSize: size_of::<BITMAPINFOHEADER>() as u32,
+                biWidth: rw,
+                biHeight: -rh,
+                biPlanes: 1,
+                biBitCount: 32,
+                biCompression: BI_RGB.0,
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        // Top-down opaque BGRA. GDI consumes the pixels synchronously.
+        unsafe {
+            StretchDIBits(
+                dc,
+                x,
+                y,
+                w,
+                h,
+                0,
+                0,
+                rw,
+                rh,
+                Some(c.p.data().as_ptr().cast()),
+                &info,
+                DIB_RGB_COLORS,
+                SRCCOPY,
+            );
+        }
+    }
+}
+fn is_switch_key(key: usize, context: isize, alt: i16) -> bool {
+    key == VK_TAB.0 as usize && (context & (1 << 29) != 0 || alt < 0)
+}
+
+unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
+    // Only Windows supplies these pointers, for the duration of the matching message.
+    unsafe {
+        if let Some(result) = floating::message(hwnd, msg, wp, lp) {
+            return result;
+        }
+        match msg {
+            WM_DROPFILES => {
+                sharing::receive(hwnd, windows::Win32::UI::Shell::HDROP(wp.0 as _));
+                return LRESULT(0);
+            }
+            WM_LBUTTONDOWN if sharing::try_export(hwnd, lp) => return LRESULT(0),
+            ADDRESS => {
+                let lang = APP.with(|slot| {
+                    slot.try_borrow()
+                        .ok()?
+                        .as_ref()
+                        .filter(|app| app.ui.idle())
+                        .map(|app| app.lang.clone())
+                });
+                if let Some(lang) = lang
+                    && let Some(ip) = address::ask(hwnd, &lang)
+                {
+                    APP.with(|slot| {
+                        if let Ok(mut guard) = slot.try_borrow_mut()
+                            && let Some(app) = guard.as_mut()
+                            && app.ui.idle()
+                        {
+                            app.begin(Job::Direct(ip))
+                        }
+                    });
+                }
+                return LRESULT(0);
+            }
+            BT_READY => {
+                bluetooth::ready(hwnd);
+                return LRESULT(0);
+            }
+            POPUP => {
+                tools::show(hwnd);
+                return LRESULT(0);
+            }
+            WM_DESTROY => {
+                PostQuitMessage(0);
+                return LRESULT(0);
+            }
+            WM_ERASEBKGND => return LRESULT(1),
+            WM_GETMINMAXINFO => {
+                let info = &mut *(lp.0 as *mut MINMAXINFO);
+                info.ptMinTrackSize = POINT { x: 390, y: 586 };
+                return LRESULT(0);
+            }
+            WM_DPICHANGED => {
+                let r = &*(lp.0 as *const RECT);
+                let _ = SetWindowPos(
+                    hwnd,
+                    None,
+                    r.left,
+                    r.top,
+                    r.right - r.left,
+                    r.bottom - r.top,
+                    SWP_NOZORDER | SWP_NOACTIVATE,
+                );
+                return LRESULT(0);
+            }
+            _ => {}
+        }
+        // COM and capture changes may re-enter the window procedure. Never borrow the
+        // app twice. Re-post queued worker notifications if the outer call is busy.
+        let handled = APP.with(|slot| {
+            let Ok(mut guard) = slot.try_borrow_mut() else {
+                if matches!(msg, WAKE | SPEAKERS | WM_CLOSE) {
+                    // Preserve audio-test completion when a modal call re-enters.
+                    let _ = PostMessageW(Some(hwnd), msg, wp, lp);
+                }
+                return false;
+            };
+            let Some(a) = guard.as_mut() else {
+                return false;
+            };
+            match msg {
+                WAKE => a.events(),
+                SPEAKERS => {
+                    a.testing_sound = false;
+                    a.note(
+                        a.lang
+                            .t(if wp.0 == 1 { "p5.played" } else { "p5.output" })
+                            .into(),
+                    );
+                }
+                WM_SIZE => a.size_changed(wp.0 == SIZE_MINIMIZED as usize),
+                WM_ENTERSIZEMOVE | WM_EXITSIZEMOVE => {
+                    a.moving = msg == WM_ENTERSIZEMOVE;
+                    a.sync_animation();
+                    a.update_limit();
+                    if !a.moving {
+                        a.redraw();
+                    }
+                    return false;
+                }
+                WM_PAINT => {
+                    let mut ps = PAINTSTRUCT::default();
+                    let dc = BeginPaint(hwnd, &mut ps);
+                    if !a.minimized {
+                        a.paint(dc);
+                    }
+                    let _ = EndPaint(hwnd, &ps);
+                }
+                WM_KILLFOCUS | WM_CANCELMODE => {
+                    a.leave_viewer();
+                    // In particular DefWindowProc must cancel its own menu/scroll modes.
+                    return false;
+                }
+                WM_ACTIVATEAPP if wp.0 != 0 => {
+                    a.watch_saved();
+                    return false;
+                }
+                WM_SETTINGCHANGE => {
+                    a.end_animation();
+                    a.sync_animation();
+                    return false;
+                }
+                WM_ACTIVATEAPP if wp.0 == 0 => {
+                    if a.finger
+                        || a.right
+                        || a.pressed.is_some()
+                        || a.focus.is_some()
+                        || GetCapture() == hwnd
+                    {
+                        a.leave_viewer();
+                    }
+                    return false;
+                }
+                WM_CAPTURECHANGED => {
+                    a.take_edge();
+                    if a.finger || a.right {
+                        a.cut_wheel();
+                        a.pan = Pan::default();
+                        a.send(Input::Release);
+                    }
+                    a.pressed = None;
+                    a.right = false;
+                    a.finger = false;
+                }
+                WM_DEVICECHANGE if a.ui.idle() && a.ui.private.is_none() && wp.0 == 7 => {
+                    let _ = SetTimer(Some(hwnd), USB_TIMER, 900, None);
+                }
+                WM_TIMER if wp.0 == USB_TIMER => {
+                    let _ = KillTimer(Some(hwnd), USB_TIMER);
+                    if a.ui.idle() {
+                        a.begin(Job::List);
+                    }
+                }
+                WM_TIMER if wp.0 == ANIM_TIMER => a.animate(),
+                WM_TIMER if wp.0 == STATS_TIMER => a.stats(),
+                WM_TIMER if wp.0 == TOAST_TIMER => {
+                    let _ = KillTimer(Some(hwnd), TOAST_TIMER);
+                    a.ui.toast.clear();
+                    a.redraw();
+                }
+                WM_TIMER if wp.0 == PINCH_TIMER => {
+                    let _ = KillTimer(Some(hwnd), PINCH_TIMER);
+                    if let Some((p, delta)) = a.pinch.take()
+                        && delta.abs() >= 0.05
+                    {
+                        a.send(Input::Pinch(p, 1.33f64.powf(delta).clamp(0.45, 2.2)));
+                    }
+                }
+                WM_TIMER if wp.0 == EDGE_TIMER => {
+                    let _ = KillTimer(Some(hwnd), EDGE_TIMER);
+                    if a.edge.is_some_and(|e| e.hold())
+                        && let Some(e) = a.take_edge()
+                    {
+                        a.send(Input::Touch(TouchPhase::Down, e.phone));
+                    }
+                }
+                WM_MOUSEWHEEL | WM_MOUSEHWHEEL => a.scroll(msg, wp, lp),
+                WM_XBUTTONDOWN if (wp.0 >> 16) as u16 == XBUTTON1 && a.ui.live() && !a.finger => {
+                    a.activate(Action::Back)
+                }
+                WM_MOUSEMOVE | WM_LBUTTONDOWN | WM_LBUTTONUP | WM_RBUTTONDOWN | WM_RBUTTONUP => {
+                    a.pointer(msg, lp)
+                }
+                WM_MBUTTONUP => a.activate(Action::Tools),
+                // Keep Windows app switching local, including translated key messages.
+                WM_KEYDOWN | WM_KEYUP | WM_SYSKEYDOWN | WM_SYSKEYUP
+                    if is_switch_key(wp.0, lp.0, GetKeyState(VK_MENU.0 as i32)) =>
+                {
+                    if matches!(msg, WM_KEYDOWN | WM_SYSKEYDOWN) {
+                        a.leave_viewer();
+                    }
+                    return false;
+                }
+                WM_KEYDOWN | WM_KEYUP | WM_SYSKEYDOWN | WM_SYSKEYUP
+                    if wp.0 == VK_F10.0 as usize && lp.0 & (1 << 29) == 0 =>
+                {
+                    if matches!(msg, WM_KEYDOWN | WM_SYSKEYDOWN) && lp.0 & (1 << 30) == 0 {
+                        a.toggle_pin();
+                    }
+                }
+                WM_KEYDOWN | WM_KEYUP => a.key(
+                    wp.0,
+                    msg == WM_KEYDOWN,
+                    msg == WM_KEYDOWN && lp.0 & (1 << 30) != 0,
+                ),
+                WM_CLOSE => a.request_exit(),
+                _ => return false,
+            }
+            true
+        });
+        if handled {
+            LRESULT(0)
+        } else {
+            DefWindowProcW(hwnd, msg, wp, lp)
+        }
+    }
+}
+pub fn run() -> Result<()> {
+    // One dispatcher queue, window and COM apartment on the message-loop thread.
+    unsafe {
+        let _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+        RoInitialize(RO_INIT_SINGLETHREADED)?;
+        windows::Win32::System::Ole::OleInitialize(None)?;
+        let _queue = CreateDispatcherQueueController(DispatcherQueueOptions {
+            dwSize: size_of::<DispatcherQueueOptions>() as u32,
+            threadType: DQTYPE_THREAD_CURRENT,
+            apartmentType: DQTAT_COM_NONE,
+        })?;
+        let class = w!("DeviceSteer.Native");
+        let instance = HINSTANCE(GetModuleHandleW(None)?.0);
+        let wc = WNDCLASSW {
+            lpfnWndProc: Some(proc),
+            lpszClassName: class,
+            hInstance: instance,
+            hIcon: LoadIconW(
+                Some(instance),
+                windows::core::PCWSTR(std::ptr::without_provenance(101)),
+            )?,
+            hCursor: LoadCursorW(None, IDC_ARROW)?,
+            ..Default::default()
+        };
+        if RegisterClassW(&wc) == 0 {
+            return Err(windows::core::Error::from_thread());
+        }
+        let scale = GetDpiForSystem() as f32 / 96.;
+        let width = ((394. * scale) as i32).min(GetSystemMetrics(SM_CXSCREEN) - 56);
+        let height = ((832. * scale) as i32).min(GetSystemMetrics(SM_CYSCREEN) - 92);
+        let hwnd = CreateWindowExW(
+            WINDOW_EX_STYLE::default(),
+            class,
+            w!("DeviceSteer · Preview 8"),
+            WS_OVERLAPPEDWINDOW,
+            CW_USEDEFAULT,
+            CW_USEDEFAULT,
+            width,
+            height,
+            None,
+            None,
+            Some(instance),
+            None,
+        )?;
+        let dark = 1i32;
+        let _ = DwmSetWindowAttribute(
+            hwnd,
+            DWMWA_USE_IMMERSIVE_DARK_MODE,
+            (&dark as *const i32).cast(),
+            4,
+        );
+        let settings: serde_json::Value = std::fs::read(settings_path())
+            .ok()
+            .and_then(|data| serde_json::from_slice(&data).ok())
+            .unwrap_or_default();
+        let prefs = Preferences::read(&settings);
+        floating::load(hwnd, &settings["window"]);
+        let mut app = App::new(hwnd, prefs, scale);
+        app.begin(Job::List);
+        APP.with(|s| s.replace(Some(app)));
+        windows::Win32::UI::Shell::DragAcceptFiles(hwnd, true);
+        let _ = ShowWindow(hwnd, SW_SHOW);
+        let mut m = MSG::default();
+        while GetMessageW(&mut m, None, 0, 0).0 > 0 {
+            let _ = TranslateMessage(&m);
+            DispatchMessageW(&m);
+        }
+        APP.with(|s| s.replace(None));
+        drop(_queue);
+        windows::Win32::System::Ole::OleUninitialize();
+        RoUninitialize();
+        Ok(())
+    }
+}
+pub fn report(e: windows::core::Error) {
+    unsafe {
+        let _ = MessageBoxW(
+            None,
+            &HSTRING::from(e.to_string()),
+            w!("DeviceSteer"),
+            MB_ICONERROR,
+        );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn alt_tab_stays_local_and_plain_tab_remains_available() {
+        let tab = VK_TAB.0 as usize;
+        assert!(!is_switch_key(tab, 0, 0));
+        assert!(is_switch_key(tab, 1 << 29, 0));
+        assert!(is_switch_key(tab, 0, i16::MIN));
+        assert!(!is_switch_key(VK_F11.0 as usize, 1 << 29, i16::MIN));
+    }
+
+    #[test]
+    fn idle_saved_discovery_discards_stale_wakes_and_never_starts_viewing() {
+        unsafe {
+            let hwnd = CreateWindowExW(
+                WINDOW_EX_STYLE::default(),
+                w!("STATIC"),
+                None,
+                WINDOW_STYLE::default(),
+                0,
+                0,
+                1,
+                1,
+                Some(HWND_MESSAGE),
+                None,
+                None,
+                None,
+            )
+            .unwrap();
+            let mut app = App::new(hwnd, Preferences::read(&serde_json::Value::Null), 1.);
+            app.ui.devices.push(devicesteer_core::DeviceInfo {
+                udid: "selected".into(),
+                transports: vec![],
+                name: None,
+                model_name: None,
+                product_type: None,
+                device_class: None,
+                os_version: None,
+                build_version: None,
+                unsupported: None,
+                setup: None,
+                error: None,
+            });
+            app.generation = 2;
+            for (generation, id) in [(1, "selected"), (2, "old")] {
+                app.tx
+                    .send((generation, None, Event::Nearby(id.into())))
+                    .unwrap();
+            }
+            app.events();
+            assert!(app.ui.offline());
+            app.tx
+                .send((2, None, Event::Nearby("selected".into())))
+                .unwrap();
+            app.events();
+            assert!(!app.ui.offline() && app.worker.is_none());
+            assert_eq!(app.ui.mode, Mode::Idle);
+            app.ui.mode = Mode::List;
+            let key = app.session_key();
+            app.sync_animation();
+            app.size_changed(true);
+            assert!(app.animation.is_none() && app.sprite.is_none());
+            app.ui.mode = Mode::Idle;
+            assert_eq!(app.session_key(), key);
+            let _ = DestroyWindow(hwnd);
+        }
+    }
+
+    #[test]
+    fn closing_pumps_messages_until_worker_cleanup_finishes() {
+        unsafe {
+            let hwnd = CreateWindowExW(
+                WINDOW_EX_STYLE::default(),
+                w!("STATIC"),
+                None,
+                WINDOW_STYLE::default(),
+                0,
+                0,
+                1,
+                1,
+                Some(HWND_MESSAGE),
+                None,
+                None,
+                None,
+            )
+            .unwrap();
+            let mut app = App::new(hwnd, Preferences::read(&serde_json::Value::Null), 1.);
+            app.worker = Some(Worker::inert());
+            app.ui.mode = Mode::Live;
+            // Use the close path after settings persistence. Never write user settings in a test.
+            app.exiting = true;
+            app.stop();
+            assert_eq!(app.ui.mode, Mode::Closing);
+            assert!(IsWindow(Some(hwnd)).as_bool());
+            app.tx.send((app.generation, None, Event::Done)).unwrap();
+            app.events();
+            assert!(app.worker.is_none());
+            assert!(!IsWindow(Some(hwnd)).as_bool());
+        }
+    }
+    #[test]
+    fn switching_during_a_drag_returns_capture_and_disarms_typing() {
+        // A message-only test window exercises USER32 capture without a phone or UI.
+        unsafe {
+            let hwnd = CreateWindowExW(
+                WINDOW_EX_STYLE::default(),
+                w!("STATIC"),
+                None,
+                WINDOW_STYLE::default(),
+                0,
+                0,
+                1,
+                1,
+                Some(HWND_MESSAGE),
+                None,
+                None,
+                None,
+            )
+            .unwrap();
+            for msg in [WM_KILLFOCUS, WM_ACTIVATEAPP, WM_CANCELMODE] {
+                let mut app = App::new(hwnd, Preferences::read(&serde_json::Value::Null), 1.);
+                app.ui.mode = Mode::Live;
+                app.arm();
+                let pending = app.focus.clone().unwrap();
+                app.finger = msg != WM_CANCELMODE;
+                app.right = !app.finger;
+                APP.with(|a| a.replace(Some(app)));
+                let _ = SetCapture(hwnd);
+                assert_eq!(GetCapture(), hwnd);
+                proc(hwnd, msg, WPARAM(0), LPARAM(0));
+                let app = APP.with(|a| a.take().unwrap());
+                assert_ne!(GetCapture(), hwnd);
+                assert!(!pending.active() && !app.ui.keyboard);
+                assert!(!app.finger && !app.right && app.pressed.is_none());
+                assert!(app.ui.live());
+                let mut app = app;
+                app.size_changed(true);
+                assert!(app.ui.live() && app.minimized);
+                app.size_changed(false);
+                assert!(app.ui.live() && !app.minimized);
+            }
+            DestroyWindow(hwnd).unwrap();
+        }
+    }
+}

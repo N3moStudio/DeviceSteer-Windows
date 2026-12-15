@@ -1,0 +1,232 @@
+# DeviceSteer Native · Preview 8 · Windows 11 ARM64 and x64
+
+## Install or update
+
+Close all copies of DeviceSteer. Choose one package. The viewer can reuse your existing DeviceSteer Wi-Fi pairing on the same Windows account.
+
+- **ARM64 setup for Windows on Arm** — Run `DeviceSteer-Preview8-Setup-ARM64.exe`, then open DeviceSteer from Start.
+- **x64 setup for Intel and AMD** — Run `DeviceSteer-Preview8-Setup-x64.exe`.
+
+  Both installers update the app for your Windows account in
+  `%LOCALAPPDATA%\Programs\DeviceSteer`. For future updates, close the app and run the new Setup.
+- **Portable ZIP** — Use Extract All on `DeviceSteer-Preview8-ARM64.zip` in a new folder on ARM64.
+  Use `DeviceSteer-Preview8-x64.zip` on an Intel or AMD PC.
+  Run `devicesteer-native.exe` with its matching `DeviceSteerHEVC.dll` beside it.
+
+Check that the title says Preview 8. This prototype is unsigned. Keep Windows protections enabled.
+
+## Connect and check the picture
+
+1. Unlock your iPhone. Use the same trusted Wi-Fi network as the laptop or a USB data cable.
+   For first-time setup, see “Pairing and recovery” below.
+2. Select your iPhone and choose **View Screen**. If you see **Wi-Fi pairing saved**,
+   choose **Reconnect**. Both buttons start viewing. **Pair another** is for a new pairing.
+3. Open Calculator on the iPhone. Check that the picture changes on the laptop, then click a
+   digit in the viewer and verify it appears on the phone.
+
+Your Wi-Fi pairing stays visible when a search times out. While the selected phone
+is offline, the viewer listens for its return for up to a minute. Minimizing pauses
+discovery. Restore the app or press **F5** to search again. Discovery never starts
+screen sharing. USB trust alone does not create a DeviceSteer Wi-Fi pairing.
+
+Open **Tools** with the gear at the top right, **F2** or a middle-click in the viewer.
+The gear stays available while refreshing. The search animation follows the Windows
+animation setting.
+On laptops with media keys, hold **Fn** with the function key.
+
+**Prefer Wi-Fi on connect** is on by default, even with a cable attached. To test USB, stop
+viewing, switch this preference off and reconnect. Check for USB in the viewer. For a Wi-Fi
+test, unplug the cable before connecting.
+
+## Window and controls
+
+- **F11** switches between the full viewer and Phone only. In Phone only, Alt+left-drag
+  anywhere to move the phone. Drag an edge or corner to resize it.
+- Click the **pushpin** next to the camera or press **F10** to toggle Always on top.
+  Green means pinned. The setting starts off after this update and applies in both layouts.
+  Changing layouts no longer changes which app stays in front.
+- In Phone only, middle-click or press **F2 → Show full viewer** to return to the controls.
+  **Always on top** is near the top of this menu too. Use Alt+Tab or the taskbar to switch
+  apps. Click the phone to start typing again. Drag the top left of the phone to move it.
+- Minimizing keeps the session running. Any active audio, recording and clipboard sync
+  can continue in the background. Use the red Stop button to end the session or check
+  **F2 → Stops when minimized** to restore the previous behavior. With the bundled decoder
+  the preview is limited to 15 fps during moves and resizes, and 4 fps while minimized.
+  Hidden frames skip onscreen drawing. The phone still sends video and the decoder
+  still processes reference frames. The optional Windows decoder manages its own rate.
+- **Left-click** to tap or drag to swipe. A quick right-click holds for about 0.75 seconds.
+  Keep the right button down for a longer press or drag before releasing.
+- **Scroll** with the wheel or two fingers. Shift+wheel scrolls sideways. Ctrl+wheel pinches
+  in apps that support zoom. **F7** reverses scrolling and navigation gestures.
+- **Home** opens the Home Screen. Use the mouse Back button to go back and **F6** for App
+  Switcher. The last dock icon moves the controls beside or below the phone.
+- **Tools → Phone controls** includes Control Center, Notification Center, Spotlight, Siri
+  and Toggle Software Keyboard.
+- **Tools → Scrolling and gestures** adjusts speed from 0.5× to 2×. Turn on **Swipe right to go back** or
+  **Swipe up at bottom for apps** to use trackpad navigation. Start the upward swipe with
+  the pointer at the bottom center. A wheel there can also trigger App Switcher.
+- **Click a text field** to type. **Ctrl+K** toggles the PC keyboard. Try typing 123 in a blank
+  note, press Escape, then check that typing in a Windows editor stays there.
+- **Escape** first releases the keyboard, then leaves Phone only, then stops viewing.
+
+## Move files and copied content
+
+**From the PC to the iPhone**
+
+1. Start a live session and unlock the phone. Drop one local PNG, JPEG or UTF-8 text file
+   (.txt, .md or .csv) from File Explorer onto DeviceSteer.
+2. Choose **Copy contents to iPhone for pasting**. This replaces the iPhone clipboard.
+   Open a note on the phone, press and hold in the note and choose Paste. If prompted,
+   allow pasting only in the app you intended. Use Escape to cancel the drop menu.
+3. For PDFs, videos, multiple files or an original file with its name, use
+   **Share with Windows…** and choose **My Phone** or **Phone Link** when available.
+   The Windows picker also supports other installed share targets. Check your destination
+   before sending. The picker accepts up to 32 local files in one drop.
+
+**From the iPhone to the PC**
+
+1. Copy some text in Notes or choose **Copy Photo** on a small picture in Photos.
+2. Choose **F2 → Clipboard → Save iPhone copy to Downloads**. The new TXT, PNG, JPG or TIFF goes to
+   **Downloads\\DeviceSteer**. Drag the green strip into File Explorer or a Windows app
+   that accepts the file. Click the strip to select the saved file in Explorer.
+   Dragging copies it, so the Downloads copy remains until you delete it.
+3. For original files use **Share → Link to Windows → your PC** in the iPhone app
+   if available. Check the Phone Link notification on Windows.
+
+Direct clipboard actions use the active DeviceSteer session over USB or Wi-Fi. The app
+must support copying or pasting the content. Text is limited to 1 MiB and images to
+64 MiB. The export saves the encoded image provided by the iPhone clipboard. It may
+contain private metadata such as location. A copied photo can differ from the original
+file. Share the file itself to preserve the original. The mirror does not expose arbitrary iOS drag objects.
+
+**Optional Microsoft file sharing** uses a separate pairing. Update Phone Link on Windows
+and install Link to Windows on the iPhone. Set up file sharing in Phone Link. If the
+share target is missing, try **Start → Send Files** where available. Microsoft rolls
+these features out separately. Another option is to install and sign in to OneDrive on
+both devices and enable OneDrive in **Files → Browse → … → Edit** on iPhone. Files placed
+there sync through your cloud account.
+
+## iPhone notifications in Windows
+
+1. Choose **F2 → Phone Link and notifications → Open Phone Link**, select iPhone and
+   follow the Bluetooth pairing steps. If the shortcut opens Windows settings, open
+   Phone Link from Start. Keep both devices nearby with Bluetooth on.
+2. On iPhone, open **Settings → Bluetooth → ⓘ** next to the PC. Turn on **Share System
+   Notifications**. This can expose private messages on the PC.
+3. Use **F2 → Phone Link and notifications → Windows notification settings**. Allow
+   notifications and banners for Phone Link and check Do not disturb. Test with a new
+   reminder. Use the same settings to turn banners back off.
+
+Phone Link handles alerts independently. DeviceSteer does not collect them or run a
+notification service. **F2 → Phone controls → Notification Center** just shows the
+iPhone's own notification list on the live screen.
+
+[Microsoft file sharing](https://blogs.windows.com/windows-insider/2024/12/11/sharing-files-between-your-iphone-and-windows-pc-rolling-out-to-windows-insiders/)
+ · [Start menu](https://support.microsoft.com/en-us/windows/apps/phonelink/mobile-device-in-start-menu)
+ · [Notification setup](https://support.microsoft.com/en-us/windows/apps/phonelink/setting-up-notifications-in-the-phone-link)
+ · [Apple Files guide](https://support.apple.com/en-us/102238)
+
+## Choose an audio output
+
+**iPhone only** is the default after this update. Leave both PC playback options off.
+
+**PC as the media speaker (experimental)** uses Windows Bluetooth audio reception.
+The screen still uses USB or Wi-Fi. Pair the iPhone with Windows under **Settings →
+Bluetooth & devices**. While viewing, choose **F2 → Use PC as Bluetooth speaker…**.
+Select the paired iPhone by name. If necessary, choose your PC in the iPhone
+Control Center media output picker. Play a local video with the volume low.
+
+Selecting a device turns off the duplicate audio stream. Use **F2 → Disconnect
+Bluetooth audio** to release the receiver. Ending the session also releases it.
+This route depends on Windows Bluetooth support and iOS output selection and can
+add delay. Calls, alerts and some apps can use a different route. If the device
+is missing, try the Bluetooth settings shortcut. The receiver is never started
+automatically. [Microsoft Bluetooth audio receiver documentation](https://learn.microsoft.com/en-us/windows/uwp/audio-video-camera/enable-remote-audio-playback).
+
+**Both speakers** uses the existing mirroring stream. **Also play audio on PC** was
+called **Play iPhone audio on PC** in Preview 5. It adds a copy through Windows and
+cannot silence the iPhone speaker. Turn it off if you hear an echo. The audio check
+below diagnoses this copy and the PC output, independent of Bluetooth.
+
+## Check sound
+
+1. Start with the PC volume low. Choose **F2 → Audio check → Test speakers**.
+   A short tone tests the Windows playback path even without a phone.
+   **Test tone sent** means Windows accepted playback. If you hear nothing, check
+   the output device and mute state under **Audio check → Open volume mixer**.
+2. While live, enable **F2 → Also play audio on PC**. Play a video with speech
+   that you recorded yourself. In Photos, make sure the speaker icon is unmuted.
+3. Reopen **F2 → Audio check** during playback for a fresh status. The status is
+   sampled when the menu opens and appears only when audio streaming is enabled.
+
+| Status | What to check |
+| --- | --- |
+| Waiting for iPhone audio | No recent decoded frames. Try reconnecting after closing calls and the Camera app, then compare USB with Wi-Fi. |
+| iPhone is sending silence | Check that the video has sound. Try a different clip or app. |
+| iPhone sound sent to Windows | Windows accepted audio samples. Check DeviceSteer in the Windows volume mixer, headphones and speaker choice. |
+| Windows audio queue full | Turn playback off and back on after choosing a working output. |
+| iPhone audio unavailable | The session did not offer audio or the decoder or driver failed. Check the speaker test, matching DLL and connection. |
+
+Some apps may withhold audio. The phone may still play sound. MP4 recordings remain silent.
+
+## Capture and clipboard
+
+- **F3** saves a PNG in **Pictures\DeviceSteer**.
+- **F4** starts or stops a silent MP4 in **Videos\DeviceSteer**. Starting reconnects briefly
+  for the first complete video frame. In the full viewer, wait for the red recording dot,
+  tap a Calculator digit, press F4 again and check the clip. Keep one orientation per clip.
+  Phone only hides the recording indicator.
+- **Record on connect (silent)** is off by default. Enabling it starts recording every time
+  you choose View Screen.
+- **Clipboard** offers Copy to iPhone and Copy to PC for text and images. Paste in the
+  destination app. **Sync text and images this session** shares new copies both ways.
+  Enable it separately each session and turn it off before copying private information.
+
+## Picture quality and battery
+
+Stop viewing before changing video settings in **Tools → Performance**. Use the default
+**D3D11 / CPU** decoder to access all options.
+
+- **Preview size** defaults to **Full resolution**, the size of the incoming picture.
+  A smaller window still fits the entire screen. Full resolution can use more CPU
+  and memory. For smoother playback on a busy PC, try a 1440, 960 or 720 pixel limit.
+  Preview 6 and earlier saved 960 for both the default and a manual choice. Upgrading from those versions
+  moves both to Full resolution once. Select 960 again to keep that limit.
+  Saved 720 and 1440 settings are preserved.
+- **Frame rate** offers 15, 24, 30, 60 fps or Unlimited (default). These limits apply to
+  the preview. Recording uses the incoming video.
+- **Battery saver** selects 720 pixels and 24 fps. Turning it off restores Full resolution and Unlimited.
+- **GPU scaling** is experimental. Turn it off if the picture looks wrong.
+- **Show statistics** reports viewer CPU as a share of the whole machine, RAM working set,
+  preview fps and local frame delay. The delay covers processing on the PC only. Compare
+  the same scrolling list at the same window size with and without Battery saver.
+
+For a black picture, stop, press **F8** to select CPU and try View Screen again. F8 cycles
+through automatic D3D11 / CPU, CPU and the Windows player. The Windows player relies on
+system HEVC support and disables the preview size and frame rate options.
+
+## Pairing and recovery
+
+- **First connection** requires iOS 27 or later and Developer Mode under Settings → Privacy
+  & Security. Developer Mode reduces phone security. Follow the viewer's setup prompts.
+  Preparing developer tools may download files and contact Apple.
+- **First Wi-Fi pairing** — Choose Pair over Wi-Fi. On the phone, open Settings → Privacy & Security →
+  Developer Mode → Other Devices. Select DeviceSteer. If asked, enter your own passcode
+  on the phone first, then the separate six-digit pairing code shown on the PC.
+- **USB** — Open [Apple Devices](https://apps.microsoft.com/detail/9np83lwlpz9k) and check
+  that it sees your unlocked phone. Trust your PC on the phone if prompted.
+  Windows needs compatible Apple drivers for the computer’s processor.
+- **F9** sends a short Sleep / Wake press. Locking can interrupt control and lock detection
+  can fail. Unlock on the physical iPhone and reconnect if needed. **Dim iPhone screen**
+  changes brightness only. Restoration is approximate, so check brightness afterward.
+- **Away from home** — USB works alongside cellular data. Try Personal Hotspot if the router is unavailable.
+  The **Connect by private IP (experimental)** command checks one previously paired phone
+  on a private network. A phone alone on cellular may not answer. For tests with a home VPN,
+  a hotspot or a second PC, read [CONNECTIVITY.md](CONNECTIVITY.md).
+
+Settings are in `%LOCALAPPDATA%\local.devicesteer.viewer\preview-settings.json`. Keep this
+folder private because it also holds pairing data. Uninstalling via Windows Settings →
+Apps → Installed apps leaves settings, pairings and captures in place.
+
+See `DeviceSteer-Preview8-Source.zip` for source and build scripts and `Licenses\FFmpeg.txt`
+for library licensing and rebuild instructions.

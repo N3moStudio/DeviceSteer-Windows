@@ -1,0 +1,956 @@
+//! A single local executor per active job. No background service or polling at idle.
+use crate::controls::{Focus, Point, Scroll, Step, WheelBatch};
+use crate::{
+    audio,
+    capture::{self, Command},
+    codec,
+    picture::{Continuity, Decode, Mailbox},
+    preferences::Preferences,
+    ui::Playback,
+    video,
+};
+use anyhow::{Result, bail};
+use devicesteer_core::{
+    self as ds, Button, Controller, Display, DisplayPoller, FrameStream, MediaMode, Session,
+    SetupStep, TouchPhase, setup,
+};
+use std::{
+    sync::Arc,
+    time::{Duration, Instant},
+};
+use tokio::{
+    sync::{mpsc, oneshot},
+    time::timeout,
+};
+pub type Notify = Arc<dyn Fn(Event) + Send + Sync>;
+pub enum Event {
+    Located(std::net::Ipv4Addr, Box<ds::DeviceInfo>),
+    Found(ds::DeviceList),
+    Nearby(String),
+    Offline(String),
+    Restart,
+    Paused(bool),
+    Transport(ds::Transport),
+    Capture(capture::Update),
+    Dim(bool),
+    Audio(Option<Arc<audio::Meter>>),
+    Lock(Option<bool>, usize),
+    Failed(&'static str),
+    Progress(String, Option<String>),
+    Display(Display, usize),
+    Start(video::Start),
+    Playing,
+    Picture(Mailbox),
+    Error(String),
+    Done,
+}
+pub enum Input {
+    Presented(Instant),
+    Button(Button),
+    Touch(TouchPhase, Option<(f64, f64)>),
+    Wheel(WheelBatch),
+    LongPress(Point),
+    RightUp,
+    Pinch(Point, f64),
+    Dim(bool),
+    Audio(bool),
+    Capture(Command),
+    ControlCenter,
+    Notifications,
+    Spotlight,
+    Siri,
+    Back,
+    Switcher,
+    Detach,
+    Key(u8, bool, Focus),
+    Release,
+}
+pub enum Job {
+    List,
+    Pair,
+    Setup(String, SetupStep),
+    Direct(std::net::Ipv4Addr),
+    Watch(String, Preferences, Option<std::net::Ipv4Addr>),
+}
+/// A bounded, cancellable DNS-SD watch while a saved phone is offline.
+/// Retry at widening intervals so Windows can re-resolve a sleeping device.
+/// The next user action drops the sender. No session or HID input is started.
+pub fn listen(udid: String, notify: Notify) -> Option<oneshot::Sender<()>> {
+    let (tx, mut cancel) = oneshot::channel();
+    std::thread::Builder::new()
+        .spawn(move || {
+            let Ok(rt) = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+            else {
+                return;
+            };
+            rt.block_on(async move {
+                for seconds in [5, 10, 15, 30] {
+                    let reply = tokio::select! {
+                        biased;
+                        _ = &mut cancel => return,
+                        result = ds::wait_for_wifi(&udid, Duration::from_secs(seconds)) => result,
+                    };
+                    match reply {
+                        Ok(true) => {
+                            notify(Event::Nearby(udid));
+                            return;
+                        }
+                        Ok(false) => {}
+                        Err(_) => return,
+                    }
+                }
+            });
+        })
+        .ok()?;
+    Some(tx)
+}
+
+pub struct Worker {
+    pub input: mpsc::Sender<(usize, usize, Input)>,
+    stop: Option<oneshot::Sender<()>>,
+    thread: Option<std::thread::JoinHandle<()>>,
+}
+impl Worker {
+    #[cfg(test)]
+    pub fn inert() -> Self {
+        Self {
+            input: mpsc::channel(1).0,
+            stop: None,
+            thread: None,
+        }
+    }
+    pub fn start(job: Job, notify: Notify) -> Self {
+        let (tx, rx) = mpsc::channel(128);
+        let (stop, cancel) = oneshot::channel();
+        let thread = std::thread::spawn(move || {
+            use windows::Win32::System::WinRT::*;
+            // Each device thread owns an MTA for the WinRT sample buffers.
+            let init = unsafe { RoInitialize(RO_INIT_MULTITHREADED) };
+            let result = (|| -> Result<()> {
+                init.as_ref().map_err(|e| anyhow::anyhow!("{e}"))?;
+                let rt = tokio::runtime::Builder::new_current_thread()
+                    .enable_all()
+                    .build()?;
+                let local = tokio::task::LocalSet::new();
+                let r = local.block_on(&rt, run(job, notify.clone(), rx, cancel));
+                drop(local);
+                rt.shutdown_timeout(Duration::from_millis(300));
+                r
+            })();
+            if init.is_ok() {
+                unsafe { RoUninitialize() };
+            }
+            if let Err(e) = result {
+                notify(Event::Error(format!("{e:#}")));
+            }
+            notify(Event::Done);
+        });
+        Self {
+            input: tx,
+            stop: Some(stop),
+            thread: Some(thread),
+        }
+    }
+    pub fn stop(&mut self) {
+        if let Some(tx) = self.stop.take() {
+            let _ = tx.send(());
+        }
+    }
+}
+impl Drop for Worker {
+    fn drop(&mut self) {
+        self.stop();
+        if let Some(t) = self.thread.take() {
+            let _ = t.join();
+        }
+    }
+}
+
+/// Requests for a new recording intentionally restart video (PITFALLS #28).
+enum End {
+    Stop,
+    Record,
+}
+
+#[derive(Default)]
+struct Retries {
+    used: u8,
+    viewed: bool,
+}
+
+impl Retries {
+    /// Only time spent actually viewing can replenish retries. Slow tunnel or media setup
+    /// must never turn an unreachable device into a permanent reconnect loop.
+    fn after_failure(
+        &mut self,
+        elapsed: Duration,
+        viewed_for: Option<Duration>,
+    ) -> Option<Duration> {
+        if let Some(viewed_for) = viewed_for {
+            self.viewed = true;
+            if viewed_for >= Duration::from_secs(90) {
+                self.used = 0;
+            }
+        } else if elapsed >= Duration::from_secs(30) {
+            return None;
+        }
+        let limit = if self.viewed { 2 } else { 1 };
+        if self.used >= limit {
+            return None;
+        }
+        self.used += 1;
+        Some(Duration::from_millis(900) * u32::from(self.used))
+    }
+}
+
+#[derive(Default)]
+struct PlaybackState {
+    epoch: usize,
+    presented: Option<Instant>,
+}
+
+async fn run(
+    job: Job,
+    notify: Notify,
+    rx: mpsc::Receiver<(usize, usize, Input)>,
+    mut cancel: oneshot::Receiver<()>,
+) -> Result<()> {
+    if let Job::Watch(id, mut options, address) = job {
+        let mut rx = rx;
+        let mut state = PlaybackState::default();
+        let mut retries = Retries::default();
+        loop {
+            let started = Instant::now();
+            state.presented = None;
+            let opened = tokio::select! {
+                biased;
+                _ = &mut cancel => return Ok(()),
+                result = timeout(Duration::from_secs(32), async{
+                    match address{
+                        Some(ip)=>Session::open_at(&id,ip).await,
+                        None=>Session::open_preferred(&id,options.wifi).await,
+                    }
+                }) =>
+                    result.map_err(anyhow::Error::from).and_then(|s| s),
+            };
+            let mut controller = None;
+            let outcome = match opened {
+                Ok(session) => {
+                    notify(Event::Transport(session.transport));
+                    let c = controller.insert(Controller::new(session, MediaMode::Video));
+                    let gate = Gate::default();
+                    let cb = gate.bind(notify.clone());
+                    watch(c, &mut rx, cb, &mut options, &mut state, &mut cancel).await
+                }
+                // A quiet saved phone returns to its reconnect card. Keep the
+                // bounded stream recovery policy if a live session was lost.
+                Err(e) if !retries.viewed && e.is::<ds::WifiUnanswered>() => {
+                    notify(Event::Offline(id));
+                    return Ok(());
+                }
+                Err(e) => Err(e),
+            };
+            let delay = match &outcome {
+                Ok(End::Stop) => None,
+                Ok(End::Record) => {
+                    retries = Retries {
+                        viewed: true,
+                        used: 0,
+                    };
+                    Some(Duration::ZERO)
+                }
+                Err(_) => {
+                    retries.after_failure(started.elapsed(), state.presented.map(|at| at.elapsed()))
+                }
+            };
+            // Invalidate the old picture and input immediately, before waiting for teardown.
+            if delay.is_some() {
+                state.epoch += 1;
+                notify(Event::Restart);
+            }
+            if let Some(mut controller) = controller {
+                // Keep cleanup outside select: the emergency stop cancels work, never the
+                // release of a held key, gesture or brightness adjustment.
+                let _ = timeout(Duration::from_secs(3), controller.close()).await;
+            }
+            let Some(delay) = delay else {
+                if outcome
+                    .as_ref()
+                    .is_err_and(|e| e.is::<ds::WifiUnanswered>())
+                {
+                    notify(Event::Offline(id));
+                    return Ok(());
+                }
+                return outcome.map(|_| ());
+            };
+            tokio::select! {
+                biased;
+                _ = &mut cancel => return Ok(()),
+                _ = tokio::time::sleep(delay) => {}
+            }
+        }
+    }
+    let cb = notify.clone();
+    let progress: setup::ProgressFn = Arc::new(move |p| cb(Event::Progress(p.message, p.code)));
+    let wait = Duration::from_secs(600);
+    let work = async {
+        match job {
+            Job::List => {}
+            Job::Direct(ip) => {
+                let dev = Session::identify_at(ip).await?;
+                notify(Event::Located(ip, Box::new(dev)));
+                return Ok(());
+            }
+            Job::Pair => {
+                setup::pair_wifi(wait, progress).await?;
+            }
+            Job::Setup(id, step) => {
+                let u = Some(id.as_str());
+                match step {
+                    SetupStep::Trust => setup::trust(u, wait, progress).await?,
+                    SetupStep::DeveloperMode => {
+                        setup::developer_mode(u, Some(wait), progress).await?
+                    }
+                    SetupStep::DiskImage => setup::disk_image(u, None, progress).await?,
+                };
+            }
+            Job::Watch(..) => unreachable!(),
+        }
+        notify(Event::Found(ds::viewer_devices().await?));
+        Ok(())
+    };
+    tokio::select! {_=&mut cancel=>Ok(()),r=work=>r}
+}
+
+// Closing a stream invalidates its callbacks before the UI accepts the next session.
+// A blocking decoder may finish one last frame while a new tunnel is opening.
+#[derive(Default)]
+struct Gate(Arc<std::sync::Mutex<bool>>);
+impl Gate {
+    fn bind(&self, notify: Notify) -> Notify {
+        let gate = self.0.clone();
+        Arc::new(move |e| {
+            let closed = gate.lock().unwrap();
+            if !*closed {
+                notify(e);
+            }
+        })
+    }
+}
+impl Drop for Gate {
+    fn drop(&mut self) {
+        *self.0.lock().unwrap() = true;
+    }
+}
+
+struct Abort<T>(tokio::task::JoinHandle<T>);
+impl<T> Drop for Abort<T> {
+    fn drop(&mut self) {
+        self.0.abort();
+    }
+}
+
+async fn spotlight(c: &mut Controller) -> Result<()> {
+    let attached = c.keyboard_state().0;
+    if !attached {
+        c.set_keyboard(true).await?;
+    }
+    let press = async {
+        c.key(227, true).await?;
+        c.key(44, true).await?;
+        tokio::time::sleep(Duration::from_millis(60)).await;
+        Ok::<_, anyhow::Error>(())
+    }
+    .await;
+    c.release_keys().await?;
+    if !attached {
+        c.set_keyboard(false).await?;
+    }
+    press
+}
+
+fn start_audio(
+    media: &mut ds::MediaSession,
+    on: bool,
+    notify: &Notify,
+) -> Option<Abort<Result<()>>> {
+    let meter = (on && media.has_audio()).then(|| Arc::new(audio::Meter::default()));
+    let audio = meter
+        .as_ref()
+        .map(|m| Abort(audio::spawn(media.subscribe(), m.clone())));
+    notify(Event::Audio(meter));
+    if on && audio.is_none() {
+        notify(Event::Failed("p4.noAudio"));
+    }
+    audio
+}
+
+async fn deadline(when: Option<Instant>) {
+    match when {
+        Some(at) => tokio::time::sleep_until(at.into()).await,
+        None => std::future::pending().await,
+    }
+}
+
+// During a key hold or keyboard attachment the device can send more than the 64 frames
+// in the broadcast ring. Observe continuity independently and queue only state changes.
+enum VideoChange {
+    Lost,
+    Clean(Instant),
+}
+
+fn observe(stream: &FrameStream) -> (Abort<()>, mpsc::Receiver<VideoChange>) {
+    let mut frames = stream.subscribe();
+    let (tx, rx) = mpsc::channel(8);
+    let task = tokio::task::spawn_local(async move {
+        let mut continuity = Continuity::default();
+        let mut waiting = false;
+        while let Ok(frame) = frames.recv().await {
+            let change = match continuity.check(frame.lost, frame.keyframe) {
+                Decode::Skip if !waiting => {
+                    waiting = true;
+                    VideoChange::Lost
+                }
+                Decode::Resume => {
+                    waiting = false;
+                    VideoChange::Clean(frame.arrived)
+                }
+                _ => continue,
+            };
+            if tx.send(change).await.is_err() {
+                break;
+            }
+        }
+    });
+    (Abort(task), rx)
+}
+
+#[derive(Default)]
+struct Recovery {
+    deadline: Option<Instant>,
+    clean: Option<Instant>,
+    displayed: Option<Instant>,
+}
+
+impl Recovery {
+    fn lost(&mut self) -> bool {
+        // Additional damage invalidates the previous keyframe but never extends the timeout.
+        self.clean = None;
+        self.displayed = None;
+        if self.deadline.is_some() {
+            return false;
+        }
+        self.deadline = Some(Instant::now() + Duration::from_millis(1100));
+        true
+    }
+
+    fn resume(&mut self) -> bool {
+        // Codec and monitor are independent. Either can report first, and the mailbox
+        // can replace a keyframe with a later decoded frame before the UI paints.
+        if matches!((self.clean, self.displayed), (Some(clean), Some(shown)) if shown >= clean) {
+            *self = Self::default();
+            return true;
+        }
+        false
+    }
+}
+
+#[derive(Default)]
+struct Gesture {
+    scroll: Scroll,
+    deadline: Option<Instant>,
+    right: Option<RightPress>,
+}
+
+enum RightPress {
+    Held(Point),
+    Dragging,
+    Released,
+}
+
+impl Gesture {
+    fn long_press(&mut self, at: Point) {
+        self.right = Some(RightPress::Held(at));
+        self.deadline = Some(Instant::now() + Duration::from_millis(750));
+    }
+
+    fn drag(&mut self, p: Point) -> bool {
+        match self.right {
+            Some(RightPress::Held(origin)) if (origin.0 - p.0).hypot(origin.1 - p.1) > 4.0 => {
+                self.right = Some(RightPress::Dragging);
+                self.deadline = None;
+                true
+            }
+            Some(RightPress::Dragging) => true,
+            _ => false,
+        }
+    }
+
+    fn right_up(&mut self) -> bool {
+        if self.right.is_none() {
+            return false;
+        }
+        // A quick stationary click lasts 750 ms. A drag ends on release, even if the
+        // mouse moved and came up before the long press would have fired.
+        if self.deadline.is_some() {
+            self.right = Some(RightPress::Released);
+            return false;
+        }
+        self.right = None;
+        true
+    }
+
+    fn reset(&mut self) -> bool {
+        self.deadline = None;
+        let right = self.right.take().is_some();
+        self.scroll.reset() || right
+    }
+
+    async fn step(&mut self, c: &mut Controller) -> Result<()> {
+        use TouchPhase::{Down, Move, Up};
+        self.deadline = None;
+        if self.right.is_some() {
+            if matches!(self.right, Some(RightPress::Released)) {
+                c.touch(Up, None).await?;
+                self.right = None;
+            }
+            return Ok(());
+        }
+        match self.scroll.step() {
+            Step::Begin(p, q) => {
+                c.touch(Down, Some(p)).await?;
+                c.touch(Move, Some(q)).await?;
+            }
+            Step::Move(p) => {
+                c.touch(Move, Some(p)).await?;
+            }
+            Step::Lift => {
+                c.touch(Up, None).await?;
+            }
+            Step::Idle => {}
+        }
+        // A short pause before lift prevents iOS from flinging a list (PITFALLS #17).
+        let moving = self.scroll.moving();
+        if moving || c.touching() {
+            self.deadline =
+                Some(Instant::now() + Duration::from_millis(if moving { 14 } else { 65 }));
+        }
+        Ok(())
+    }
+}
+
+async fn detach(c: &mut Controller) -> Result<()> {
+    c.release_keys().await?;
+    if c.keyboard_state().0 {
+        c.set_keyboard(false).await?;
+    }
+    Ok(())
+}
+
+async fn suspend(
+    c: &mut Controller,
+    gesture: &mut Gesture,
+    cap: &mut capture::Capture,
+) -> Result<()> {
+    gesture.reset();
+    cap.execute(c, Command::Sync(false)).await;
+    if c.touching() {
+        c.touch(TouchPhase::Up, None).await?;
+    }
+    detach(c).await
+}
+
+impl Input {
+    // Presentation acknowledges the same video stream across a rotation or
+    // lock. Release commands must still unwind contacts from the old view.
+    fn current(&self, issued: usize, revision: usize) -> bool {
+        issued == revision || self.cleanup() || matches!(self, Self::Presented(_))
+    }
+
+    fn cleanup(&self) -> bool {
+        matches!(
+            self,
+            Self::Release
+                | Self::Detach
+                | Self::RightUp
+                | Self::Capture(Command::Sync(false) | Command::Record(false))
+                | Self::Audio(false)
+                | Self::Dim(false)
+        )
+    }
+
+    fn discard(self) {
+        // The batch is shared with the UI. Drain its pending wake-up as well as the command.
+        if let Self::Wheel(batch) = self {
+            batch.take();
+        }
+    }
+}
+
+async fn watch(
+    c: &mut Controller,
+    rx: &mut mpsc::Receiver<(usize, usize, Input)>,
+    notify: Notify,
+    options: &mut Preferences,
+    state: &mut PlaybackState,
+    cancel: &mut oneshot::Receiver<()>,
+) -> Result<End> {
+    let display = tokio::select! {
+        biased;
+        _ = &mut *cancel => return Ok(End::Stop),
+        result = timeout(Duration::from_secs(10), c.display()) => result??,
+    };
+    let mut revision = 0usize;
+    notify(Event::Display(display.clone(), revision));
+    let mut poller = DisplayPoller::new(c.session.adapter().clone(), c.session.rsd().clone());
+    let mut probe = ds::LockProbe::new(c.session.adapter().clone(), c.session.rsd().clone());
+    let cb = notify.clone();
+    let mut cap = capture::Capture::new(move |u| cb(Event::Capture(u)));
+    let media = {
+        let started = std::cell::Cell::new(false);
+        let opening = async {
+            started.set(true);
+            c.ensure_media().await
+        };
+        tokio::pin!(opening);
+        tokio::select! {
+            biased;
+            _ = &mut *cancel => {
+                // A partially started stream lives inside the open future until it returns.
+                // Give it a short chance to reach Controller::close for a named stop.
+                if started.get() {
+                    let _ = timeout(Duration::from_millis(900), opening).await;
+                }
+                return Ok(End::Stop);
+            }
+            result = timeout(Duration::from_secs(20), &mut opening) => result??,
+        }
+    };
+    let sid = media.session_token();
+    let (stream, frames) = FrameStream::native(media);
+    if options.auto {
+        cap.auto_record(&stream, display.rotation);
+        // A reconnect after interruption must not silently start a new recording.
+        options.auto = false;
+    }
+    let (_monitor, mut changes) = observe(&stream);
+    let mut audio = start_audio(media, options.audio, &notify);
+    let backend = options.backend;
+    let render = codec::Options {
+        edge: options.edge,
+        fps: options.fps,
+        processor: options.processor,
+    };
+    let mut pump = Abort(if backend == Playback::Windows {
+        tokio::task::spawn_local(video::pump(frames, notify.clone()))
+    } else {
+        let panel = display.clone();
+        let receiver = notify.clone();
+        tokio::task::spawn_blocking(move || {
+            codec::pump(frames, panel, receiver, backend == Playback::Auto, render)
+        })
+    });
+    let (status, mut lock) = mpsc::channel(1);
+    let _probe = Abort(tokio::task::spawn_local(async move {
+        let mut last = None;
+        loop {
+            let state = probe.ask().await.locked();
+            if state != last {
+                if status.send(state).await.is_err() {
+                    break;
+                }
+                last = state;
+            }
+            tokio::time::sleep(Duration::from_secs(2)).await;
+        }
+    }));
+    let mut locked = false;
+    // Separate display connection so rotation checks never block pointer events.
+    let (tx, mut turns) = mpsc::channel(1);
+    let mut size = display.size();
+    let mut previous = display;
+    let _poll = Abort(tokio::task::spawn_local(async move {
+        loop {
+            tokio::time::sleep(Duration::from_millis(900)).await;
+            match poller.ask().await {
+                Ok(d) if d != previous => {
+                    previous = d.clone();
+                    if tx.send(d).await.is_err() {
+                        break;
+                    }
+                }
+                Ok(_) => {}
+                Err(_) => break,
+            }
+        }
+    }));
+    let mut gesture = Gesture::default();
+    let mut startup = Some(Instant::now() + Duration::from_secs(9));
+    let mut recovery = Recovery::default();
+    use TouchPhase::{Down, Move, Up};
+    let active = async {
+        loop {
+            tokio::select! {
+                // Invalidate stale input before polling the queue or advancing a gesture.
+                biased;
+                exit = &mut pump.0 => { exit??; bail!("Video ended") },
+                _ = deadline(startup) => bail!("Timed out waiting for video playback"),
+                _ = deadline(recovery.deadline) => bail!("Timed out waiting for a fresh video frame"),
+                change = changes.recv() => {
+                    match change {
+                        None => bail!("Video connection closed"),
+                        Some(VideoChange::Lost) => {
+                            if recovery.lost() {
+                                state.epoch += 1;
+                                notify(Event::Paused(true));
+                                // The Windows media source cannot flush the old reference chain.
+                                // Reopen it rather than showing a possibly damaged picture.
+                                if backend == Playback::Windows {
+                                    bail!("Windows video stream interrupted");
+                                }
+                                timeout(Duration::from_millis(750), suspend(c, &mut gesture, &mut cap)).await??;
+                                if let (Some(ssrc), Some(media)) = (stream.ssrc(), c.media_mut()) {
+                                    let _ = timeout(Duration::from_millis(300), media.request_keyframe(ssrc)).await;
+                                }
+                            }
+                        }
+                        Some(VideoChange::Clean(at)) => recovery.clean = Some(at),
+                    }
+                }
+                status = lock.recv() => {
+                    let Some(status) = status else { bail!("Device connection closed") };
+                    // A missing reply cannot unlock a previously locked phone.
+                    let next = status.unwrap_or(locked);
+                    if next != locked {
+                        revision += 1;
+                    }
+                    locked = next;
+                    notify(Event::Lock(status, revision));
+                    if locked {
+                        suspend(c, &mut gesture, &mut cap).await?;
+                    }
+                }
+                d = turns.recv() => {
+                    let Some(d) = d else { bail!("Display connection closed") };
+                    gesture.reset();
+                    if c.touching() { c.touch(Up, None).await?; }
+                    size = d.size();
+                    if c.set_display(d.clone()).await? { bail!("Display changed. Reconnect to resume.") }
+                    // Delayed taps still carry their old coordinate space.
+                    // Mark them stale before notifying the UI (PITFALLS #27).
+                    revision += 1;
+                    notify(Event::Display(d, revision));
+                }
+                _ = async {
+                    match &mut audio {
+                        Some(a) => { let _ = (&mut a.0).await; },
+                        None => std::future::pending().await
+                    }
+                } => {
+                    audio = None;
+                    options.audio = false;
+                    notify(Event::Audio(None));
+                    notify(Event::Failed("p4.noAudio"));
+                }
+                _ = deadline(gesture.deadline) => gesture.step(c).await?,
+                cmd = rx.recv() => {
+                    let Some((source, issued, cmd)) = cmd else { return Ok(End::Stop) };
+                    if source != state.epoch || !cmd.current(issued,revision) {
+                        cmd.discard();
+                        continue;
+                    }
+                    if let Input::Presented(at) = cmd {
+                        state.presented.get_or_insert_with(Instant::now);
+                        startup = None;
+                        recovery.displayed = Some(at);
+                    } else {
+                        let wake = matches!(cmd, Input::Button(Button::Lock | Button::Home | Button::VolumeUp | Button::VolumeDown));
+                        if !cmd.cleanup() && (recovery.deadline.is_some() || (startup.is_some() && !wake) || (locked && !wake)) {
+                            cmd.discard();
+                            if locked { notify(Event::Failed("p4.locked")); }
+                            continue;
+                        }
+                        if !matches!(cmd, Input::Wheel(_) | Input::Key(..) | Input::Detach | Input::RightUp | Input::Touch(Move, _))
+                            && gesture.reset() {
+                            c.touch(Up, None).await?;
+                        }
+                        match cmd {
+                            Input::Presented(_) => unreachable!(),
+                            Input::RightUp => {
+                                if gesture.right_up() { c.touch(Up, None).await?; }
+                            }
+                            Input::Capture(Command::Record(true)) => {
+                                options.auto = true;
+                                return Ok(End::Record);
+                            }
+                            Input::Capture(command) => cap.execute(c, command).await,
+                            Input::Dim(on) => {
+                                c.dim(on).await?;
+                                notify(Event::Dim(on));
+                            }
+                            Input::Audio(on) => {
+                                audio.take();
+                                options.audio = on;
+                                if let Some(media) = c.media_mut() {
+                                    audio = start_audio(media, on, &notify);
+                                }
+                            }
+                            Input::ControlCenter | Input::Notifications => {
+                                let x = size.0 * if matches!(cmd, Input::ControlCenter) { 0.86 } else { 0.14 };
+                                c.drag((x, 1.), (x, size.1 * 0.60), Duration::from_millis(290), ds::Motion::Place).await?;
+                            }
+                            Input::Pinch(p, factor) => {
+                                if c.pinch_at(p, factor).await.is_err() {
+                                    notify(Event::Failed("p4.failed"));
+                                }
+                            }
+                            Input::Spotlight => spotlight(c).await?,
+                            Input::Siri => c.siri().await?,
+                            Input::Button(Button::Eject) => {
+                                if !c.keyboard_state().0 { c.set_keyboard(true).await?; }
+                                c.button(Button::Eject).await?;
+                            }
+                            Input::Button(b) => c.button(b).await?,
+                            Input::Touch(Move, p) if gesture.right.is_some() => {
+                                if let Some(p) = p && gesture.drag(p) { c.touch(Move, Some(p)).await?; }
+                            }
+                            Input::Touch(phase, p) => {
+                                if phase != Move || c.touching() { c.touch(phase, p).await?; }
+                            }
+                            Input::Wheel(batch) => {
+                                if let Some(w) = batch.take()
+                                    && gesture.right.is_none()
+                                    && (!c.touching() || gesture.deadline.is_some()) {
+                                    let moving = gesture.scroll.moving();
+                                    gesture.scroll.add(w, size);
+                                    if gesture.scroll.moving() {
+                                        if !moving || gesture.deadline.is_none() {
+                                            gesture.deadline = Some(Instant::now());
+                                        }
+                                    } else {
+                                        gesture.deadline = Some(Instant::now() + Duration::from_millis(65));
+                                    }
+                                }
+                            }
+                            Input::LongPress(p) => {
+                                if !c.touching() {
+                                    c.touch(Down, Some(p)).await?;
+                                    gesture.long_press(p);
+                                }
+                            }
+                            Input::Back => {
+                                let y = size.1 * 0.5;
+                                c.drag((1., y), (size.0 * 0.78, y), Duration::from_millis(255), ds::Motion::Place).await?;
+                            }
+                            Input::Switcher => {
+                                c.button(Button::Home).await?;
+                                tokio::time::sleep(Duration::from_millis(70)).await;
+                                c.button(Button::Home).await?;
+                            }
+                            Input::Detach => detach(c).await?,
+                            Input::Key(usage, down, focus) => {
+                                if focus.active() && down && !c.keyboard_state().0 { c.set_keyboard(true).await?; }
+                                if focus.active() && c.keyboard_state().0 { c.key(usage, down).await?; }
+                            }
+                            Input::Release => { c.release_keys().await?; c.touch(Up, None).await?; }
+                        }
+                    }
+                }
+            }
+            if c.media().is_none_or(|m| m.session_token() != sid) {
+                bail!("Stream restarted. Reconnect to resume.")
+            }
+            if recovery.resume() {
+                notify(Event::Paused(false));
+            }
+        }
+    };
+    tokio::select! {
+        biased;
+        _ = cancel => Ok(End::Stop),
+        result = active => result,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn changes_of_orientation_or_lock_discard_old_controls_but_keep_cleanup() {
+        let tap = Input::Touch(TouchPhase::Down, Some((120., 240.)));
+        assert!(tap.current(0, 0));
+        assert!(!tap.current(0, 1));
+        assert!(!Input::Button(Button::Home).current(0, 2));
+        assert!(!Input::Capture(Command::Send).current(0, 2));
+        assert!(Input::Capture(Command::Sync(false)).current(0, 1));
+        assert!(Input::Release.current(0, 1));
+        assert!(Input::Detach.current(0, 2));
+        assert!(Input::Presented(Instant::now()).current(0, 1));
+    }
+    #[test]
+    fn long_or_repeated_startup_failures_stop() {
+        let mut budget = Retries::default();
+        assert!(
+            budget
+                .after_failure(Duration::from_secs(92), None)
+                .is_none()
+        );
+        assert!(budget.after_failure(Duration::from_secs(3), None).is_some());
+        assert!(budget.after_failure(Duration::from_secs(3), None).is_none());
+    }
+
+    #[test]
+    fn restart_budget_depends_on_actual_viewing() {
+        let mut budget = Retries::default();
+        let failed = Duration::from_secs(100);
+        let flash = Some(Duration::from_secs(1));
+        assert!(budget.after_failure(failed, flash).is_some());
+        assert!(budget.after_failure(failed, flash).is_some());
+        assert!(budget.after_failure(failed, flash).is_none());
+        assert!(
+            budget
+                .after_failure(failed, Some(Duration::from_secs(91)))
+                .is_some()
+        );
+    }
+
+    #[test]
+    fn damaged_video_requires_a_displayed_picture_from_the_clean_chain() {
+        let mut r = Recovery::default();
+        let before = Instant::now();
+        let clean = before + Duration::from_millis(8);
+        assert!(r.lost());
+        let limit = r.deadline;
+        r.displayed = Some(before);
+        r.clean = Some(clean);
+        assert!(!r.resume());
+        assert!(!r.lost());
+        assert_eq!(r.deadline, limit);
+        r.displayed = Some(clean + Duration::from_millis(8));
+        assert!(!r.resume());
+        r.clean = Some(clean);
+        assert!(r.resume());
+        assert!(r.deadline.is_none());
+        assert!(!r.resume());
+    }
+
+    #[test]
+    fn quick_right_click_waits_but_drag_releases_immediately() {
+        let mut g = Gesture::default();
+        let at = (20., 30.);
+        g.long_press(at);
+        assert!(!g.drag((21., 31.)));
+        assert!(!g.right_up());
+        assert!(g.deadline.is_some());
+        assert!(g.reset());
+        assert!(g.deadline.is_none());
+        g.long_press(at);
+        assert!(g.drag((40., 50.)));
+        assert!(g.deadline.is_none());
+        assert!(g.right_up());
+        assert!(!g.right_up());
+    }
+}

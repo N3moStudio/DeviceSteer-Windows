@@ -1,0 +1,470 @@
+//! Native, keyboard-navigable popup. Never hold the app borrow during the menu
+//! message loop. A command may only affect the session that opened the menu.
+use super::*;
+use crate::capture::Command;
+#[derive(Clone)]
+enum Tool {
+    PhoneLink,
+    Notices,
+    Address,
+    RemoteDesktop,
+    TestSound,
+    Mixer,
+    Audio,
+    Bluetooth,
+    Dim,
+    ControlCenter,
+    Notifications,
+    Spotlight,
+    Siri,
+    SoftKeys,
+    Zoom(f64),
+    Capture(Command),
+    Pin,
+    StopMinimized,
+    Float,
+    Stats,
+    Gpu,
+    Edge(usize),
+    Rate(u32),
+    Battery,
+    Auto,
+    Wifi,
+    Back,
+    Apps,
+    Reverse,
+    Speed(u8),
+    Decoder,
+    Stop,
+}
+
+struct Menu(HMENU);
+impl Drop for Menu {
+    fn drop(&mut self) {
+        unsafe {
+            let _ = DestroyMenu(self.0);
+        }
+    }
+}
+impl Menu {
+    fn new() -> Result<Self> {
+        unsafe { CreatePopupMenu().map(Self) }
+    }
+    fn sub(&self, title: &str) -> Result<HMENU> {
+        let child = Self::new()?;
+        unsafe {
+            AppendMenuW(self.0, MF_POPUP, child.0.0 as usize, &HSTRING::from(title))?;
+        }
+        let handle = child.0;
+        std::mem::forget(child);
+        Ok(handle)
+    }
+    fn separator(&self) -> Result<()> {
+        unsafe { AppendMenuW(self.0, MF_SEPARATOR, 0, None) }
+    }
+}
+struct Popup {
+    menu: Menu,
+    items: Vec<Tool>,
+    position: POINT,
+    session: (usize, usize, Mode),
+}
+impl App {
+    pub(super) fn session_key(&self) -> (usize, usize, Mode) {
+        (
+            self.generation,
+            self.epoch,
+            if self.ui.mode == Mode::List {
+                Mode::Idle
+            } else {
+                self.ui.mode
+            },
+        )
+    }
+    fn popup(&self) -> Result<Popup> {
+        let mut pos = POINT::default();
+        unsafe {
+            GetCursorPos(&mut pos)?;
+        }
+        if let Some((rect, _)) = self.view.targets.iter().find(|(_, a)| *a == Action::Tools) {
+            pos = POINT {
+                x: ((rect.0 + rect.2) * self.scale) as i32,
+                y: ((rect.1 + rect.3) * self.scale) as i32,
+            };
+            unsafe {
+                let _ = ClientToScreen(self.hwnd, &mut pos);
+            }
+        }
+        let root = Menu::new()?;
+        let m = root.0;
+        let u = &self.ui;
+        let p = &self.prefs;
+        let t = |k: &str| self.lang.t(k);
+        let mut items = Vec::new();
+        let mut add =
+            |menu: HMENU, item: Tool, text: &str, checked: bool, enabled: bool| -> Result<()> {
+                items.push(item);
+                let mut flags = MF_STRING;
+                if checked {
+                    flags |= MF_CHECKED;
+                }
+                if !enabled {
+                    flags |= MF_GRAYED;
+                }
+                unsafe { AppendMenuW(menu, flags, items.len(), &HSTRING::from(text)) }
+            };
+        use Tool::*;
+        // In the borderless window these are the only visible ways back.
+        // Keep both commands above the fold even on a small, high-DPI display.
+        if u.live() {
+            let label = if u.floating {
+                "p6.showViewer"
+            } else {
+                "native.phoneOnly"
+            };
+            add(m, Float, &format!("{}\tF11", t(label)), false, true)?;
+        }
+        add(
+            m,
+            Pin,
+            &format!("{}\tF10", t("p4.pin")),
+            floating::pinned(self.hwnd),
+            true,
+        )?;
+        add(m, StopMinimized, t("native.eco"), p.stop_minimized, true)?;
+        root.separator()?;
+        let access = !u.locked && !u.paused;
+        if u.live() {
+            let controls = root.sub(t("p4.control"))?;
+            add(controls, ControlCenter, t("p4.cc"), false, access)?;
+            add(
+                controls,
+                Notifications,
+                t("p4.notifications"),
+                false,
+                access,
+            )?;
+            add(controls, Spotlight, "Spotlight", false, access)?;
+            add(controls, Siri, "Siri", false, access)?;
+            add(controls, SoftKeys, t("keyboard.software"), false, access)?;
+            add(controls, Zoom(1.7), t("p4.zoomIn"), false, access)?;
+            add(controls, Zoom(0.59), t("p4.zoomOut"), false, access)?;
+            add(m, Dim, t("p4.dim"), self.dim, access || self.dim)?;
+            let bt = self.bt.enabled();
+            add(m, Audio, t("p6.mirror"), p.audio, !bt)?;
+            let label = if bt { "p6.disconnect" } else { "p6.bt" };
+            add(
+                m,
+                Bluetooth,
+                t(label),
+                bt,
+                !self.bt.pending() && (bt || access),
+            )?;
+            let clipboard = root.sub(t("p4.clipboard"))?;
+            add(
+                clipboard,
+                Capture(Command::Export),
+                t("p5.export"),
+                false,
+                access,
+            )?;
+            add(
+                clipboard,
+                Capture(Command::Send),
+                t("p4.send"),
+                false,
+                access,
+            )?;
+            add(
+                clipboard,
+                Capture(Command::Receive),
+                t("p4.receive"),
+                false,
+                access,
+            )?;
+            add(
+                clipboard,
+                Capture(Command::Sync(!self.sync)),
+                t("p4.sync"),
+                self.sync,
+                access || self.sync,
+            )?;
+            root.separator()?;
+            add(
+                m,
+                Capture(Command::Screenshot),
+                &format!("{}\tF3", t("p4.shot")),
+                false,
+                access,
+            )?;
+            let label = if u.recording { "p4.end" } else { "p4.record" };
+            add(
+                m,
+                Capture(Command::Record(!u.recording)),
+                &format!("{}\tF4", t(label)),
+                u.recording,
+                access || u.recording,
+            )?;
+        }
+        let check = root.sub(t("p5.audioCheck"))?;
+        if let Some(meter) = &self.meter {
+            let key = meter.key(Instant::now());
+            unsafe {
+                AppendMenuW(check, MF_STRING | MF_GRAYED, 0, &HSTRING::from(t(key)))?;
+            }
+        }
+        add(check, TestSound, t("p5.test"), false, !self.testing_sound)?;
+        add(check, Mixer, t("p5.mixer"), false, true)?;
+        let links = root.sub(t("p5.link"))?;
+        add(links, PhoneLink, t("p5.open"), false, true)?;
+        add(links, Notices, t("p5.settings"), false, true)?;
+        add(m, Auto, t("p4.auto"), p.auto, true)?;
+        root.separator()?;
+        let gestures = root.sub(t("p4.gestures"))?;
+        add(gestures, Back, t("p4.back"), p.wheel.back, true)?;
+        add(gestures, Apps, t("p4.apps"), p.wheel.switcher, true)?;
+        add(
+            gestures,
+            Reverse,
+            &format!("{}\tF7", t("p4.reverse")),
+            u.reversed,
+            true,
+        )?;
+        for (n, label) in ["0.5×", "0.75×", "1×", "1.5×", "2×"]
+            .into_iter()
+            .enumerate()
+        {
+            let speed = n as u8 + 1;
+            add(gestures, Speed(speed), label, p.wheel.speed == speed, true)?;
+        }
+        let perf = root.sub(t("p4.perf"))?;
+        let can_set = (u.idle() || u.mode == Mode::List) && u.backend != Playback::Windows;
+        add(perf, Stats, t("p4.stats"), p.stats, true)?;
+        if !u.idle() && u.mode != Mode::List {
+            add(perf, Decoder, t("p4.pause"), false, false)?;
+        }
+        add(
+            perf,
+            Decoder,
+            &format!("{}\tF8", u.backend.label()),
+            false,
+            u.idle(),
+        )?;
+        add(
+            perf,
+            Battery,
+            t("p4.battery"),
+            p.edge == 720 && p.fps == 24,
+            can_set,
+        )?;
+        add(
+            perf,
+            Gpu,
+            t("p4.gpu"),
+            p.processor,
+            (u.idle() || u.mode == Mode::List) && u.backend == Playback::Auto,
+        )?;
+        for edge in [0, 1440, 960, 720] {
+            let option = if edge == 0 {
+                t("p4.native").to_owned()
+            } else {
+                format!("{edge} px")
+            };
+            add(
+                perf,
+                Edge(edge),
+                &format!("{}   ·   {option}", t("p4.resolution")),
+                p.edge == edge,
+                can_set,
+            )?;
+        }
+        for fps in [15, 24, 30, 60, 0] {
+            let option = if fps == 0 {
+                t("p4.max").to_owned()
+            } else {
+                format!("{fps} FPS")
+            };
+            add(
+                perf,
+                Rate(fps),
+                &format!("{}   ·   {option}", t("p4.fps")),
+                p.fps == fps,
+                can_set,
+            )?;
+        }
+        add(m, Wifi, t("p4.wifi"), p.wifi, true)?;
+        if u.idle() {
+            add(m, Address, t("p4.address"), false, true)?;
+            add(m, RemoteDesktop, t("p4.desktop"), false, true)?;
+        }
+        if u.live() {
+            add(m, Stop, &format!("{}\tEsc", t("session.stop")), false, true)?;
+        }
+        Ok(Popup {
+            menu: root,
+            items,
+            position: pos,
+            session: self.session_key(),
+        })
+    }
+    fn run_tool(&mut self, tool: Tool) {
+        use Tool::*;
+        match tool {
+            PhoneLink => {
+                if !sharing::shell(
+                    self.hwnd,
+                    w!("shell:AppsFolder\\Microsoft.YourPhone_8wekyb3d8bbwe!App"),
+                ) && !sharing::shell(self.hwnd, w!("ms-settings:mobile-devices"))
+                {
+                    self.note(self.lang.t("p4.failed").into());
+                }
+            }
+            Notices => {
+                if !sharing::shell(self.hwnd, w!("ms-settings:notifications")) {
+                    self.note(self.lang.t("p4.failed").into());
+                }
+            }
+            Address => unsafe {
+                let _ = PostMessageW(Some(self.hwnd), ADDRESS, WPARAM(0), LPARAM(0));
+            },
+            RemoteDesktop => {
+                if open_desktop().is_none() {
+                    self.note(self.lang.t("p4.failed").to_owned());
+                }
+            }
+            Pin => self.toggle_pin(),
+            StopMinimized => {
+                self.prefs.stop_minimized = !self.prefs.stop_minimized;
+                self.ui.stop_minimized = self.prefs.stop_minimized;
+            }
+            Float => self.activate(Action::Float),
+            Stop => self.stop(),
+            Dim => self.send(Input::Dim(!self.dim)),
+            TestSound => {
+                if self.testing_sound {
+                    return;
+                }
+                let hwnd = self.hwnd.0 as usize;
+                self.testing_sound = std::thread::Builder::new()
+                    .spawn(move || {
+                        let ok = crate::audio::test_output().is_ok();
+                        unsafe {
+                            let _ = PostMessageW(
+                                Some(HWND(hwnd as _)),
+                                SPEAKERS,
+                                WPARAM(usize::from(ok)),
+                                LPARAM(0),
+                            );
+                        }
+                    })
+                    .is_ok();
+                if !self.testing_sound {
+                    self.note(self.lang.t("p5.output").into());
+                }
+            }
+            Mixer => {
+                if !sharing::shell(self.hwnd, w!("ms-settings:apps-volume")) {
+                    self.note(self.lang.t("p4.failed").into());
+                }
+            }
+            Bluetooth => bluetooth::toggle(self),
+            Audio => self.send(Input::Audio(!self.prefs.audio)),
+            ControlCenter => self.send(Input::ControlCenter),
+            Notifications => self.send(Input::Notifications),
+            Spotlight => self.send(Input::Spotlight),
+            Siri => self.send(Input::Siri),
+            SoftKeys => {
+                self.arm();
+                self.send(Input::Button(Button::Eject));
+            }
+            Zoom(f) => {
+                if let Some(d) = &self.display {
+                    let (x, y) = d.size();
+                    self.send(Input::Pinch((x / 2., y / 2.), f));
+                }
+            }
+            Capture(command) => {
+                // A failed new export must not leave the last photo offered for drag.
+                if matches!(command, Command::Export) {
+                    self.ui.exported = None;
+                }
+                self.send(Input::Capture(command));
+            }
+            Stats => {
+                self.prefs.stats = !self.prefs.stats;
+                self.reset_stats();
+            }
+            Gpu => self.prefs.processor = !self.prefs.processor,
+            Edge(n) => self.prefs.edge = n,
+            Rate(n) => self.prefs.fps = n,
+            Battery => {
+                let saver = self.prefs.edge == 720 && self.prefs.fps == 24;
+                (self.prefs.edge, self.prefs.fps) = if saver { (0, 0) } else { (720, 24) };
+            }
+            Auto => self.prefs.auto = !self.prefs.auto,
+            Wifi => self.prefs.wifi = !self.prefs.wifi,
+            Decoder => self.activate(Action::Decoder),
+            Back => self.prefs.wheel.back = !self.prefs.wheel.back,
+            Apps => self.prefs.wheel.switcher = !self.prefs.wheel.switcher,
+            Reverse => self.ui.reversed = !self.ui.reversed,
+            Speed(n) => self.prefs.wheel.speed = n,
+        }
+        self.pan = Pan::default();
+        self.save();
+        self.redraw();
+    }
+}
+pub(super) fn show(hwnd: HWND) {
+    let Some(popup) = APP.with(|slot| {
+        let guard = slot.try_borrow().ok()?;
+        let app = guard.as_ref()?;
+        if !app.ui.tools_available() {
+            return None;
+        }
+        app.popup().ok()
+    }) else {
+        return;
+    };
+    let pt = popup.position;
+    let choice = unsafe {
+        TrackPopupMenu(
+            popup.menu.0,
+            TPM_RETURNCMD | TPM_RIGHTALIGN | TPM_NONOTIFY,
+            pt.x,
+            pt.y,
+            None,
+            hwnd,
+            None,
+        )
+    }
+    .0;
+    if choice > 0
+        && let Some(item) = popup.items.get(choice as usize - 1)
+    {
+        APP.with(|slot| {
+            if let Ok(mut guard) = slot.try_borrow_mut()
+                && let Some(app) = guard.as_mut()
+                && popup.session == app.session_key()
+            {
+                app.run_tool(item.clone());
+            }
+        });
+    }
+}
+
+// User-initiated launcher only. Windows owns the connection dialog and credentials.
+// Never pass a host, prompt for credentials here or change inbound access settings.
+fn open_desktop() -> Option<()> {
+    use std::{ffi::OsString, os::windows::ffi::OsStringExt, path::PathBuf};
+    use windows::Win32::System::SystemInformation::GetSystemDirectoryW;
+    let mut path = [0u16; 512];
+    let len = unsafe { GetSystemDirectoryW(Some(&mut path)) } as usize;
+    if len == 0 || len >= path.len() {
+        return None;
+    }
+    let executable = PathBuf::from(OsString::from_wide(&path[..len])).join("mstsc.exe");
+    std::process::Command::new(executable)
+        .spawn()
+        .ok()
+        .map(|_| ())
+}

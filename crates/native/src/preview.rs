@@ -1,0 +1,213 @@
+//! Offline screenshot fixtures. Excluded from the Windows application.
+use crate::{draw::*, layout::Box2, ui::*};
+use devicesteer_core::{DeviceInfo, Transport};
+fn calculator(c: &mut Canvas, Box2(x, y, w, h): Box2) {
+    let m = w / 4.;
+    c.rect(Box2(x, y, w, h), 0., 0x030304);
+    c.text(x + w * 0.086, y + 0.091 * w, "9:41", w * 0.046, WHITE, true);
+    c.rect(
+        Box2(x + w * 0.805, y + w * 0.07, w * 0.09, w * 0.038),
+        3.,
+        0xd5dbdd,
+    );
+    for i in 0..4 {
+        let a = i as f32;
+        c.rect(
+            Box2(
+                x + w * (0.73 + a * 0.014),
+                y + w * (0.093 - a * 0.008),
+                w * 0.009,
+                w * (0.014 + a * 0.008),
+            ),
+            1.,
+            WHITE,
+        );
+    }
+    c.circle(x + w * 0.108, y + w * 0.26, w * 0.068, 0x29292c, 0.);
+    c.circle(x + w * 0.108, y + w * 0.26, w * 0.033, WHITE, 1.4);
+    c.line(
+        &[
+            (x + w * 0.108, y + w * 0.241),
+            (x + w * 0.108, y + w * 0.26),
+            (x + w * 0.126, y + w * 0.274),
+        ],
+        WHITE,
+        1.3,
+    );
+    let previous = "247 × 18%";
+    c.text(
+        x + w * 0.92 - c.width(previous, w * 0.076, false),
+        y + h - 6.26 * m,
+        previous,
+        w * 0.076,
+        0x9d9da2,
+        false,
+    );
+    let num = "44.46";
+    c.text(
+        x + w * 0.936 - c.width(num, w * 0.206, false),
+        y + h - 5.57 * m,
+        num,
+        w * 0.206,
+        WHITE,
+        false,
+    );
+    for (i, k) in [
+        "AC", "±", "%", "÷", "7", "8", "9", "×", "4", "5", "6", "−", "1", "2", "3", "+", "⌗", "0",
+        ".", "=",
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let a = i % 4;
+        let b = i / 4;
+        let ox = x + w * 0.151 + a as f32 * m * 0.93;
+        let oy = y + h - m * (4.55 - b as f32 * 0.929);
+        c.circle(
+            ox,
+            oy,
+            m * 0.413,
+            if a == 3 {
+                0xff9f0a
+            } else if b == 0 {
+                0x626266
+            } else {
+                0x2a2a2c
+            },
+            0.,
+        );
+        if i == 16 {
+            c.rect(Box2(ox - 9., oy - 11., 18., 22.), 4., WHITE);
+            c.rect(Box2(ox - 7.5, oy - 9.5, 15., 19.), 3., 0x2a2a2c);
+            c.rect(Box2(ox - 5., oy - 7., 10., 4.), 1., WHITE);
+            for dx in [-4., 0., 4.] {
+                for dy in [1., 5.] {
+                    c.circle(ox + dx, oy + dy, 1., WHITE, 0.);
+                }
+            }
+        } else {
+            c.center(
+                ox,
+                oy,
+                k,
+                if i == 0 {
+                    m * 0.29
+                } else if a == 3 {
+                    m * 0.47
+                } else {
+                    m * 0.363
+                },
+                0xffffff,
+                false,
+            );
+        }
+    }
+    c.rect(
+        Box2(x + w * 0.32, y + h - 0.045 * w, w * 0.36, w * 0.012),
+        3.,
+        WHITE,
+    );
+}
+pub fn demo() -> Ui {
+    let dev = DeviceInfo {
+        udid: String::new(),
+        transports: vec![Transport::Wifi],
+        name: Some("iPhone 17 Pro Max".into()),
+        product_type: None,
+        model_name: Some("iPhone 17 Pro Max".into()),
+        device_class: None,
+        os_version: Some("27.2".into()),
+        build_version: None,
+        setup: None,
+        unsupported: None,
+        error: None,
+    };
+    Ui {
+        devices: vec![dev],
+        aspect: 1320. / 2868.,
+        ..Default::default()
+    }
+}
+pub fn run() {
+    let root = std::env::args().nth(1).unwrap_or_else(|| ".".to_string());
+    let lang = Catalog::load("en");
+    for kind in [
+        "ready", "live", "pair", "compact", "phone", "wide", "transfer", "offline", "refresh",
+        "empty",
+    ] {
+        let mut ui = demo();
+        let (w, h) = match kind {
+            "pair" => {
+                ui.mode = Mode::Pair;
+                ui.devices.clear();
+                ui.pin = "381704".to_owned();
+                (378, 792)
+            }
+            "ready" => (378, 792),
+            "empty" => {
+                ui.devices.clear();
+                (365, 595)
+            }
+            "refresh" => {
+                ui.devices.clear();
+                ui.mode = Mode::List;
+                ui.phase = 0.82;
+                (378, 792)
+            }
+            "offline" => {
+                ui.devices[0].transports.clear();
+                (378, 792)
+            }
+            _ => {
+                ui.mode = Mode::Live;
+                ui.pixels = Some((1320, 2868));
+                ui.side = kind == "wide";
+                if kind == "transfer" {
+                    ui.exported = Some("Photo.png".into());
+                }
+                ui.live_codec = Some("HEVC · D3D11");
+                ui.details = kind == "compact";
+                ui.keyboard = ui.details;
+                ui.floating = kind == "phone";
+                if ui.floating {
+                    (320, 695)
+                } else if ui.side {
+                    (1016, 754)
+                } else {
+                    (378, 792)
+                }
+            }
+        };
+        let mut c = Canvas::new(w, h, 1.);
+        let v = ui.render(&mut c, &lang);
+        if let Some(r) = v.screen {
+            let backing = c.p.clone();
+            calculator(&mut c, r);
+            if !ui.floating {
+                let radius = r.2.min(r.3) * 0.077;
+                for (idx, pixel) in c.p.pixels_mut().iter_mut().enumerate() {
+                    let x = (idx as u32 % w) as f32 + 0.5 - r.0;
+                    let y = (idx as u32 / w) as f32 + 0.5 - r.1;
+                    let dx = (radius - x.min(r.2 - x)).max(0.);
+                    let dy = (radius - y.min(r.3 - y)).max(0.);
+                    if dx * dx + dy * dy > radius * radius {
+                        *pixel = backing.pixels()[idx];
+                    }
+                }
+            }
+        }
+        if ui.floating {
+            // Preview the rounded Win32 region used by the borderless HWND.
+            let radius = w.min(h) as f32 / 10.;
+            for (idx, pixel) in c.p.pixels_mut().iter_mut().enumerate() {
+                let (x, y) = ((idx as u32 % w) as f32 + 0.5, (idx as u32 / w) as f32 + 0.5);
+                let dx = (radius - x.min(w as f32 - x)).max(0.);
+                let dy = (radius - y.min(h as f32 - y)).max(0.);
+                if dx * dx + dy * dy > radius * radius {
+                    *pixel = tiny_skia::PremultipliedColorU8::TRANSPARENT;
+                }
+            }
+        }
+        c.p.save_png(format!("{root}/Rust-{kind}.png")).unwrap();
+    }
+}

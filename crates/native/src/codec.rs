@@ -1,0 +1,229 @@
+//! Load the optional decoder from the EXE directory only. All calls happen on a
+//! dedicated blocking thread, never in the window procedure or the device runtime.
+use crate::{
+    engine::{Event, Notify},
+    picture::{Continuity, Decode, Mailbox, Picture, output_size},
+};
+use anyhow::{Context, Result, bail, ensure};
+use devicesteer_core::{Display, Frame};
+use std::ffi::c_void;
+use tokio::sync::broadcast::{Receiver, error::RecvError};
+use tokio::time::Instant;
+use windows::{
+    Win32::{
+        Foundation::{FreeLibrary, HMODULE},
+        System::LibraryLoader::*,
+    },
+    core::{HSTRING, s},
+};
+
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Options {
+    pub edge: usize,
+    pub fps: u32,
+    pub processor: bool,
+}
+type Open = unsafe extern "C" fn(i32) -> *mut c_void;
+type Close = unsafe extern "C" fn(*mut c_void);
+type Dimensions = unsafe extern "C" fn(*mut c_void, *mut i32, *mut i32);
+type SendPacket = unsafe extern "C" fn(*mut c_void, *const u8, i32) -> i32;
+type Render = unsafe extern "C" fn(*mut c_void, i32, i32, i32, i32, *mut u8, i32, usize) -> i32;
+struct Library(HMODULE);
+impl Drop for Library {
+    fn drop(&mut self) {
+        unsafe {
+            let _ = FreeLibrary(self.0);
+        }
+    }
+}
+struct Decoder {
+    _module: Library,
+    close: Close,
+    flush: unsafe extern "C" fn(*mut c_void),
+    dimensions: Dimensions,
+    send: SendPacket,
+    render: Render,
+    ctx: *mut c_void,
+}
+impl Drop for Decoder {
+    fn drop(&mut self) {
+        unsafe {
+            (self.close)(self.ctx);
+        }
+    }
+}
+impl Decoder {
+    fn new(gpu: bool, processor: bool) -> Result<Self> {
+        let path = std::env::current_exe()?.with_file_name("DeviceSteerHEVC.dll");
+        // Dynamic entry points match the exported C signatures in codec/decoder.c.
+        // The library stays resident until ds_close returns.
+        unsafe {
+            let lib = Library(
+                LoadLibraryExW(
+                    &HSTRING::from(path.as_os_str()),
+                    None,
+                    LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_SYSTEM32,
+                )
+                .context("DeviceSteerHEVC.dll")?,
+            );
+            macro_rules! get {
+                ($name:literal,$t:ty) => {
+                    std::mem::transmute::<unsafe extern "system" fn() -> isize, $t>(
+                        GetProcAddress(lib.0, s!($name)).context($name)?,
+                    )
+                };
+            }
+            let open = get!("ds_open", Open);
+            let close = get!("ds_close", Close);
+            let flush = get!("ds_flush", unsafe extern "C" fn(*mut c_void));
+            let dimensions = get!("ds_dimensions", Dimensions);
+            let send = get!("ds_send", SendPacket);
+            let render = get!("ds_render", Render);
+            let ctx = open(if gpu && processor { 2 } else { i32::from(gpu) });
+            ensure!(!ctx.is_null(), "HEVC ds_open");
+            Ok(Self {
+                _module: lib,
+                close,
+                flush,
+                dimensions,
+                send,
+                render,
+                ctx,
+            })
+        }
+    }
+    fn decode(&mut self, f: &Frame) -> Result<i32> {
+        let bytes = f.annexb.as_slice();
+        let len = i32::try_from(bytes.len())?;
+        // ds_send synchronously copies the bytes, and never retains a Rust pointer.
+        let mode = unsafe { (self.send)(self.ctx, bytes.as_ptr(), len) };
+        ensure!(mode >= 0, "HEVC ds_send ({mode})");
+        Ok(mode)
+    }
+    fn render(&mut self, display: &Display, edge: usize, mailbox: &Mailbox) -> Result<Picture> {
+        let (mut dw, mut dh) = (0, 0);
+        unsafe { (self.dimensions)(self.ctx, &mut dw, &mut dh) };
+        ensure!(dw > 0 && dh > 0, "HEVC dimensions");
+        // The decoded image can include black padding even at full resolution.
+        let (pw, ph) = display.picture_px((dw as u32, dh as u32));
+        let visible = (pw as usize, ph as usize);
+        ensure!(
+            visible.0 > 0 && visible.1 > 0 && visible.0 <= dw as usize && visible.1 <= dh as usize,
+            "HEVC crop"
+        );
+        let (w, h) = output_size(visible.0, visible.1, edge);
+        ensure!(w <= 4096 && h <= 4096, "HEVC output size");
+        // Give the UI the entire decode interval to return its previous buffer.
+        // The final 64 bytes are SIMD padding.
+        let mut picture = mailbox.buffer();
+        picture.pixels.resize(w * h + 16, 0);
+        let code = unsafe {
+            (self.render)(
+                self.ctx,
+                visible.0 as i32,
+                visible.1 as i32,
+                w as i32,
+                h as i32,
+                picture.pixels.as_mut_ptr().cast(),
+                (w * 4) as i32,
+                picture.pixels.len() * 4,
+            )
+        };
+        ensure!(code >= 0, "HEVC ds_render ({code})");
+        picture.w = w;
+        picture.h = h;
+        picture.decoded = (dw as usize, dh as usize);
+        picture.processor = code == 1;
+        Ok(picture)
+    }
+}
+pub fn pump(
+    mut frames: Receiver<Frame>,
+    display: Display,
+    notify: Notify,
+    gpu: bool,
+    options: Options,
+) -> Result<()> {
+    let mut decoder =
+        Decoder::new(gpu, options.processor).or_else(|_| Decoder::new(false, false))?;
+    let mailbox = Mailbox::default();
+    let runtime = tokio::runtime::Handle::current();
+    let mut continuity = Continuity::default();
+    let mut last = None;
+    let mut pending = None;
+    let mut submitted = 0_u64;
+    let mut dropped = 0;
+    loop {
+        // All waits happen on this worker. Idle sessions have no video timer.
+        let incoming = if pending.is_some() {
+            runtime
+                .block_on(mailbox.next(&mut frames, last, options.fps))
+                .transpose()
+        } else {
+            Some(frames.blocking_recv())
+        };
+        if let Some(result) = incoming {
+            let f = match result {
+                Ok(f) => f,
+                Err(RecvError::Closed) => return Ok(()),
+                Err(RecvError::Lagged(n)) => bail!("HEVC queue (+{n})"),
+            };
+            match continuity.check(f.lost, f.keyframe) {
+                Decode::Skip => {
+                    dropped += 1;
+                    continue;
+                }
+                Decode::Resume => {
+                    if pending.take().is_some() {
+                        dropped += 1;
+                    }
+                    unsafe { (decoder.flush)(decoder.ctx) };
+                    submitted = 0;
+                    last = None;
+                }
+                Decode::Continue => {}
+            }
+            f.params.as_ref().context("HEVC VPS/SPS/PPS")?;
+            ensure!(submitted != 0 || f.keyframe, "HEVC IDR");
+            // Decode every reference, even if its output is superseded before
+            // the next transfer. No compressed packet is dropped to limit FPS.
+            let mode = match decoder.decode(&f) {
+                Err(_) if gpu && f.keyframe => {
+                    if pending.take().is_some() {
+                        dropped += 1;
+                    }
+                    decoder = Decoder::new(false, false)?;
+                    decoder.decode(&f)?
+                }
+                result => result?,
+            };
+            submitted += 1;
+            if mode > 0 && pending.replace((mode, f)).is_some() {
+                dropped += 1;
+            }
+            ensure!(
+                last.is_some() || pending.is_some() || submitted < 12,
+                "HEVC no output"
+            );
+            continue;
+        }
+        let (mut mode, f) = pending.take().context("HEVC pending picture")?;
+        // Start the next interval before scaling to include the transfer cost.
+        last = Some(Instant::now());
+        let mut picture = match decoder.render(&display, options.edge, &mailbox) {
+            Err(_) if mode == 2 && f.keyframe => {
+                decoder = Decoder::new(false, false)?;
+                mode = decoder.decode(&f)?;
+                ensure!(mode > 0, "HEVC software fallback");
+                decoder.render(&display, options.edge, &mailbox)?
+            }
+            result => result?,
+        };
+        picture.gpu = mode == 2;
+        picture.arrived = Some(f.arrived);
+        picture.dropped = dropped;
+        if mailbox.publish(picture) {
+            notify(Event::Picture(mailbox.clone()));
+        }
+    }
+}

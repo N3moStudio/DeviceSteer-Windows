@@ -1,0 +1,617 @@
+//! Route local gestures before sending any HID input to the phone.
+use crate::layout::Box2;
+use std::sync::{
+    Arc, Mutex,
+    atomic::{AtomicBool, Ordering},
+};
+use std::time::{Duration, Instant};
+
+pub type Point = (f64, f64);
+
+// A key waiting for the iOS keyboard to attach must not appear after an Alt-Tab.
+#[derive(Clone)]
+pub struct Focus(Arc<AtomicBool>);
+impl Focus {
+    pub fn new() -> Self {
+        Self(Arc::new(AtomicBool::new(true)))
+    }
+    pub fn active(&self) -> bool {
+        self.0.load(Ordering::Acquire)
+    }
+    pub fn cancel(self) {
+        self.0.store(false, Ordering::Release);
+    }
+}
+
+#[derive(Clone, Copy)]
+pub struct Edge {
+    pub start: (f32, f32),
+    pub phone: Option<Point>,
+    distance: f32,
+    rising: bool,
+}
+#[derive(Debug, PartialEq)]
+pub enum Choice {
+    Wait,
+    Home,
+    Pass,
+    Cancel,
+}
+
+impl Edge {
+    // iOS handles the forwarded gesture as an in-app scroll (PITFALLS #22).
+    // Catch the center of the bottom edge, including the small bar on the bezel.
+    pub fn begin(r: Box2, x: f32, y: f32, p: Point) -> Option<Self> {
+        let half = (r.2 * 0.235).min(98.);
+        let above = r.1 + r.3 - y;
+        if (x - r.0 - r.2 * 0.5).abs() > half
+            || !(-10.0..=(r.3 * 0.04).clamp(12., 24.)).contains(&above)
+        {
+            return None;
+        }
+        Some(Self {
+            start: (x, y),
+            phone: r.contains(x, y).then_some(p),
+            distance: (r.3 * 0.065).clamp(24., 42.),
+            rising: false,
+        })
+    }
+    pub fn hold(&self) -> bool {
+        !self.rising && self.phone.is_some()
+    }
+    pub fn check(&mut self, x: f32, y: f32, released: bool) -> Choice {
+        let dx = (x - self.start.0).abs();
+        let up = self.start.1 - y;
+        if !self.rising && (up < -6. || (dx > 8. && dx > up)) {
+            return if self.phone.is_some() {
+                Choice::Pass
+            } else {
+                Choice::Cancel
+            };
+        }
+        if up > 8. && up > dx {
+            self.rising = true;
+        }
+        if !released {
+            return Choice::Wait;
+        }
+        if up >= self.distance && up > dx * 1.2 {
+            Choice::Home
+        } else if !self.rising && self.phone.is_some() {
+            Choice::Pass
+        } else {
+            Choice::Cancel
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct Wheel {
+    pub at: Point,
+    pub horizontal: bool,
+    pub delta: f64,
+}
+impl Wheel {
+    pub fn inside(
+        rect: Box2,
+        x: f32,
+        y: f32,
+        screen: Point,
+        horizontal: bool,
+        delta: f64,
+    ) -> Option<Self> {
+        (delta != 0. && rect.contains(x, y)).then(|| Self {
+            at: rect.point(x, y, screen),
+            horizontal,
+            delta,
+        })
+    }
+}
+/// Coalesce precision-wheel deltas while the device is busy. One queued wake per burst.
+#[derive(Default, Clone)]
+pub struct WheelBatch(Arc<Mutex<Option<Wheel>>>);
+impl WheelBatch {
+    pub fn add(&self, mut event: Wheel) -> bool {
+        let mut q = self.0.lock().unwrap();
+        let notify = q.is_none();
+        // Shift can change axes while a wake is still in flight. Discard stale
+        // momentum instead of applying it to the other axis.
+        if let Some(old) = *q
+            && old.horizontal == event.horizontal
+        {
+            event.delta += old.delta;
+        }
+        event.delta = event.delta.clamp(-720., 720.);
+        *q = Some(event);
+        notify
+    }
+    pub fn take(&self) -> Option<Wheel> {
+        self.0.lock().unwrap().take()
+    }
+}
+
+#[derive(Default)]
+pub struct Scroll {
+    horizontal: bool,
+    lift: bool,
+    pos: Option<Point>,
+    anchor: Point,
+    pending: f64,
+    extent: f64,
+}
+#[derive(Debug, PartialEq)]
+pub enum Step {
+    Begin(Point, Point),
+    Move(Point),
+    Lift,
+    Idle,
+}
+impl Scroll {
+    // Do all easing and edge handling in (across, along) coordinates.
+    fn orient(&self, (x, y): Point) -> Point {
+        if self.horizontal { (y, x) } else { (x, y) }
+    }
+    pub fn add(&mut self, w: Wheel, size: Point) {
+        if self.horizontal != w.horizontal {
+            // Finish the live contact before starting a perpendicular drag.
+            self.lift |= self.pos.take().is_some();
+            self.pending = 0.;
+            self.horizontal = w.horizontal;
+        }
+        let (width, extent) = self.orient(size);
+        let (x, y) = self.orient(w.at);
+        self.extent = extent;
+        self.anchor = (x.clamp(width * 0.02, width * 0.98), y);
+        let distance = (extent * 0.13).clamp(56., 125.);
+        self.pending =
+            (self.pending + w.delta * distance / 120.).clamp(-extent * 0.85, extent * 0.85);
+    }
+    pub fn reset(&mut self) -> bool {
+        self.pending = 0.;
+        std::mem::take(&mut self.lift) || self.pos.take().is_some()
+    }
+    pub fn moving(&self) -> bool {
+        self.lift || self.pending.abs() >= if self.pos.is_some() { 0.5 } else { 14. }
+    }
+    pub fn step(&mut self) -> Step {
+        if std::mem::take(&mut self.lift) {
+            if !self.moving() {
+                self.pending = 0.;
+            }
+            return Step::Lift;
+        }
+        if !self.moving() {
+            return if self.reset() { Step::Lift } else { Step::Idle };
+        }
+        let h = self.extent;
+        let amount = self
+            .pending
+            .abs()
+            .min((self.pending.abs() * 0.29).clamp(4., h * 0.06))
+            * self.pending.signum();
+        if let Some((x, y)) = self.pos {
+            let next = (y + amount).clamp(h * 0.055, h * 0.945);
+            if (next - y).abs() < 0.25 {
+                self.pos = None;
+                return Step::Lift;
+            }
+            self.pending -= next - y;
+            self.pos = Some((x, next));
+            return Step::Move(self.orient((x, next)));
+        }
+        // The first pair of reports always moves far enough to distinguish a scroll
+        // from a tap, including on a high-resolution touchpad.
+        let (x, y) = self.anchor;
+        let y = if amount > 0. {
+            y.clamp(h * 0.08, h * 0.63)
+        } else {
+            y.clamp(h * 0.37, h * 0.92)
+        };
+        let dy = amount.abs().max(14.).min(self.pending.abs()) * amount.signum();
+        self.pending -= dy;
+        self.pos = Some((x, y + dy));
+        Step::Begin(self.orient((x, y)), self.orient((x, y + dy)))
+    }
+}
+
+#[derive(Debug, Copy, Clone, PartialEq, Eq)]
+pub struct WheelOptions {
+    pub speed: u8,
+    pub reversed: bool,
+    pub back: bool,
+    pub switcher: bool,
+}
+impl Default for WheelOptions {
+    fn default() -> Self {
+        Self {
+            speed: 3,
+            reversed: false,
+            back: false,
+            switcher: false,
+        }
+    }
+}
+
+// Precision touchpads are normally translated by Windows into wheel messages.
+// Lock each burst to one axis and at most one navigation command, including inertia.
+#[derive(Debug, Copy, Clone, PartialEq)]
+pub enum Route {
+    Scroll { horizontal: bool, delta: f64 },
+    Back,
+    Switcher,
+    Ignore,
+}
+#[derive(Default)]
+pub struct Pan {
+    last: Option<Instant>,
+    shift: bool,
+    on_bar: bool,
+    horizontal: Option<bool>,
+    net: [i32; 2],
+    fired: bool,
+}
+impl Pan {
+    pub fn feed(
+        &mut self,
+        now: Instant,
+        hwheel: bool,
+        on_bar: bool,
+        delta: i16,
+        shift: bool,
+        options: WheelOptions,
+    ) -> Route {
+        if delta == 0 {
+            return Route::Ignore;
+        }
+        if self.shift != shift
+            || self
+                .last
+                .is_none_or(|t| now.duration_since(t) > Duration::from_millis(240))
+        {
+            *self = Self {
+                shift,
+                on_bar,
+                ..Self::default()
+            };
+        }
+        self.last = Some(now);
+        let horizontal = hwheel || shift;
+        if self.fired || self.horizontal.is_some_and(|axis| axis != horizontal) {
+            return Route::Ignore;
+        }
+        // Positive WM_MOUSEHWHEEL scrolls right (finger moves left). Shift+wheel
+        // down should do the same. Convert to finger motion before routing.
+        let mut delta = i32::from(delta);
+        if hwheel != options.reversed {
+            delta = -delta;
+        }
+        if self.horizontal.is_none() {
+            // Windows reports each axis separately. Keep both until the intended
+            // motion clears startup noise, then replay all of the winning delta.
+            let axis = usize::from(horizontal);
+            self.net[axis] = (self.net[axis] + delta).clamp(-720, 720);
+            delta = self.net[axis];
+            let other = self.net[1 - axis].abs();
+            // A near-diagonal pan can stay ambiguous. After a full notch, let
+            // the larger component scroll, but never navigate on a close call.
+            let dominant = delta.abs() * 2 >= other * 3;
+            if delta.abs() < 32 || (!dominant && delta.abs() < 120.max(other)) {
+                return Route::Ignore;
+            }
+            // Shift always requests sideways scrolling. Speed affects distance
+            // only, never the threshold for issuing a navigation command.
+            let back = horizontal && options.back && delta > 0;
+            let switcher = !horizontal && options.switcher && self.on_bar && delta < 0;
+            if !shift && dominant && (back || switcher) {
+                if delta.abs() < 120 {
+                    return Route::Ignore;
+                }
+                self.fired = true;
+                return if back { Route::Back } else { Route::Switcher };
+            }
+            self.horizontal = Some(horizontal);
+        }
+        let gain = [0.5, 0.75, 1., 1.5, 2.][usize::from(options.speed.clamp(1, 5) - 1)];
+        Route::Scroll {
+            horizontal,
+            delta: f64::from(delta) * gain,
+        }
+    }
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    const R: Box2 = Box2(5., 10., 200., 400.);
+    const SIZE: Point = (440., 956.);
+    fn edge(x: f32, y: f32) -> Option<Edge> {
+        Edge::begin(R, x, y, R.point(x, y, SIZE))
+    }
+    #[test]
+    fn cancel_pending_keys_on_focus_loss() {
+        let f = Focus::new();
+        let queued = f.clone();
+        assert!(queued.active());
+        f.cancel();
+        assert!(!queued.active());
+        assert!(Focus::new().active());
+    }
+    #[test]
+    fn bottom_center_home_without_tapping() {
+        for y in [406., 414.] {
+            let mut e = edge(105., y).unwrap();
+            assert_eq!(e.hold(), y < 410.);
+            assert_eq!(e.check(107., 377., false), Choice::Wait);
+            assert!(!e.hold());
+            assert_eq!(e.check(108., 372., true), Choice::Home);
+        }
+        assert!(edge(6., 405.).is_none());
+        assert!(edge(105., 366.).is_none());
+    }
+    #[test]
+    fn ordinary_taps_and_horizontal_pans_pass_through() {
+        let mut e = edge(105., 408.).unwrap();
+        assert!(e.phone.is_some());
+        assert_eq!(e.check(106., 408., true), Choice::Pass);
+        assert_eq!(e.check(135., 405., false), Choice::Pass);
+        assert_eq!(
+            edge(104., 412.).unwrap().check(104., 412., true),
+            Choice::Cancel
+        );
+        assert_eq!(e.check(104., 395., true), Choice::Cancel);
+    }
+    #[test]
+    fn bottom_wheel_notch_scrolls_by_default() {
+        let r = Box2(0., 0., 320., 695.);
+        for y in [350., 689.] {
+            let bar = Edge::begin(r, 160., y, r.point(160., y, SIZE)).is_some();
+            assert_eq!(bar, y == 689.);
+            let route = Pan::default().feed(
+                Instant::now(),
+                false,
+                bar,
+                -120,
+                false,
+                WheelOptions::default(),
+            );
+            assert_eq!(
+                route,
+                Route::Scroll {
+                    horizontal: false,
+                    delta: -120.
+                }
+            );
+        }
+    }
+    #[test]
+    fn tiny_sideways_start_does_not_swallow_vertical_scroll() {
+        let mut p = Pan::default();
+        let t = Instant::now();
+        let opts = WheelOptions::default();
+        assert_eq!(p.feed(t, true, false, -1, false, opts), Route::Ignore);
+        for ms in [10, 270] {
+            assert_eq!(
+                p.feed(
+                    t + Duration::from_millis(ms),
+                    false,
+                    false,
+                    -120,
+                    false,
+                    opts
+                ),
+                Route::Scroll {
+                    horizontal: false,
+                    delta: -120.
+                }
+            );
+        }
+    }
+    #[test]
+    fn precision_pans_keep_the_winning_delta_and_lock_until_idle() {
+        let mut p = Pan::default();
+        let t = Instant::now();
+        let opts = WheelOptions::default();
+        assert_eq!(p.feed(t, false, false, -26, false, opts), Route::Ignore);
+        assert_eq!(p.feed(t, true, false, -34, false, opts), Route::Ignore);
+        assert_eq!(
+            p.feed(t, true, false, -20, false, opts),
+            Route::Scroll {
+                horizontal: true,
+                delta: 54.
+            }
+        );
+        assert_eq!(p.feed(t, false, false, -120, false, opts), Route::Ignore);
+        assert_eq!(
+            p.feed(t, true, false, -1, false, opts),
+            Route::Scroll {
+                horizontal: true,
+                delta: 1.
+            }
+        );
+    }
+    #[test]
+    fn ambiguous_diagonal_motion_scrolls_even_with_navigation_enabled() {
+        let mut p = Pan::default();
+        let t = Instant::now();
+        let opts = WheelOptions {
+            back: true,
+            switcher: true,
+            ..Default::default()
+        };
+        assert_eq!(p.feed(t, true, true, -90, false, opts), Route::Ignore);
+        assert_eq!(
+            p.feed(t, false, true, -120, false, opts),
+            Route::Scroll {
+                horizontal: false,
+                delta: -120.
+            }
+        );
+        assert_eq!(p.feed(t, true, true, -120, false, opts), Route::Ignore);
+    }
+    #[test]
+    fn optional_navigation_threshold_direction_and_inertia() {
+        use Route::*;
+        let mut p = Pan::default();
+        let mut t = Instant::now();
+        let mut opts = WheelOptions {
+            back: true,
+            switcher: true,
+            speed: 5,
+            ..Default::default()
+        };
+        assert_eq!(p.feed(t, true, false, -90, false, opts), Ignore);
+        assert_eq!(p.feed(t, true, false, -30, false, opts), Back);
+        assert_eq!(p.feed(t, true, false, -400, false, opts), Ignore);
+        assert_eq!(p.feed(t, false, true, -200, false, opts), Ignore);
+        t += Duration::from_millis(300);
+        assert_eq!(p.feed(t, false, true, -120, false, opts), Switcher);
+        assert_eq!(p.feed(t, false, true, -120, false, opts), Ignore);
+        t += Duration::from_millis(300);
+        let vertical = Scroll {
+            horizontal: false,
+            delta: -240.,
+        };
+        assert_eq!(p.feed(t, false, false, -120, false, opts), vertical);
+        assert_eq!(p.feed(t, true, false, -300, false, opts), Ignore);
+        assert_eq!(p.feed(t, false, true, -120, false, opts), vertical);
+        t += Duration::from_millis(300);
+        opts.reversed = true;
+        assert_eq!(p.feed(t, true, false, 120, false, opts), Back);
+        t += Duration::from_millis(300);
+        assert_eq!(p.feed(t, false, true, 120, false, opts), Switcher);
+    }
+    #[test]
+    fn shift_wheel_bypasses_navigation_and_changes_axis_immediately() {
+        let mut p = Pan::default();
+        let t = Instant::now();
+        let opts = WheelOptions {
+            back: true,
+            switcher: true,
+            ..Default::default()
+        };
+        let vertical = Route::Scroll {
+            horizontal: false,
+            delta: -120.,
+        };
+        assert_eq!(p.feed(t, false, false, -120, false, opts), vertical);
+        for delta in [-120, 120] {
+            let sideways = Route::Scroll {
+                horizontal: true,
+                delta: f64::from(delta),
+            };
+            assert_eq!(p.feed(t, false, true, delta, true, opts), sideways);
+            assert_eq!(p.feed(t, true, false, -delta, true, opts), sideways);
+        }
+        assert_eq!(p.feed(t, false, false, -120, false, opts), vertical);
+    }
+    #[test]
+    fn both_axes_support_five_speeds_and_reversal() {
+        let t = Instant::now();
+        for (speed, units) in [(1, 60.), (2, 90.), (3, 120.), (4, 180.), (5, 240.)] {
+            for reversed in [false, true] {
+                let opts = WheelOptions {
+                    speed,
+                    reversed,
+                    ..Default::default()
+                };
+                for horizontal in [true, false] {
+                    let delta = if reversed != horizontal {
+                        units
+                    } else {
+                        -units
+                    };
+                    assert_eq!(
+                        Pan::default().feed(t, horizontal, true, -120, false, opts),
+                        Route::Scroll { horizontal, delta }
+                    );
+                }
+            }
+        }
+    }
+    #[test]
+    fn tiny_trackpad_motions_never_tap() {
+        let batch = WheelBatch::default();
+        assert!(Wheel::inside(R, 0., 30., SIZE, false, 120.).is_none());
+        assert!(Wheel::inside(R, 30., 30., SIZE, false, 0.).is_none());
+        let w = Wheel::inside(R, 100., 120., SIZE, false, 2.).unwrap();
+        assert!(batch.add(w));
+        assert!(!batch.add(w));
+        let mut s = Scroll::default();
+        s.add(batch.take().unwrap(), SIZE);
+        assert_eq!(s.step(), Step::Idle);
+        assert!(batch.take().is_none());
+        for i in 0..1000 {
+            assert_eq!(batch.add(w), i == 0);
+        }
+        assert_eq!(batch.take().unwrap().delta, 720.);
+    }
+    #[test]
+    fn axis_change_drops_stale_momentum_and_lifts_before_the_next_drag() {
+        let v = Wheel {
+            at: (180., 210.),
+            delta: -120.,
+            horizontal: false,
+        };
+        let h = Wheel {
+            horizontal: true,
+            delta: 120.,
+            ..v
+        };
+        let batch = WheelBatch::default();
+        assert!(batch.add(v));
+        assert!(!batch.add(h));
+        let mut s = Scroll::default();
+        s.add(v, SIZE);
+        assert!(matches!(s.step(), Step::Begin(..)));
+        s.add(batch.take().unwrap(), SIZE);
+        assert_eq!(s.step(), Step::Lift);
+        assert!(s.moving());
+        assert!(matches!(s.step(), Step::Begin((x, y), (xx, yy)) if y == yy && xx - x >= 14.));
+        s.add(v, SIZE);
+        assert!(s.reset());
+        assert_eq!(s.step(), Step::Idle);
+    }
+    #[test]
+    fn scroll_bounds_both_directions_and_lifts() {
+        for horizontal in [false, true] {
+            for delta in [-720., -120., 120., 720.] {
+                for at in [(0., 0.), (220., 478.), SIZE] {
+                    let mut s = Scroll::default();
+                    s.add(
+                        Wheel {
+                            at,
+                            delta,
+                            horizontal,
+                        },
+                        SIZE,
+                    );
+                    let mut down = false;
+                    let mut lifts = 0;
+                    for _ in 0..100 {
+                        match s.step() {
+                            Step::Begin((x, y), (xx, yy)) => {
+                                assert!(!down && x > 0. && x < SIZE.0 && y > 0. && y < SIZE.1);
+                                if horizontal {
+                                    assert!(y == yy && (xx - x) * delta.signum() >= 13.99);
+                                } else {
+                                    assert!(x == xx && (yy - y) * delta.signum() >= 13.99);
+                                }
+                                down = true;
+                            }
+                            Step::Move((x, y)) => {
+                                assert!(down && x > 0. && x < SIZE.0 && y > 0. && y < SIZE.1)
+                            }
+                            Step::Lift => {
+                                assert!(down);
+                                down = false;
+                                lifts += 1;
+                            }
+                            Step::Idle => break,
+                        }
+                    }
+                    assert!(lifts > 0 && !down && !s.moving());
+                    assert!(!s.reset());
+                }
+            }
+        }
+    }
+}

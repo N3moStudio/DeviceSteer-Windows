@@ -1,0 +1,223 @@
+// SPDX-License-Identifier: LGPL-2.1-or-later
+// The display service sends one raw AAC-ELD access unit per RTP packet.
+#include <math.h>
+#include <stdint.h>
+#include <string.h>
+#include <libavcodec/avcodec.h>
+
+#ifdef _WIN32
+#define WIN32_LEAN_AND_MEAN
+#include <windows.h>
+#include <mmsystem.h>
+#define EXPORT __declspec(dllexport)
+#else
+#define EXPORT __attribute__((visibility("default")))
+#endif
+
+enum { RATE = 48000, SAMPLES = 480, CHANNELS = 2, BUFFERS = 6 };
+typedef int16_t PCM[SAMPLES * CHANNELS];
+
+typedef struct Audio {
+    AVCodecContext *codec;
+    AVPacket *packet;
+    AVFrame *frame;
+    unsigned overlap;
+#ifdef _WIN32
+    HWAVEOUT output;
+    WAVEHDR headers[BUFFERS];
+    PCM buffers[BUFFERS];
+    unsigned next;
+    int signal;
+#endif
+} Audio;
+
+EXPORT void ds_audio_close(Audio *a) {
+    if (!a) return;
+    avcodec_free_context(&a->codec);
+    av_packet_free(&a->packet);
+    av_frame_free(&a->frame);
+#ifdef _WIN32
+    if (a->output) {
+        // The driver borrows both header and samples until reset returns them.
+        waveOutReset(a->output);
+        for (unsigned i = 0; i < BUFFERS; i++) {
+            WAVEHDR *h = &a->headers[i];
+            if (h->dwFlags & WHDR_PREPARED)
+                waveOutUnprepareHeader(a->output, h, sizeof(*h));
+        }
+        // If a faulty driver still owns the storage, it cannot safely be freed.
+        if (waveOutClose(a->output) == WAVERR_STILLPLAYING) return;
+    }
+#endif
+    av_free(a);
+}
+
+EXPORT Audio *ds_audio_open(void) {
+    const AVCodec *aac = avcodec_find_decoder(AV_CODEC_ID_AAC);
+    if (!aac) return NULL;
+    Audio *a = av_mallocz(sizeof(*a));
+    if (!a) return NULL;
+    AVCodecContext *c = a->codec = avcodec_alloc_context3(aac);
+    a->packet = av_packet_alloc();
+    a->frame = av_frame_alloc();
+    if (!c || !a->packet || !a->frame) goto fail;
+
+    // MPEG-4 AudioSpecificConfig: AOT 39, frequency index 3, stereo. Force
+    // frameLengthFlag=1 for the stream's 10 ms cadence (480 samples).
+    static const uint8_t asc[] = {0xf8, 0xe6, 0x50, 0x00};
+    c->extradata = av_mallocz(sizeof(asc) + AV_INPUT_BUFFER_PADDING_SIZE);
+    if (!c->extradata) goto fail;
+    memcpy(c->extradata, asc, sizeof(asc));
+    c->extradata_size = sizeof(asc);
+    c->sample_rate = RATE;
+    av_channel_layout_default(&c->ch_layout, CHANNELS);
+    if (avcodec_open2(c, aac, NULL) < 0) goto fail;
+    return a;
+fail:
+    ds_audio_close(a);
+    return NULL;
+}
+
+static int16_t sample(float x) {
+    return (int16_t)lrintf(fminf(32767.f, fmaxf(-32768.f, x * 32768.f)));
+}
+
+// Returns the number of bytes of interleaved signed PCM, or an FFmpeg error.
+EXPORT int ds_audio_decode(Audio *a, const uint8_t *data, int len, int16_t *pcm, size_t capacity) {
+    if (!a || !data || len <= 0 || len > 8192 || !pcm || capacity < sizeof(PCM))
+        return AVERROR(EINVAL);
+    // The device uses short keep-alive payloads during silence. Feed empty
+    // spectral bands through the three-frame ELD overlap before taking the
+    // silence shortcut, or the previous sound can return after a pause.
+    if (len <= 4) {
+        if (!a->overlap) {
+            memset(pcm, 0, sizeof(PCM));
+            return sizeof(PCM);
+        }
+        static const uint8_t empty[4] = {0};
+        a->overlap--;
+        data = empty;
+        len = sizeof(empty);
+    } else {
+        a->overlap = 3;
+    }
+
+    int ret = av_new_packet(a->packet, len); // includes zero padding for FFmpeg
+    if (ret < 0) return ret;
+    memcpy(a->packet->data, data, len);
+    ret = avcodec_send_packet(a->codec, a->packet);
+    av_packet_unref(a->packet);
+    if (ret < 0) return ret;
+    AVFrame *f = a->frame;
+    ret = avcodec_receive_frame(a->codec, f);
+    if (ret < 0) return ret;
+    if (f->format != AV_SAMPLE_FMT_FLTP || f->sample_rate != RATE ||
+        f->ch_layout.nb_channels != CHANNELS || f->nb_samples != SAMPLES)
+        return AVERROR_INVALIDDATA;
+
+    const float *left = (const float *)f->data[0];
+    const float *right = (const float *)f->data[1];
+    for (int i = 0; i < SAMPLES; i++) {
+        pcm[i * 2] = sample(left[i]);
+        pcm[i * 2 + 1] = sample(right[i]);
+    }
+    return sizeof(PCM);
+}
+
+#ifdef _WIN32
+static MMRESULT open_output(Audio *a) {
+    const WAVEFORMATEX format = {
+        WAVE_FORMAT_PCM, CHANNELS, RATE, RATE * CHANNELS * 2, CHANNELS * 2, 16, 0
+    };
+    MMRESULT err = waveOutOpen(&a->output, WAVE_MAPPER, &format, 0, 0, CALLBACK_NULL);
+    if (err) return err;
+    for (unsigned i = 0; i < BUFFERS; i++) {
+        WAVEHDR *h = &a->headers[i];
+        h->lpData = (LPSTR)a->buffers[i];
+        h->dwBufferLength = sizeof(PCM);
+        err = waveOutPrepareHeader(a->output, h, sizeof(*h));
+        if (err) return err;
+    }
+    return MMSYSERR_NOERROR;
+}
+
+static MMRESULT enqueue(Audio *a, const int16_t *pcm) {
+    WAVEHDR *h = &a->headers[a->next];
+    // Bound output latency to 60 ms even after a burst of delayed packets.
+    if (h->dwFlags & WHDR_INQUEUE) return MMSYSERR_NOERROR;
+    if (pcm) memcpy(h->lpData, pcm, sizeof(PCM));
+    else memset(h->lpData, 0, sizeof(PCM));
+    a->next = (a->next + 1) % BUFFERS;
+    return waveOutWrite(a->output, h, sizeof(*h));
+}
+
+// Negative values are recoverable AAC errors, positive values are WinMM failures.
+EXPORT int ds_audio_play(Audio *a, const uint8_t *data, int len) {
+    PCM pcm;
+    int ret = ds_audio_decode(a, data, len, pcm, sizeof(pcm));
+    if (ret < 0) return ret;
+    if (!a->output) {
+        MMRESULT err = open_output(a);
+        if (err) return err;
+    }
+    // After an underrun, allow 20 ms for ordinary arrival jitter. Priming with
+    // silence also lets an isolated sound play without waiting for more RTP.
+    if (!(a->headers[(a->next + BUFFERS - 1) % BUFFERS].dwFlags & WHDR_INQUEUE)) {
+        for (int i = 0; i < 2; i++) {
+            MMRESULT err = enqueue(a, NULL);
+            if (err) return err;
+        }
+    }
+    if (a->headers[a->next].dwFlags & WHDR_INQUEUE) {
+        a->signal = -1;
+        return 0;
+    }
+    a->signal = 0;
+    for (int i = 0; i < SAMPLES * CHANNELS; i++) {
+        if (pcm[i] > 32 || pcm[i] < -32) {
+            a->signal = 1;
+            break;
+        }
+    }
+    return enqueue(a, pcm);
+}
+
+// Called on the decoder thread immediately after a successful ds_audio_play.
+EXPORT int ds_audio_signal(const Audio *a) {
+    return a ? a->signal : -1;
+}
+
+// Exercise the same mapper, sample format, gain and queue as live playback.
+// No phone, microphone, disk file or network needed. Run on a worker thread.
+EXPORT int ds_audio_test(void) {
+    Audio *a = av_mallocz(sizeof(*a));
+    if (!a) return MMSYSERR_NOMEM;
+    MMRESULT err = open_output(a);
+    ULONGLONG start = GetTickCount64();
+    const int frames = 32;
+    for (int f = 0; !err && f < frames; f++) {
+        PCM pcm;
+        for (int i = 0; i < SAMPLES; i++) {
+            int n = f * SAMPLES + i;
+            double ramp = f == 0 ? (double)i / SAMPLES :
+                          f == frames - 1 ? (double)(SAMPLES - i - 1) / SAMPLES : 1.;
+            int16_t value = (int16_t)(2400. * ramp * sin(6.283185307179586 * 660. * n / RATE));
+            pcm[2 * i] = pcm[2 * i + 1] = value;
+        }
+        while (a->headers[a->next].dwFlags & WHDR_INQUEUE) {
+            if (GetTickCount64() - start > 2000) {
+                err = MMSYSERR_ERROR;
+                break;
+            }
+            Sleep(4);
+        }
+        if (!err) err = enqueue(a, pcm);
+    }
+    while (!err && (a->headers[(a->next + BUFFERS - 1) % BUFFERS].dwFlags & WHDR_INQUEUE)) {
+        if (GetTickCount64() - start > 2000) err = MMSYSERR_ERROR;
+        else Sleep(4);
+    }
+    ds_audio_close(a);
+    return (int)err;
+}
+#endif

@@ -1,0 +1,73 @@
+name: Native viewer checks
+on:
+  push:
+    branches: [main, preview-8]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: native-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  windows:
+    if: github.event.repository.private == false
+    name: Windows on ${{ matrix.arch }}
+    timeout-minutes: 35
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: aarch64
+            runner: windows-11-arm
+          - arch: x86_64
+            runner: windows-latest
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install native Rust and Clippy
+        shell: pwsh
+        run: |
+          $hostTriple = '${{ matrix.arch }}-pc-windows-msvc'
+          rustup toolchain install "stable-$hostTriple" --profile minimal --component clippy
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          "RUSTUP_TOOLCHAIN=stable-$hostTriple" >> $env:GITHUB_ENV
+      - run: rustc -vV
+      - run: cargo clippy --workspace --locked --all-targets -- -D warnings
+      - run: cargo test --workspace --locked
+      - run: cargo build --locked --bin devicesteer-native
+      - name: Verify the native PE architecture
+        shell: pwsh
+        run: |
+          $data = [IO.File]::ReadAllBytes("$PWD/target/debug/devicesteer-native.exe")
+          $pe = [BitConverter]::ToInt32($data,60)
+          $wanted = if ('${{ matrix.arch }}' -eq 'aarch64') { 0xaa64 } else { 0x8664 }
+          if ([BitConverter]::ToUInt16($data,$pe+4) -ne $wanted) { throw 'Unexpected viewer architecture' }
+
+  media:
+    if: github.event.repository.private == false
+    name: Layout, HEVC and audio fixtures
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Test the renderer and device logic without a phone
+        run: cargo test --workspace --locked
+      - name: Install the synthetic frame generator
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends ffmpeg
+      - name: Build the limited codec library and exercise it
+        env:
+          HEVC_BUILD_DIR: ${{ runner.temp }}/codec
+        run: |
+          bash scripts/build-hevc.sh linux
+          python3 scripts/test-hevc.py "$HEVC_BUILD_DIR/linux/libhevc.so"
+          python3 scripts/test-audio.py "$HEVC_BUILD_DIR/linux/libhevc.so"

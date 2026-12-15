@@ -1,0 +1,48 @@
+# DeviceSteer for Windows
+
+Mirror a paired iPhone in a resizable Windows window and control it with a mouse, trackpad or keyboard. The viewer is written in Rust and uses Win32. Native builds are available for Windows 11 on Arm and for Intel or AMD PCs.
+
+**Preview 8** is an independent, community-maintained adaptation of [DeviceSteer by Sunghyun Kim](https://github.com/sunghyun-k/devicesteer/tree/5faf52bcc319f999dbe7baa90d6944480d476c94). The Windows viewer, installer and release process in this repository are separate from the original project. This preview is unaffiliated with Apple and the upstream project.
+
+<p>
+  <img src="docs/images/viewer.png" width="265" alt="Compact viewer with a synthetic Calculator screen and phone controls">
+  <img src="docs/images/reconnect.png" width="265" alt="Saved Wi-Fi pairing with a Reconnect button">
+</p>
+
+*These examples use the viewer's offline renderer and sample data.*
+
+## Get started
+
+1. In **Windows Settings → System → About**, find **System type**. Pick **ARM64** for a Snapdragon PC or **x64** for an Intel or AMD PC. Close any running copy of DeviceSteer before installing an update.
+2. Use an installer built from this repository or extract the matching portable ZIP. Keep the viewer and its matching decoder DLL together. Preview installers are unsigned. Keep Windows security protections enabled.
+3. Use an iPhone you own or have permission to control, running iOS 27 or later. Review the [setup instructions](crates/native/README.md#pairing-and-recovery) before enabling Developer Mode. It reduces the phone's security. Keep it off if you don't need these developer features.
+4. Unlock your iPhone. For USB, use a data cable and verify that Apple Devices recognizes it. For Wi-Fi, join the same trusted network and choose **Pair over Wi-Fi** once. USB trust and the viewer's wireless pairing are separate.
+5. Choose **View Screen**. Try a digit in Calculator. If the phone is asleep, wake it and choose **Reconnect** or press **F5**.
+
+## What you can do
+
+| Task | Control |
+| --- | --- |
+| Tap, swipe, hold | Left-click, drag or right-click |
+| Scroll or pinch | Mouse wheel or two fingers, Ctrl + wheel to zoom |
+| Type | Click a text field. Escape releases the keyboard |
+| Move a phone-only window | F11, then Alt + left-drag |
+| Show tools or toggle always on top | F2 or F10 |
+| Capture a screenshot or start a silent recording | F3 or F4 |
+
+The full-resolution preview uses the incoming image dimensions. Try a smaller preview or Battery saver under **F2 → Performance** if your PC is busy. The [viewer guide](crates/native/README.md) covers clipboard sharing, file transfers, audio and keyboard shortcuts. The [connection guide](crates/native/CONNECTIVITY.md) covers hotspot and private network experiments.
+
+### Limits and privacy
+
+- Keep the phone nearby and unlocked for control. Protected content may be blank. Developer services and gestures can change across iOS versions.
+- Audio playback on Windows can leave the phone's speaker audible. Recordings are silent. Start a new recording after changing orientation.
+- The app has no hosted relay or unattended access service. Minimized sessions can keep audio, recording and opted-in clipboard sync active. Use **Stop** to end the session.
+- Treat the local settings folder and its pairing records as private. See [security and dependency notes](SECURITY.md).
+
+## Build and test
+
+Follow [BUILDING.md](BUILDING.md) to build the Windows binaries, generate an installer or run the automated tests without a phone. Read [the verification notes](docs/VERIFICATION.md) for what was measured and what still needs real hardware.
+
+## Contributing and licensing
+
+See [CONTRIBUTING.md](CONTRIBUTING.md). This repository contains the native viewer, its device library, translations and build tools. The original MIT copyright and [license](LICENSE) are retained. The replaceable FFmpeg adapter is licensed under LGPL-2.1-or-later. The Inter font uses the SIL Open Font License. See [third-party notices](THIRD_PARTY_NOTICES.md) and the [codec notice](crates/native/codec/NOTICE.txt).

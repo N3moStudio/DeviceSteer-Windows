@@ -1,0 +1,59 @@
+# Connect your iPhone near you or away from home
+
+For the first test, keep your iPhone and PC together. Pair over Wi-Fi in DeviceSteer, choose **View Screen**, open Calculator and click a digit. Verify it appears on the phone. This confirms picture and input independently. A previous USB trust prompt alone does not create the wireless pairing used by the private IP option.
+
+| Where the phone is | What to try | What can prevent it |
+|---|---|---|
+| Same room, regular Wi-Fi unavailable | Personal Hotspot or the laptop’s mobile hotspot | The iPhone may offer internet access without advertising its developer services. |
+| Same room, Wi-Fi radios unavailable | Try Bluetooth Personal Area Network, or USB with the iPhone using LTE or 5G | Bluetooth tethering is an experiment. Video needs significantly more bandwidth than keyboard events. |
+| At home, no second PC | A home router with remote-access VPN service and **Connect by private IP** | Experimental. The phone must be reachable, awake and willing to answer. |
+| At home, second PC available | Run the viewer beside the iPhone, preferably over USB. Use a private remote desktop session to that PC. | Additional latency, home PC power settings, Windows edition and iPhone lock. |
+| The iPhone itself is away on cellular only | If both devices already have a trusted private VPN, try the phone’s VPN address. | Highly experimental. iOS may expose neither discovery nor screen sharing on this interface. There is no unattended cloud service. |
+
+## Same room without a Wi-Fi router
+
+1. On the iPhone open **Settings → Personal Hotspot → Allow Others to Join**. Stay there while Windows joins the iPhone’s hotspot. If the network name is missing, try **Maximize Compatibility**. Your carrier must support hotspot use. Laptop internet traffic can use your data allowance.
+2. Unlock the iPhone, disconnect the USB cable and press **F5** in the viewer. Choose the phone and **View Screen**. Test Calculator.
+3. If the list is empty, open the connected Wi-Fi network’s properties in Windows. While actually connected to **your iPhone’s hotspot**, its **IPv4 default gateway** is the candidate phone address. Use the private address test below. Do not use the laptop’s own address.
+4. If needed, try the reverse. When Windows can share its connection, open **Settings → Network & internet → Mobile hotspot**, share over Wi-Fi and connect the iPhone to that network. Try F5. For the address test use **Settings → Wi-Fi → ⓘ → IP Address** on the phone.
+5. Turn off any temporary hotspot after the test. If both devices lack working Wi-Fi radios, use USB. To force a USB trial, turn off **Prefer Wi-Fi on connect**, press F5, connect and check for **USB** in the live header.
+
+[Apple Personal Hotspot guidance](https://support.apple.com/guide/iphone/iph45447ca6/ios) covers internet sharing. Apple does not promise that a phone hosting a hotspot advertises its developer services. A second phone’s hotspot or a travel router can also work if it lets connected devices communicate with each other.
+
+## No USB and no working Wi-Fi radio
+
+[Apple](https://support.apple.com/en-gb/guide/iphone/iph45447ca6/26/ios) and [Microsoft](https://support.microsoft.com/en-us/windows/hardware/bluetooth/connect-to-a-bluetooth-network-in-windows) describe Bluetooth internet sharing. **DeviceSteer video over Bluetooth tethering is unverified.** Use a phone previously paired over Wi-Fi with DeviceSteer. Ordinary Bluetooth pairing by itself gives the app no control.
+
+1. Turn on Personal Hotspot and Bluetooth on your iPhone. Pair the PC and iPhone through Windows Bluetooth settings.
+2. In Windows, go to **Settings → Bluetooth & devices → Devices**, expand your iPhone and look for **Personal Area Network (PAN) → Join → Access Point → Connect**. The option depends on the Bluetooth drivers and hotspot support.
+3. Press **F5** in the viewer. If needed, use the private address test with the **IPv4 default gateway of the connected Bluetooth adapter**. You can find it in Windows Terminal by running `ipconfig`. Do not share the full output.
+4. If the phone does not respond or the video falls behind, disconnect the PAN. Use a separate hotspot, a working wireless adapter or USB. The viewer’s frame cap reduces local rendering work. It does not lower the incoming video bitrate.
+
+## Test one private address
+
+1. Start at home with **both devices on the same trusted network**. Stop viewing. Check the iPhone's IPv4 address in **Settings → Wi-Fi → ⓘ**.
+2. In the viewer, open **… → Connect by private IP (experimental)** or press **F2** and choose that item. Enter the phone's address. The viewer checks only that one address. It requires an existing DeviceSteer Wi-Fi pairing. It does not save the IP between launches.
+3. Check the displayed phone name and **Private network** label before choosing **View Screen**. Click a digit in Calculator, then stop. Press **F5** to return to normal automatic discovery.
+4. If the private address test fails on the home network but F5 works, stay with F5. This result means the phone or network did not complete directed discovery or the connection. A longer-distance attempt is unlikely to improve it.
+
+The experimental path sends a short [directed DNS-SD query](https://www.rfc-editor.org/rfc/rfc6762#section-5.5) for the phone’s existing service. The viewer checks the pairing tag, performs pair verification and opens an encrypted tunnel. It checks the device identity again on every connection. There is no public listener or port-forwarding setup. A timeout is not a reason to erase the pairing.
+
+## At school with the iPhone at home
+
+A home router that provides a **VPN server for access to the home network** can stay on without a PC. A VPN subscription that only changes your internet exit location does not provide this route. Use networks and VPNs you have permission to use.
+
+- First run the private address test above. If possible, reserve the iPhone’s home Wi-Fi address in your router’s DHCP settings. Save the address privately.
+- Use the router manufacturer’s remote-access VPN instructions. From another permitted network, connect the PC to your home VPN and repeat the address test. Test while still near the iPhone so you can see any prompts. A VPN can carry the traffic, but local discovery, the additional tunnel connection and sleep behavior remain device-dependent.
+- Test after the iPhone locks. **If the iPhone asks for Face ID or your passcode, unlock on the physical phone.** Remote control can end at that point. Keep your normal locking settings. Do not count on all-day school access or leave the phone unlocked.
+
+Without a working private network route or a second trusted host, a phone at home cannot be reached from the viewer at school. Never expose the phone’s developer services, pairing files or Windows Remote Desktop on the public internet.
+
+## Using another Windows PC at home
+
+Use the matching ARM64 or x64 build on your own compatible host. Pair that PC locally and check that input works. Through a trusted private network, open **… → Open Windows Remote Desktop** on the PC, then connect to the home PC in the Microsoft client. Start DeviceSteer inside that session and test the USB connection. The menu launches the Windows client only. It changes no permissions, enables no server and stores no credentials. [Windows Home cannot host Microsoft Remote Desktop](https://learn.microsoft.com/en-us/windows-server/remote/remote-desktop-services/remotepc/remote-desktop-allow-access). The host must stay awake. Some remote sessions may need the CPU decoder. Physical unlocking can still be required.
+
+## How this compares with a Mac
+
+[Apple iPhone Mirroring](https://support.apple.com/en-us/120421) also requires a nearby iPhone for live control. It keeps the phone locked, routes audio and integrates notifications, the clipboard and supported file transfers. Notifications can reach the Mac from farther away. Windows Preview 8 uses developer services, requires Developer Mode and provides local screen control, optional PC sound, text and image clipboard transfer and session recording. For file transfers, drop local files on the viewer or drag an exported clipboard item into Explorer. Other files and Windows notifications can use Microsoft Phone Link on a nearby PC. See START HERE.txt for setup. Arbitrary items inside a mirrored iPhone app cannot be dragged straight into Explorer.
+
+**Dim iPhone screen** sends six brightness decreases. Turning it off or closing normally attempts the same number of increases. iOS auto-brightness, a minimum level and connection loss can affect the result. Dimming does not lock or secure the physical display.

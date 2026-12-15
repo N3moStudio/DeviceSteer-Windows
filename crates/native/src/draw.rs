@@ -1,0 +1,523 @@
+//! Rasterize the controls only when the layout or UI state changes.
+use crate::layout::Box2;
+use ab_glyph::{Font, FontRef, ScaleFont, VariableFont, point};
+use tiny_skia::{
+    Color, FillRule, LineCap, LineJoin, Paint, Path, PathBuilder, Pixmap, Stroke, Transform,
+};
+
+pub const MINT: u32 = 0x73ead3;
+pub const WHITE: u32 = 0xf2f6fc;
+pub const DIM: u32 = 0xa5a5ae;
+pub const LINE: u32 = 0x303035;
+pub const BASE: u32 = 0x101013;
+pub const SIDE: u32 = 0x19191d;
+pub fn mix(a: u32, b: u32, t: f32) -> u32 {
+    let t = t.clamp(0., 1.);
+    let c = |k: u32| {
+        ((((a >> k) & 255) as f32 * (1. - t) + ((b >> k) & 255) as f32 * t).round() as u32) << k
+    };
+    c(16) | c(8) | c(0)
+}
+fn color(c: u32) -> Color {
+    Color::from_rgba8((c >> 16) as u8, (c >> 8) as u8, c as u8, 255)
+}
+pub struct Canvas {
+    pub p: Pixmap,
+    pub s: f32,
+    fonts: [FontRef<'static>; 2],
+}
+impl Canvas {
+    pub fn new(width: u32, height: u32, s: f32) -> Self {
+        let mut normal = FontRef::try_from_slice(include_bytes!("../assets/Inter.ttf")).unwrap();
+        normal.set_variation(b"wght", 465.);
+        let mut bold = normal.clone();
+        bold.set_variation(b"wght", 655.);
+        let mut p = Pixmap::new(width, height).unwrap();
+        p.fill(color(BASE));
+        Self {
+            p,
+            s,
+            fonts: [normal, bold],
+        }
+    }
+    fn render(&mut self, path: &Path, c: u32, line: f32) {
+        let mut p = Paint::default();
+        p.set_color(color(c));
+        let t = Transform::from_scale(self.s, self.s);
+        if line == 0. {
+            self.p.fill_path(path, &p, FillRule::Winding, t, None);
+        } else {
+            self.p.stroke_path(
+                path,
+                &p,
+                &Stroke {
+                    width: line,
+                    line_cap: LineCap::Round,
+                    line_join: LineJoin::Round,
+                    ..Default::default()
+                },
+                t,
+                None,
+            );
+        }
+    }
+    pub fn rect(&mut self, Box2(x, y, w, h): Box2, r: f32, c: u32) {
+        if w <= 0. || h <= 0. {
+            return;
+        }
+        let r = r.min(w * 0.5).min(h * 0.5);
+        let b = r * 0.448;
+        let mut p = PathBuilder::new();
+        p.move_to(x + r, y);
+        p.line_to(x + w - r, y);
+        p.cubic_to(x + w - b, y, x + w, y + b, x + w, y + r);
+        p.line_to(x + w, y + h - r);
+        p.cubic_to(x + w, y + h - b, x + w - b, y + h, x + w - r, y + h);
+        p.line_to(x + r, y + h);
+        p.cubic_to(x + b, y + h, x, y + h - b, x, y + h - r);
+        p.line_to(x, y + r);
+        p.cubic_to(x, y + b, x + b, y, x + r, y);
+        p.close();
+        self.render(&p.finish().unwrap(), c, 0.);
+    }
+    pub fn circle(&mut self, x: f32, y: f32, r: f32, c: u32, l: f32) {
+        if let Some(p) = PathBuilder::from_circle(x, y, r) {
+            self.render(&p, c, l)
+        }
+    }
+    pub fn line(&mut self, points: &[(f32, f32)], c: u32, l: f32) {
+        let mut p = PathBuilder::new();
+        p.move_to(points[0].0, points[0].1);
+        for &(x, y) in &points[1..] {
+            p.line_to(x, y)
+        }
+        if let Some(p) = p.finish() {
+            self.render(&p, c, l)
+        }
+    }
+    pub fn width(&self, text: &str, size: f32, bold: bool) -> f32 {
+        let f = &self.fonts[bold as usize];
+        let scaled = f.as_scaled(size * f.height_unscaled() / f.units_per_em().unwrap());
+        text.chars()
+            .map(|ch| scaled.h_advance(f.glyph_id(ch)))
+            .sum()
+    }
+    pub fn text(&mut self, x: f32, y: f32, text: &str, size: f32, c: u32, bold: bool) {
+        let f = &self.fonts[bold as usize];
+        let s = size * self.s * f.height_unscaled() / f.units_per_em().unwrap();
+        let scaled = f.as_scaled(s);
+        let mut pen = x * self.s;
+        let base = (y * self.s + size * self.s * 0.36).round();
+        let width = self.p.width() as i32;
+        let height = self.p.height() as i32;
+        let pixels = self.p.data_mut();
+        let rgb = [(c >> 16) as u8, (c >> 8) as u8, c as u8];
+        for ch in text.chars() {
+            let id = f.glyph_id(ch);
+            let advance = scaled.h_advance(id);
+            if let Some(g) = f.outline_glyph(id.with_scale_and_position(s, point(pen, base))) {
+                let b = g.px_bounds().min;
+                g.draw(|dx, dy, a| {
+                    let i = b.x as i32 + dx as i32;
+                    let j = b.y as i32 + dy as i32;
+                    if (0..width).contains(&i) && (0..height).contains(&j) {
+                        let k = ((j * width + i) * 4) as usize;
+                        for m in 0..3 {
+                            pixels[k + m] =
+                                (rgb[m] as f32 * a + pixels[k + m] as f32 * (1. - a)).round() as u8;
+                        }
+                    }
+                });
+            }
+            pen += advance;
+        }
+    }
+    pub fn center(&mut self, x: f32, y: f32, text: &str, size: f32, c: u32, bold: bool) {
+        self.text(
+            x - self.width(text, size, bold) * 0.5,
+            y,
+            text,
+            size,
+            c,
+            bold,
+        );
+    }
+    pub fn fit(&mut self, b: Box2, t: &str, size: f32, c: u32, bold: bool) {
+        let f = &self.fonts[bold as usize];
+        let scaled = f.as_scaled(size * f.height_unscaled() / f.units_per_em().unwrap());
+        let ellipsis = scaled.h_advance(f.glyph_id('…'));
+        let mut width = 0.;
+        let mut last = 0;
+        for (i, (at, ch)) in t.char_indices().enumerate() {
+            width += scaled.h_advance(f.glyph_id(ch));
+            if width > b.2 || i == 140 {
+                if ellipsis <= b.2 {
+                    self.text(b.0, b.1, &format!("{}…", &t[..last]), size, c, bold);
+                }
+                return;
+            }
+            if width + ellipsis <= b.2 {
+                last = at + ch.len_utf8();
+            }
+        }
+        self.text(b.0, b.1, t, size, c, bold);
+    }
+    pub fn wrap(&mut self, b: Box2, text: &str, size: f32, c: u32) {
+        let mut y = b.1;
+        let mut buf = String::new();
+        for word in text.split_whitespace() {
+            if self.width(&buf, size, false) + self.width(word, size, false) > b.2
+                && !buf.is_empty()
+            {
+                self.center(b.0, y, buf.trim(), size, c, false);
+                y += size * 1.5;
+                buf.clear();
+            }
+            if y > b.1 + b.3 {
+                return;
+            }
+            for ch in word.chars().take(750) {
+                buf.push(ch);
+                if self.width(&buf, size, false) > b.2 {
+                    buf.pop();
+                    self.center(b.0, y, &buf, size, c, false);
+                    buf.clear();
+                    buf.push(ch);
+                    y += size * 1.5;
+                    if y > b.1 + b.3 {
+                        return;
+                    }
+                }
+            }
+            buf.push(' ');
+        }
+        self.center(b.0, y, buf.trim(), size, c, false);
+    }
+    pub fn brand(&mut self, x: f32, y: f32, width: f32) {
+        static BRAND: std::sync::OnceLock<Pixmap> = std::sync::OnceLock::new();
+        let img = BRAND
+            .get_or_init(|| Pixmap::decode_png(include_bytes!("../assets/icon-64.png")).unwrap());
+        let scale = width * self.s / img.width() as f32;
+        let paint = tiny_skia::PixmapPaint {
+            quality: tiny_skia::FilterQuality::Bilinear,
+            ..Default::default()
+        };
+        self.p.draw_pixmap(
+            0,
+            0,
+            img.as_ref(),
+            &paint,
+            Transform::from_row(scale, 0., 0., scale, x * self.s, y * self.s),
+            None,
+        );
+    }
+    // The same 148-point patch is used for the initial paint and timer ticks.
+    pub fn clear(&mut self) {
+        self.p.fill(color(BASE));
+    }
+    pub fn discovery(&mut self, x: f32, y: f32, phase: f32) {
+        use std::f32::consts::TAU;
+        for i in [0., 0.5] {
+            let t = (phase + i).fract();
+            self.circle(
+                x,
+                y,
+                36. + t * 35.,
+                mix(BASE, MINT, (1. - t).powi(2) * 0.36),
+                1.4,
+            );
+        }
+        self.circle(x, y, 36., 0x152e2c, 0.);
+        self.circle(x, y, 36., 0x254a45, 1.3);
+        let point = |r: f32, theta: f32| (x + r * theta.cos(), y + r * theta.sin());
+        for j in 0..24 {
+            let q = j as f32 / 24.;
+            let a = (phase + q * 0.24 - 0.28) * TAU;
+            self.line(
+                &[point(36., a), point(36., a + 0.066)],
+                mix(0x254a45, MINT, q),
+                2.,
+            );
+        }
+        let (dx, dy) = point(36., (phase - 0.04) * TAU);
+        self.circle(dx, dy, 2.5, MINT, 0.);
+        for (j, r) in [10., 17., 24.].into_iter().enumerate() {
+            let mut path = [(0., 0.); 17];
+            for (k, p) in path.iter_mut().enumerate() {
+                *p = point(r, (0.633 + 0.234 * k as f32 / 16.) * TAU);
+                p.1 += 9.;
+            }
+            let light = 0.72 + 0.28 * (TAU * phase - j as f32 * 0.85).cos();
+            self.line(&path, mix(0x35726b, MINT, light), 2.7);
+        }
+        self.circle(x, y + 9., 2.2, MINT, 0.);
+    }
+
+    pub fn icon(&mut self, x: f32, y: f32, n: &str, c: u32) {
+        if n == "settings" {
+            let mut ring = Vec::with_capacity(49);
+            for i in 0..=48 {
+                let a = (i as f32 - 1.) * std::f32::consts::TAU / 48.;
+                let r = if i % 6 < 3 { 10. } else { 7.6 };
+                ring.push((x + r * a.cos(), y + r * a.sin()));
+            }
+            self.line(&ring, c, 1.7);
+            self.circle(x, y, 3.25, c, 1.7);
+            return;
+        }
+        let lines: &[&[(i8, i8)]] = match n {
+            "pin" => &[
+                &[
+                    (-3, -7),
+                    (1, -11),
+                    (10, -2),
+                    (6, 2),
+                    (5, 1),
+                    (0, 6),
+                    (0, 9),
+                    (-9, 0),
+                    (-6, 0),
+                    (-1, -5),
+                    (-3, -7),
+                ],
+                &[(-4, 4), (-10, 10)],
+            ],
+            "pane" => &[
+                &[(-9, -7), (9, -7), (9, 7), (-9, 7), (-9, -7)],
+                &[(-3, -7), (-3, 7)],
+            ],
+            "next" => &[&[(-2, -4), (2, 0), (-2, 4)]],
+            "back" => &[&[(3, -7), (-4, 0), (3, 7)]],
+            "switcher" => &[
+                &[(-4, -5), (9, -5), (9, 8), (-4, 8), (-4, -5)],
+                &[(-9, 4), (-9, -9), (5, -9)],
+            ],
+            "float" => &[
+                &[(8, -1), (8, -8), (-9, -8), (-9, 6), (-3, 6)],
+                &[(-1, 0), (10, 0), (10, 8), (-1, 8), (-1, 0)],
+            ],
+            "power" => &[
+                &[(0, -10), (0, -1)],
+                &[
+                    (-5, -7),
+                    (-8, -4),
+                    (-9, 0),
+                    (-8, 4),
+                    (-5, 7),
+                    (-2, 8),
+                    (2, 8),
+                    (5, 7),
+                    (8, 4),
+                    (9, 0),
+                    (8, -4),
+                    (5, -7),
+                ],
+            ],
+            "home" => &[
+                &[(-9, -1), (0, -9), (9, -1)],
+                &[
+                    (-7, -2),
+                    (-7, 7),
+                    (-2, 7),
+                    (-2, 2),
+                    (2, 2),
+                    (2, 7),
+                    (7, 7),
+                    (7, -2),
+                ],
+            ],
+            "lock" => &[
+                &[(-7, -1), (7, -1), (7, 8), (-7, 8), (-7, -1)],
+                &[(-4, -1), (-4, -6), (-2, -8), (2, -8), (4, -6), (4, -1)],
+                &[(0, 3), (0, 4)],
+            ],
+            "vol-" | "vol+" => &[
+                &[
+                    (-9, -3),
+                    (-5, -3),
+                    (0, -7),
+                    (0, 7),
+                    (-5, 3),
+                    (-9, 3),
+                    (-9, -3),
+                ],
+                &[(4, 0), (10, 0)],
+            ],
+            "keyboard" => &[
+                &[(-10, -7), (10, -7), (10, 7), (-10, 7), (-10, -7)],
+                &[(-4, 4), (4, 4)],
+            ],
+            "dock" => &[
+                &[(-8, -8), (8, -8), (8, 8), (-8, 8), (-8, -8)],
+                &[(3, -8), (3, 8)],
+            ],
+            "usb" => &[
+                &[(0, 9), (0, 4), (-5, -1), (-5, -4)],
+                &[(0, 4), (0, -9)],
+                &[(-2, -7), (0, -9), (2, -7)],
+                &[(0, 1), (5, -3), (5, -5)],
+            ],
+            "wifi" => &[
+                &[(-9, -3), (-6, -5), (-3, -6), (3, -6), (6, -5), (9, -3)],
+                &[(-6, 1), (-3, -1), (3, -1), (6, 1)],
+                &[(-3, 4), (0, 3), (3, 4)],
+            ],
+            "refresh" => &[
+                &[
+                    (7, -2),
+                    (5, -6),
+                    (1, -8),
+                    (-4, -7),
+                    (-7, -4),
+                    (-8, 0),
+                    (-6, 5),
+                    (-2, 8),
+                    (3, 7),
+                    (6, 5),
+                ],
+                &[(8, -7), (8, -1), (2, -1)],
+            ],
+            "start" => &[
+                &[(-8, 4), (-8, -6), (8, -6), (8, 4)],
+                &[(-4, 7), (0, 3), (4, 7), (-4, 7)],
+            ],
+            "leaf" => &[
+                &[
+                    (-6, 5),
+                    (-7, 1),
+                    (-6, -3),
+                    (-3, -5),
+                    (3, -6),
+                    (8, -9),
+                    (8, -2),
+                    (6, 4),
+                    (2, 7),
+                    (-3, 7),
+                    (-6, 5),
+                ],
+                &[(-9, 9), (3, -2)],
+            ],
+            _ => &[],
+        };
+        for line in lines {
+            let mut p = PathBuilder::new();
+            for (i, (dx, dy)) in line.iter().enumerate() {
+                let (a, b) = (x + *dx as f32, y + *dy as f32);
+                if i == 0 {
+                    p.move_to(a, b)
+                } else {
+                    p.line_to(a, b)
+                }
+            }
+            self.render(&p.finish().unwrap(), c, 1.65);
+        }
+        match n {
+            "keyboard" => {
+                for i in -2..=2 {
+                    for j in [-3, 0] {
+                        self.circle(x + i as f32 * 3.4, y + j as f32, 0.75, c, 0.)
+                    }
+                }
+            }
+            "vol+" => self.line(&[(x + 7., y - 3.), (x + 7., y + 3.)], c, 1.65),
+            "usb" => {
+                self.circle(x - 5., y - 4., 1.5, c, 0.);
+                self.rect(Box2(x + 3.5, y - 6., 3., 3.), 0.3, c);
+                self.circle(x, y + 8., 2., c, 0.)
+            }
+            "wifi" => self.circle(x, y + 7., 1.2, c, 0.),
+            "tools" => {
+                for dx in [-6., 0., 6.] {
+                    self.circle(x + dx, y, 1.7, c, 0.)
+                }
+            }
+            "camera" => {
+                self.line(
+                    &[
+                        (x - 9., y - 5.),
+                        (x - 4., y - 5.),
+                        (x - 2.5, y - 8.),
+                        (x + 2.5, y - 8.),
+                        (x + 4., y - 5.),
+                        (x + 9., y - 5.),
+                        (x + 9., y + 7.),
+                        (x - 9., y + 7.),
+                        (x - 9., y - 5.),
+                    ],
+                    c,
+                    1.55,
+                );
+                self.circle(x, y + 1., 3.5, c, 1.45);
+            }
+            "stop" => self.rect(Box2(x - 5., y - 5., 10., 10.), 2., c),
+            _ => {}
+        }
+    }
+    // An original layered glass wallpaper for the offline device illustration.
+    pub fn phone(&mut self, Box2(x, y, w, h): Box2) {
+        let r = w * 0.193;
+        for (t, c) in [
+            (0.044, 0x546775),
+            (0.037, 0xb7cbd6),
+            (0.031, 0x3a444c),
+            (0.026, 0x03070a),
+        ] {
+            let d = w * t;
+            self.rect(Box2(x - d, y - d, w + d * 2., h + d * 2.), r + d, c);
+        }
+        let s = self.s;
+        let stride = self.p.width();
+        let height = self.p.height();
+        let pixels = self.p.data_mut();
+        for j in (y * s).max(0.) as u32..(((y + h) * s).ceil() as u32).min(height) {
+            let v = ((j as f32 + 0.5) / s - y) / h;
+            for i in (x * s).max(0.) as u32..(((x + w) * s).ceil() as u32).min(stride) {
+                let u = ((i as f32 + 0.5) / s - x) / w;
+                let rx = ((u - 0.5).abs() * w - w * 0.5 + r).max(0.);
+                let ry = ((v - 0.5).abs() * h - h * 0.5 + r).max(0.);
+                if rx * rx + ry * ry > r * r {
+                    continue;
+                }
+                let mut col = mix(0x21477d, 0x071236, v * 2. + u * 0.3);
+                for (a, k, shift, hi, mid, low) in [
+                    (0.07, 0.36, 0.8, 0x4fa8ff, 0x1964b3, 0x061c3a),
+                    (0.21, 0.47, 0.91, 0x94ffec, 0x18cdbc, 0x0c375b),
+                    (0.39, 0.38, 1.06, 0xd3fff6, 0x33e6e2, 0x145598),
+                    (0.55, 0.43, 0.14, 0x7398ff, 0x4347a1, 0x121332),
+                    (0.66, 0.36, 0.04, 0xcdabff, 0x7e6bda, 0x232570),
+                    (0.78, 0.36, -0.05, 0xa1cbff, 0x3957bb, 0x081339),
+                ] {
+                    let d =
+                        v - a - k * (u - shift) * (u - shift) + 0.043 * (u * 5. + a * 10.).sin();
+                    if d > 0. {
+                        let grad = mix(hi, mid, (d * 24.).sqrt());
+                        col = mix(
+                            grad,
+                            low,
+                            (d * 4. + 0.26 * (u * 4. + v * 3.).sin()).clamp(0., 1.),
+                        );
+                    }
+                }
+                let off = ((j * stride + i) * 4) as usize;
+                pixels[off..off + 3].copy_from_slice(&[
+                    (col >> 16) as u8,
+                    (col >> 8) as u8,
+                    col as u8,
+                ]);
+            }
+        }
+        if w > 70. {
+            self.rect(
+                Box2(x + w * 0.355, y + w * 0.038, w * 0.29, w * 0.079),
+                w * 0.05,
+                0x03050a,
+            );
+            self.circle(x + w * 0.6, y + w * 0.076, w * 0.019, 0x142138, 0.);
+            self.rect(
+                Box2(x + w * 0.33, y + h - w * 0.05, w * 0.34, w * 0.012),
+                2.,
+                WHITE,
+            );
+        }
+    }
+}

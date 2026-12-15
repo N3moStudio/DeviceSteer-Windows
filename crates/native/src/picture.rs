@@ -1,15 +1,12 @@
 //! Only one unread picture is kept. Keep a spare texture-sized buffer for reuse.
 use devicesteer_core::Rotation;
 use std::{
-    sync::{
-        Arc, Mutex,
-        atomic::{AtomicU32, Ordering},
-    },
+    sync::{Arc, Mutex},
     time::Duration,
 };
 use tokio::{
     sync::broadcast::{Receiver, error::RecvError},
-    time::{Instant, timeout_at},
+    time::{Instant, sleep_until},
 };
 
 #[derive(Debug, Default)]
@@ -19,7 +16,6 @@ pub struct Picture {
     pub h: usize,
     pub gpu: bool,
     pub processor: bool,
-    #[cfg(windows)]
     pub direct: bool,
     pub decoded: (usize, usize),
     pub arrived: Option<std::time::Instant>,
@@ -106,116 +102,227 @@ impl Rotated {
     }
 }
 
+// The phone only transmits changed frames. Track the cost of the host output
+// path and a short run of tiny inter frames, without reading back GPU pixels.
+// A small encoded frame is a hint, not proof that the picture is static.
+#[derive(Default)]
+pub struct Adaptive {
+    tiny: u8,
+    pressure: u8,
+    overloaded: bool,
+}
+impl Adaptive {
+    pub fn decoded(&mut self, bytes: usize, keyframe: bool) {
+        self.tiny = if !keyframe && bytes <= 768 {
+            self.tiny.saturating_add(1)
+        } else {
+            0
+        };
+    }
+
+    pub fn converted(&mut self, cost: Duration) {
+        // Avoid switching modes on a single expensive frame or jitter close
+        // to a threshold. Only time spent producing output is measured here.
+        if cost >= Duration::from_millis(12) {
+            self.pressure = (self.pressure + 1).min(6);
+        } else if cost <= Duration::from_millis(9) {
+            self.pressure = self.pressure.saturating_sub(1);
+        }
+        if self.pressure == 6 {
+            self.overloaded = true;
+        } else if self.pressure == 0 {
+            self.overloaded = false;
+        }
+    }
+
+    pub fn limit(&self) -> u32 {
+        if self.tiny >= 8 {
+            15
+        } else if self.overloaded {
+            30
+        } else {
+            0
+        }
+    }
+}
+
 #[derive(Default)]
 struct Queue {
     latest: Option<Picture>,
     spare: Option<Picture>,
     replaced: u64,
+    hidden: bool,
+    moving: bool,
+    stats: bool,
+    boost_until: Option<Instant>,
 }
-#[derive(Clone, Default)]
-pub struct Mailbox(Arc<Mutex<Queue>>, Arc<AtomicU32>, Arc<tokio::sync::Notify>);
-impl Mailbox {
-    const HIDDEN: u32 = u32::MAX;
-    // Keep decoding references for seamless restore. Reduce conversion and UI
-    // wakeups while the window is being repositioned or is off the desktop.
-    pub fn set_window_state(&self, minimized: bool, moving: bool) {
-        let limit = if minimized {
-            Self::HIDDEN
-        } else if moving {
+impl Queue {
+    fn fps(&self, now: Instant, requested: u32, adaptive: u32) -> u32 {
+        let rate = if requested != 0 || self.boost_until.is_some_and(|until| until > now) {
+            requested
+        } else {
+            adaptive
+        };
+        if self.moving && (rate == 0 || rate > 15) {
             15
         } else {
-            0
-        };
-        if self.1.swap(limit, Ordering::AcqRel) != limit {
-            if minimized {
-                self.0.lock().unwrap().spare = None;
-            }
-            self.2.notify_waiters();
+            rate
         }
     }
-    fn hidden(&self) -> bool {
-        self.1.load(Ordering::Acquire) == Self::HIDDEN
-    }
-    pub fn fps(&self, requested: u32) -> u32 {
-        match (self.1.load(Ordering::Relaxed), requested) {
-            (0 | Self::HIDDEN, rate) | (rate, 0) => rate,
-            (limit, rate) => rate.min(limit),
+}
+
+// Keep the window state and the picture it controls under the same lock.
+// A frame notification now clones just one Arc. No conversion, I/O or wait
+// is performed under this lock.
+#[derive(Default)]
+struct Shared {
+    queue: Mutex<Queue>,
+    changed: tokio::sync::Notify,
+}
+#[derive(Clone, Default)]
+pub struct Mailbox(Arc<Shared>);
+impl Mailbox {
+    pub fn set_window_state(&self, minimized: bool, moving: bool) {
+        let mut q = self.0.queue.lock().unwrap();
+        if (q.hidden, q.moving) != (minimized, moving) {
+            q.hidden = minimized;
+            q.moving = moving;
+            let discard = if minimized { q.spare.take() } else { None };
+            drop(q);
+            self.0.changed.notify_waiters();
+            drop(discard);
         }
     }
-    pub fn publish(&self, mut p: Picture) -> bool {
-        let mut q = self.0.lock().unwrap();
+
+    pub fn set_statistics(&self, enabled: bool) {
+        self.0.queue.lock().unwrap().stats = enabled;
+    }
+
+    pub fn interact(&self) {
+        let mut q = self.0.queue.lock().unwrap();
+        let now = Instant::now();
+        let wake = q.boost_until.is_none_or(|until| until <= now);
+        q.boost_until = Some(now + Duration::from_secs(1));
+        drop(q);
+        if wake {
+            self.0.changed.notify_waiters();
+        }
+    }
+
+    pub fn publish(&self, mut p: Picture, force: bool) -> bool {
+        let mut q = self.0.queue.lock().unwrap();
         let wake = q.latest.is_none();
-        if !wake {
-            q.replaced += 1;
-            q.spare = q.latest.take().filter(|_| !self.hidden());
+        // DXGI already displayed the frame. The UI needs metadata for the
+        // first frame, rebinds, recovery and statistics, not every Present.
+        if wake && p.direct && !force && !q.stats {
+            return false;
+        }
+        if let Some(old) = q.latest.take() {
+            // Replacing just the metadata does not drop a displayed frame.
+            if !old.direct {
+                q.replaced += 1;
+            }
+            if !q.hidden && !old.direct && q.spare.is_none() {
+                q.spare = Some(old);
+            }
         }
         p.dropped += q.replaced;
         q.latest = Some(p);
         wake
     }
     pub fn take(&self, previous: Option<Picture>) -> Option<Picture> {
-        let mut q = self.0.lock().unwrap();
+        let mut q = self.0.queue.lock().unwrap();
         if let Some(p) = q.latest.take() {
-            q.spare = previous.filter(|_| !self.hidden());
+            // A stalled viewer may already have returned a buffer when a
+            // pending picture was replaced. Preserve it on the first take.
+            let discard = if !q.hidden
+                && let Some(cpu) = previous.filter(|p| !p.direct)
+            {
+                q.spare.replace(cpu)
+            } else {
+                None
+            };
             drop(q);
-            self.2.notify_waiters();
+            self.0.changed.notify_waiters();
+            drop(discard);
             Some(p)
         } else {
             previous
         }
     }
-    // When Windows hasn't taken the last picture, avoid converting another
-    // full-resolution image just to overwrite it. Keep decoding references.
-    // Wake immediately when the UI returns its buffer. A deadline ensures a
-    // final update arrives even if the UI stalls and the phone goes quiet.
+
+    // Called only when a decoded picture is pending. A timer only runs if a
+    // conversion is due. Each received frame still goes through the decoder,
+    // so dropping a preview never loses HEVC references or recording samples.
     pub async fn next<T: Clone>(
         &self,
         frames: &mut Receiver<T>,
         last: Option<Instant>,
         requested: u32,
+        adaptive: u32,
     ) -> Result<Option<T>, RecvError> {
-        // Keep the newest decoded reference while hidden. Wake on restore
-        // even if a static phone never sends another packet. The first frame
-        // after startup or loss must pass through to acknowledge recovery.
-        if last.is_some() {
-            let changed = self.2.notified();
-            if self.hidden() {
-                return tokio::select! {
+        // Startup and a clean chain after loss always need acknowledgement,
+        // even while the window is minimized.
+        let Some(last) = last else { return Ok(None) };
+        loop {
+            // Register before reading state to close the restore/wait race.
+            let changed = self.0.changed.notified();
+            let now = Instant::now();
+            let (hidden, busy, fps) = {
+                let q = self.0.queue.lock().unwrap();
+                (
+                    q.hidden,
+                    q.latest.as_ref().is_some_and(|p| !p.direct),
+                    q.fps(now, requested, adaptive),
+                )
+            };
+            if hidden {
+                tokio::select! {
                     biased;
-                    _ = changed => Ok(None),
-                    next = frames.recv() => next.map(Some),
-                };
-            }
-        }
-        let fps = self.fps(requested);
-        if fps == 0
-            && let Some(t) = last
-            && frames.is_empty()
-        {
-            let available = self.2.notified();
-            if self.0.lock().unwrap().latest.is_some() {
-                let deadline = t + Duration::from_millis(33);
-                if Instant::now() < deadline {
-                    tokio::select! {
-                        biased;
-                        next = frames.recv() => return match next {
-                            Ok(f) => Ok(Some(f)),
-                            Err(RecvError::Closed)=>Ok(None),
-                            Err(e)=>Err(e)
-                        },
-                        _ = available => {},
-                        _ = tokio::time::sleep_until(deadline) => {}
-                    }
+                    _ = changed => continue,
+                    next = frames.recv() => return next.map(Some),
                 }
             }
-            return Ok(None);
+            let mut interval = match fps {
+                0 if frames.is_empty() => Duration::ZERO,
+                0 => Duration::from_millis(42),
+                rate => Duration::from_secs_f64(1.0 / f64::from(rate)),
+            };
+            // Avoid a second full-resolution conversion while the previous
+            // GDI image is still unread. A bounded wait keeps progress even
+            // if UI delivery stalls. Taking the picture wakes us immediately.
+            if busy {
+                interval = interval.max(Duration::from_millis(96));
+            }
+            let deadline = last + interval;
+            if now >= deadline {
+                return Ok(None);
+            }
+            tokio::select! {
+                biased;
+                _ = changed => continue,
+                next = frames.recv() => return match next {
+                    Ok(frame) => Ok(Some(frame)),
+                    Err(RecvError::Closed) => Ok(None),
+                    Err(err) => Err(err),
+                },
+                // Recheck window state before rendering if a minimize and
+                // the deadline arrive together.
+                _ = sleep_until(deadline) => continue,
+            }
         }
-        next_before_present(frames, last, fps).await
     }
     pub fn buffer(&self) -> Picture {
-        self.0.lock().unwrap().spare.take().unwrap_or_default()
+        self.0
+            .queue
+            .lock()
+            .unwrap()
+            .spare
+            .take()
+            .unwrap_or_default()
     }
 }
+
 // Align scaled rows for SIMD. Native keeps every visible pixel, including odd
 // dimensions, without turning the encoder's padding into part of the picture.
 pub fn output_size(w: usize, h: usize, edge: usize) -> (usize, usize) {
@@ -258,63 +365,210 @@ impl Continuity {
     }
 }
 
-// Called only with a decoded picture pending. Return the next compressed frame
-// to decode, or None to present. An idle phone may send no further frames
-// (PITFALLS #11), so the last update needs its own deadline, never a polling loop.
-pub async fn next_before_present<T: Clone>(
-    frames: &mut Receiver<T>,
-    last: Option<Instant>,
-    fps: u32,
-) -> Result<Option<T>, RecvError> {
-    let Some(last) = last else { return Ok(None) };
-    let interval = match fps {
-        0 if frames.is_empty() => return Ok(None),
-        0 => Duration::from_millis(42),
-        rate => Duration::from_secs_f64(1.0 / f64::from(rate)),
-    };
-    let deadline = last + interval;
-    if Instant::now() >= deadline {
-        return Ok(None);
-    }
-    match timeout_at(deadline, frames.recv()).await {
-        Ok(Ok(frame)) => Ok(Some(frame)),
-        Ok(Err(RecvError::Closed)) | Err(_) => Ok(None),
-        Ok(Err(err)) => Err(err),
-    }
-}
 #[cfg(test)]
 mod tests {
     use super::*;
     #[test]
+    fn adaptive_keeps_full_speed_for_video_and_backs_off_for_small_changes() {
+        let mut pacing = Adaptive::default();
+        for _ in 0..120 {
+            pacing.decoded(16_384, false);
+            pacing.converted(Duration::from_millis(5));
+            assert_eq!(pacing.limit(), 0);
+        }
+        for _ in 0..7 {
+            pacing.decoded(768, false);
+            assert_eq!(pacing.limit(), 0);
+        }
+        pacing.decoded(256, false);
+        assert_eq!(pacing.limit(), 15);
+        pacing.decoded(769, false);
+        assert_eq!(pacing.limit(), 0);
+        for _ in 0..8 {
+            pacing.decoded(64, false);
+        }
+        assert_eq!(pacing.limit(), 15);
+        pacing.decoded(64, true);
+        assert_eq!(pacing.limit(), 0);
+    }
+
+    #[test]
+    fn pressure_requires_sustained_expense_and_recovers_without_oscillating() {
+        let mut pacing = Adaptive::default();
+        for _ in 0..5 {
+            pacing.converted(Duration::from_millis(12));
+            assert_eq!(pacing.limit(), 0);
+        }
+        pacing.converted(Duration::from_millis(15));
+        assert_eq!(pacing.limit(), 30);
+        for _ in 0..5 {
+            pacing.converted(Duration::from_millis(10));
+            pacing.converted(Duration::from_millis(9));
+            assert_eq!(pacing.limit(), 30);
+        }
+        pacing.converted(Duration::from_millis(9));
+        assert_eq!(pacing.limit(), 0);
+    }
+
+    #[tokio::test]
+    async fn input_interrupts_an_adaptive_wait_but_respects_explicit_limits() {
+        let (_tx, mut rx) = tokio::sync::broadcast::channel::<usize>(2);
+        let q = Mailbox::default();
+        let pending = q.next(&mut rx, Some(Instant::now()), 0, 15);
+        tokio::pin!(pending);
+        tokio::select! {
+            biased;
+            _ = &mut pending => panic!("expected a pending conversion"),
+            _ = std::future::ready(()) => {}
+        }
+        q.interact();
+        tokio::select! {
+            biased;
+            result = &mut pending => assert_eq!(result, Ok(None)),
+            _ = std::future::ready(()) => panic!("the boost must wake the pending conversion"),
+        }
+        let state = q.0.queue.lock().unwrap();
+        let end = state.boost_until.unwrap();
+        assert_eq!(state.fps(end - Duration::from_millis(1), 0, 15), 0);
+        assert_eq!(state.fps(end - Duration::from_millis(1), 24, 15), 24);
+        assert_eq!(state.fps(end, 0, 15), 15);
+        assert_eq!(state.fps(end, 60, 30), 60);
+    }
+
+    fn direct() -> Picture {
+        Picture {
+            direct: true,
+            gpu: true,
+            processor: true,
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn direct_display_only_wakes_for_binding_recovery_statistics_or_fallback() {
+        let q = Mailbox::default();
+        assert!(q.publish(direct(), true));
+        assert!(!q.publish(direct(), false));
+        assert_eq!(q.take(None).unwrap().dropped, 0);
+        for _ in 0..120 {
+            assert!(!q.publish(direct(), false));
+        }
+        assert!(q.take(None).is_none());
+        q.set_statistics(true);
+        assert!(q.publish(direct(), false));
+        let last = q.take(None);
+        q.set_statistics(false);
+        q.set_window_state(true, false);
+        assert!(q.publish(direct(), true));
+        let recovered = q.take(last);
+        assert!(recovered.as_ref().unwrap().direct);
+        q.set_window_state(false, false);
+        assert!(q.publish(Picture::default(), false));
+        assert!(!q.take(recovered).unwrap().direct);
+        assert!(!q.buffer().direct);
+    }
+
+    #[tokio::test]
+    async fn minimizing_interrupts_a_frame_timer_and_only_restore_or_recovery_resumes() {
+        let (tx, mut rx) = tokio::sync::broadcast::channel::<usize>(4);
+        let q = Mailbox::default();
+        let last = Some(Instant::now());
+        q.set_window_state(false, true);
+        assert!(q.publish(Picture::default(), false));
+        {
+            let wait = q.next(&mut rx, last, 0, 0);
+            tokio::pin!(wait);
+            tokio::select! {
+                biased;
+                _ = &mut wait => panic!("expected to wait for the UI"),
+                _ = std::future::ready(()) => {}
+            }
+            q.set_window_state(true, false);
+            q.take(None);
+            q.interact();
+            tokio::select! {
+                biased;
+                _ = &mut wait => panic!("a stale UI wake should not render a hidden frame"),
+                _ = std::future::ready(()) => {}
+            }
+            tx.send(9).unwrap();
+            assert_eq!(wait.await, Ok(Some(9)));
+        }
+        assert_eq!(q.next(&mut rx, None, 24, 0).await, Ok(None));
+        assert!(q.publish(direct(), true));
+        q.take(None);
+        {
+            let wait = q.next(&mut rx, last, 0, 0);
+            tokio::pin!(wait);
+            tokio::select! {
+                biased;
+                _ = &mut wait => panic!("still hidden"),
+                _ = std::future::ready(()) => {}
+            }
+            q.set_window_state(false, false);
+            assert_eq!(wait.await, Ok(None));
+        }
+    }
+
+    #[tokio::test]
+    async fn a_slow_window_backpressures_cpu_conversion_but_not_dxgi() {
+        let (_tx, mut rx) = tokio::sync::broadcast::channel::<usize>(4);
+        let q = Mailbox::default();
+        let last = Some(Instant::now() - Duration::from_millis(50));
+        assert!(q.publish(Picture::default(), false));
+        {
+            let wait = q.next(&mut rx, last, 30, 0);
+            tokio::pin!(wait);
+            tokio::select! {
+                biased;
+                _ = &mut wait => panic!("should wait for the previous CPU picture to be taken"),
+                _ = std::future::ready(()) => {}
+            }
+            q.take(None);
+            assert_eq!(wait.await, Ok(None));
+        }
+        assert!(q.publish(direct(), true));
+        assert_eq!(q.next(&mut rx, last, 30, 0).await, Ok(None));
+    }
+
+    #[test]
     fn transient_limits_preserve_the_requested_frame_rate() {
         let decoder = Mailbox::default();
         let window = decoder.clone();
-        assert_eq!(decoder.fps(0), 0);
+        let rate = |requested| {
+            decoder
+                .0
+                .queue
+                .lock()
+                .unwrap()
+                .fps(Instant::now(), requested, 0)
+        };
+        assert_eq!(rate(0), 0);
         window.set_window_state(false, true);
-        assert_eq!(decoder.fps(0), 15);
-        assert_eq!(decoder.fps(10), 10);
+        assert_eq!(rate(0), 15);
+        assert_eq!(rate(10), 10);
         window.set_window_state(true, true);
-        assert!(decoder.hidden());
+        assert!(decoder.0.queue.lock().unwrap().hidden);
         window.set_window_state(false, false);
-        assert_eq!(decoder.fps(60), 60);
+        assert_eq!(rate(60), 60);
     }
     #[tokio::test]
     async fn minimized_keeps_references_and_wakes_on_restore_even_if_phone_is_quiet() {
         let q = Mailbox::default();
         let (tx, mut rx) = tokio::sync::broadcast::channel(4);
         let last = Some(Instant::now() - Duration::from_secs(1));
-        q.publish(Picture::default());
+        q.publish(Picture::default(), false);
         q.take(Some(Picture {
             w: 1320,
             ..Default::default()
         }));
         q.set_window_state(true, false);
         assert_eq!(q.buffer().w, 0);
-        assert_eq!(q.next(&mut rx, None, 0).await, Ok(None));
+        assert_eq!(q.next(&mut rx, None, 0, 0).await, Ok(None));
         tx.send(8).unwrap();
-        assert_eq!(q.next(&mut rx, last, 0).await, Ok(Some(8)));
+        assert_eq!(q.next(&mut rx, last, 0, 0).await, Ok(Some(8)));
         {
-            let pending = q.next(&mut rx, last, 0);
+            let pending = q.next(&mut rx, last, 0, 0);
             tokio::pin!(pending);
             tokio::select! {
                 biased;
@@ -331,7 +585,7 @@ mod tests {
         }
         q.set_window_state(true, false);
         drop(tx);
-        assert_eq!(q.next(&mut rx, last, 60).await, Err(RecvError::Closed));
+        assert_eq!(q.next(&mut rx, last, 60, 0).await, Err(RecvError::Closed));
     }
     #[test]
     fn rotation_matches_hid() {
@@ -410,7 +664,7 @@ mod tests {
             p.arrived = Some(std::time::Instant::now());
             p.gpu = true;
             p.processor = true;
-            assert_eq!(q.publish(p), i == 1);
+            assert_eq!(q.publish(p, false), i == 1);
         }
         let last = q.take(None).unwrap();
         assert!(last.gpu && last.processor);
@@ -418,7 +672,7 @@ mod tests {
         assert_eq!(last.decoded, (1328, 2880));
         assert_eq!(last.dropped, 102);
         assert_eq!(last.w, 99);
-        assert!(q.publish(Picture::default()));
+        assert!(q.publish(Picture::default(), false));
         assert_eq!(q.take(Some(last)).unwrap().dropped, 98);
         assert_eq!(q.buffer().w, 99);
     }
@@ -434,6 +688,16 @@ mod tests {
         assert_eq!(state.check(3, false), Decode::Continue);
     }
     #[test]
+    fn first_take_reuses_a_frame_superseded_during_a_ui_stall() {
+        let q = Mailbox::default();
+        let mut initial = q.buffer();
+        initial.pixels.resize(1024, 0);
+        assert!(q.publish(initial, false));
+        assert!(!q.publish(q.buffer(), false));
+        assert_eq!(q.take(None).unwrap().dropped, 1);
+        assert_eq!(q.buffer().pixels.len(), 1024);
+    }
+    #[test]
     fn steady_presentation_reuses_two_pixel_buffers() {
         let q = Mailbox::default();
         let mut current = None;
@@ -444,7 +708,7 @@ mod tests {
                 fresh += 1;
                 next.pixels.resize(256, 0);
             }
-            assert!(q.publish(next));
+            assert!(q.publish(next, false));
             current = q.take(current);
         }
         assert_eq!(fresh, 2);
@@ -466,12 +730,12 @@ mod tests {
         let (tx, mut frames) = tokio::sync::broadcast::channel(8);
         let mailbox = Mailbox::default();
         assert_eq!(
-            mailbox.next(&mut frames, Some(Instant::now()), 0).await,
+            mailbox.next(&mut frames, Some(Instant::now()), 0, 0).await,
             Ok(None)
         );
-        assert!(mailbox.publish(Picture::default()));
+        assert!(mailbox.publish(Picture::default(), false));
         for new_frame in [true, false] {
-            let wait = mailbox.next(&mut frames, Some(Instant::now()), 0);
+            let wait = mailbox.next(&mut frames, Some(Instant::now()), 0, 0);
             tokio::pin!(wait);
             tokio::select! {
                 biased;
@@ -486,55 +750,54 @@ mod tests {
                 assert_eq!(wait.await, Ok(None));
             }
         }
-        assert!(mailbox.publish(Picture::default()));
+        assert!(mailbox.publish(Picture::default(), false));
         let last = Instant::now() - Duration::from_millis(100);
-        assert_eq!(mailbox.next(&mut frames, Some(last), 0).await, Ok(None));
+        assert_eq!(mailbox.next(&mut frames, Some(last), 0, 0).await, Ok(None));
     }
     #[tokio::test]
     async fn fps_limit_decodes_dependencies_and_presents_last_update_at_rest() {
+        let mailbox = Mailbox::default();
         let (tx, mut frames) = tokio::sync::broadcast::channel(8);
         tx.send(2).unwrap();
         tx.send(3).unwrap();
-        assert_eq!(
-            next_before_present(&mut frames, None, 30).await.unwrap(),
-            None
-        );
+        assert_eq!(mailbox.next(&mut frames, None, 30, 0).await.unwrap(), None);
         let last = Some(Instant::now());
         for n in [2, 3] {
             assert_eq!(
-                next_before_present(&mut frames, last, 1).await.unwrap(),
+                mailbox.next(&mut frames, last, 1, 0).await.unwrap(),
                 Some(n)
             );
         }
         let t = Instant::now();
         assert_eq!(
-            next_before_present(&mut frames, Some(t), 60).await.unwrap(),
+            mailbox.next(&mut frames, Some(t), 60, 0).await.unwrap(),
             None
         );
         assert!(t.elapsed() >= Duration::from_secs_f64(1.0 / 60.0));
         tx.send(4).unwrap();
         let old = Instant::now() - Duration::from_millis(50);
         assert_eq!(
-            next_before_present(&mut frames, Some(old), 0)
-                .await
-                .unwrap(),
+            mailbox.next(&mut frames, Some(old), 0, 0).await.unwrap(),
             None
         );
         assert_eq!(
-            next_before_present(&mut frames, Some(Instant::now()), 0)
+            mailbox
+                .next(&mut frames, Some(Instant::now()), 0, 0)
                 .await
                 .unwrap(),
             Some(4)
         );
         assert_eq!(
-            next_before_present(&mut frames, Some(Instant::now()), 0)
+            mailbox
+                .next(&mut frames, Some(Instant::now()), 0, 0)
                 .await
                 .unwrap(),
             None
         );
         drop(tx);
         assert_eq!(
-            next_before_present(&mut frames, Some(Instant::now()), 1)
+            mailbox
+                .next(&mut frames, Some(Instant::now()), 1, 0)
                 .await
                 .unwrap(),
             None
@@ -542,11 +805,12 @@ mod tests {
     }
     #[tokio::test]
     async fn fps_limit_never_hides_lagged_decoder_input() {
+        let mailbox = Mailbox::default();
         let (tx, mut frames) = tokio::sync::broadcast::channel(1);
         tx.send(1).unwrap();
         tx.send(2).unwrap();
         assert_eq!(
-            next_before_present(&mut frames, Some(Instant::now()), 1).await,
+            mailbox.next(&mut frames, Some(Instant::now()), 1, 0).await,
             Err(RecvError::Lagged(1))
         );
     }
@@ -554,6 +818,7 @@ mod tests {
     async fn blocking_decoder_can_time_out_on_a_quiet_stream() {
         // Exercise the same current-thread runtime and blocking worker as the
         // viewer. Keep the sender open so only the deadline can wake it up.
+        let mailbox = Mailbox::default();
         let (tx, mut frames) = tokio::sync::broadcast::channel(8);
         tx.send(1).unwrap();
         tx.send(2).unwrap();
@@ -563,7 +828,7 @@ mod tests {
             let mut frame = frames.blocking_recv().unwrap();
             let last = Some(Instant::now());
             while let Some(next) = runtime
-                .block_on(next_before_present(&mut frames, last, 30))
+                .block_on(mailbox.next(&mut frames, last, 30, 0))
                 .unwrap()
             {
                 frame = next;

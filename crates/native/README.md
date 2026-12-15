@@ -1,35 +1,49 @@
-# DeviceSteer Native · Preview 9 · Windows 11 ARM64 and x64
+# DeviceSteer Native · Preview 10 · Windows 11 ARM64 and x64
 
 ## Install or update
 
 Close all copies of DeviceSteer. Choose one package. The viewer can reuse your existing DeviceSteer Wi-Fi pairing on the same Windows account.
 
-- **ARM64 setup for Windows on Arm** — Run `DeviceSteer-Preview9-Setup-ARM64.exe`, then open DeviceSteer from Start.
-- **x64 setup for Intel and AMD** — Run `DeviceSteer-Preview9-Setup-x64.exe`.
+- **ARM64 setup for Windows on Arm** — Run `DeviceSteer-Preview10-Setup-ARM64.exe`, then open DeviceSteer from Start.
+- **x64 setup for Intel and AMD** — Run `DeviceSteer-Preview10-Setup-x64.exe`.
 
   Both installers update the app for your Windows account in
   `%LOCALAPPDATA%\Programs\DeviceSteer`. For future updates, close the app and run the new Setup.
-- **Portable ZIP** — Use Extract All on `DeviceSteer-Preview9-ARM64.zip` in a new folder on ARM64.
-  Use `DeviceSteer-Preview9-x64.zip` on an Intel or AMD PC.
+- **Portable ZIP** — Use Extract All on `DeviceSteer-Preview10-ARM64.zip` in a new folder on ARM64.
+  Use `DeviceSteer-Preview10-x64.zip` on an Intel or AMD PC.
   Run `devicesteer-native.exe` with its matching `DeviceSteerHEVC.dll` beside it.
 
-Check that the title says Preview 9. This prototype is unsigned. Keep Windows protections enabled.
+Check that the title says Preview 10. This prototype is unsigned. Keep Windows protections enabled.
+
+**F2 → Updates → Check for updates** asks GitHub for the latest published release and
+looks for a newer preview installer for this build's architecture. **Check GitHub on startup**
+is optional and off by default. You can review the result under **Updates** and open the
+project's releases page. Source changes and prereleases do not trigger a notification.
+The app never downloads or runs an installer by itself.
 
 ## Connect and check the picture
 
 1. Unlock your iPhone. Use the same trusted Wi-Fi network as the laptop or a USB data cable.
    For first-time setup, see “Pairing and recovery” below.
-2. Select your iPhone and choose **View Screen**. If you see **Wi-Fi pairing saved**,
-   choose **Reconnect**. Both buttons start viewing. **Pair another** is for a new pairing.
-3. Open Calculator on the iPhone. Check that the picture changes on the laptop, then click a
-   digit in the viewer and verify it appears on the phone.
+2. If the phone is **Ready**, choose **View Screen**. If it is **Offline** with **Wi-Fi pairing saved**,
+   choose **Reconnect**. Either button starts a viewing attempt. **Pair another** starts a new pairing.
+3. Open Calculator on the iPhone. Click a digit in the viewer and verify it appears on the phone.
 
-Your Wi-Fi pairing stays visible when a search times out. While the selected phone
-is offline, the viewer listens for its return for up to a minute. Minimizing pauses
-discovery. When Windows resumes from sleep, the viewer restarts the search for
-the selected offline phone and allows time for the Wi-Fi adapter to wake up.
-Restore the app or press **F5** to search again. Discovery never starts
-screen sharing. USB trust alone does not create a DeviceSteer Wi-Fi pairing.
+**Do I need another code?** Normally no. DeviceSteer saves a Wi-Fi pairing for this phone and
+Windows account. USB trust, Apple Devices Wi-Fi sync and Bluetooth use separate pairings.
+Closing the viewer, unplugging USB and installing an update under the same account all preserve
+the saved record. Keep the local pairing folder private.
+
+- **Offline** means the viewer has a saved phone. Wake it on the same Wi-Fi. The viewer keeps
+  listening for that phone while the offline card is visible. **F5** only refreshes the list.
+  Passive discovery never starts viewing. A network that isolates clients can prevent discovery.
+- **Reconnect** waits up to three minutes for a missing Wi-Fi advertisement after the initial
+  lookup. Choose Cancel or press Escape to stop waiting. Minimizing pauses discovery and cancels
+  this wait. A live session has separate minimize settings.
+- **Wi-Fi record unreadable** means a saved record could not be loaded. Confirm the Windows
+  account, then try Refresh. If the record is gone, still unreadable, or the unlocked iPhone
+  repeatedly rejects the computer, pair that phone once more. A timeout alone is no reason
+  to reset your iPhone or network settings.
 
 Open **Tools** with the gear at the top right, **F2** or a middle-click in the viewer.
 The gear stays available while refreshing. The search animation follows the Windows
@@ -62,17 +76,19 @@ test, unplug the cable before connecting.
   Keep the right button down for a longer press or drag before releasing.
 - **Scroll** with the wheel or two fingers. Shift+wheel scrolls sideways. Ctrl+wheel pinches
   in apps that support zoom. **F7** reverses scrolling and navigation gestures.
-  Preview 9 starts wheel movements more gently, smooths small trackpad updates and
-  discards leftover movement when you reverse direction. This works automatically.
+  Preview 10 discards leftover motion at screen edges and pauses briefly before lifting
+  to reduce flings. Fast dragging skips stale intermediate points while keeping the release point.
 - **Home** opens the Home Screen. Use the mouse Back button to go back and **F6** for App
   Switcher. The last dock icon moves the controls beside or below the phone.
-- **Tools → Phone controls** includes Control Center, Notification Center, Spotlight, Siri
+- **Tools → Phone controls** includes Control Center (**F12**), Notification Center (**Shift+F12**), Spotlight, Siri
   and Toggle Software Keyboard.
 - **Tools → Scrolling and gestures** adjusts speed from 0.5× to 2×. Turn on **Swipe right to go back** or
   **Swipe up at bottom for apps** to use trackpad navigation. Start the upward swipe with
   the pointer at the bottom center. A wheel there can also trigger App Switcher.
 - **Click a text field** to type. **Ctrl+K** toggles the PC keyboard. Try typing 123 in a blank
   note, press Escape, then check that typing in a Windows editor stays there.
+  The viewer forwards Page Up, Page Down, End and numeric keypad arithmetic keys.
+  Individual apps decide how to interpret those keys.
 - **Escape** first releases the keyboard, then leaves Phone only, then stops viewing.
 
 ## Move files and copied content
@@ -143,6 +159,9 @@ Select the paired iPhone by name. If necessary, choose your PC in the iPhone
 Control Center media output picker. Play a local video with the volume low.
 
 Once the Bluetooth connection opens, the viewer turns off duplicate audio.
+The last successful device appears first as **Preferred** in the picker. DeviceSteer stores
+a local fingerprint of its Windows ID. Choose **Forget preferred audio device** to clear it.
+You still choose when to connect.
 If it fails to open, the existing audio setting stays in effect. **F2 → Audio check**
 shows a connected Bluetooth receiver. Confirm the media output on the iPhone too.
 Use **F2 → Disconnect
@@ -202,9 +221,14 @@ Stop viewing before changing video settings in **Tools → Performance**. Use th
   Preview 6 and earlier saved 960 for both the default and a manual choice. Upgrading from those versions
   moves both to Full resolution once. Select 960 again to keep that limit.
   Saved 720 and 1440 settings are preserved.
-- **Frame rate** offers 15, 24, 30, 60 fps or Unlimited (default). These limits apply to
-  the preview. Recording uses the incoming video.
-- **Battery saver** selects 720 pixels and 24 fps. Turning it off restores Full resolution and Unlimited.
+- **Adaptive frame rate** is the default for new installations and older unlimited settings.
+  It caps preview conversion at 15 fps after a run of very small frame updates, or 30 fps
+  if producing frames stays expensive. Interaction temporarily lifts these adaptive caps.
+  Resolution stays the same. The viewer still decodes the reference frames.
+- **Frame rate** offers fixed limits of 15, 24, 30 or 60 fps and Unlimited. Selecting one turns
+  off adaptive pacing. Existing fixed choices survive an upgrade. This affects preview only.
+  Recording uses the incoming video.
+- **Battery saver** selects 720 pixels and 24 fps. Turning it off restores Full resolution and Adaptive.
 - **Direct GPU display (experimental)** is off by default. To try it, stop viewing,
   select **F2 → Performance → Direct GPU display**, then reconnect. Look for
   **HEVC · D3D11 Direct** in device details. This sends the video processor output to
@@ -248,5 +272,5 @@ Settings are in `%LOCALAPPDATA%\local.devicesteer.viewer\preview-settings.json`.
 folder private because it also holds pairing data. Uninstalling via Windows Settings →
 Apps → Installed apps leaves settings, pairings and captures in place.
 
-See `DeviceSteer-Preview9-Source.zip` for source and build scripts and `Licenses\FFmpeg.txt`
+See `DeviceSteer-Preview10-Source.zip` for source and build scripts and `Licenses\FFmpeg.txt`
 for library licensing and rebuild instructions.

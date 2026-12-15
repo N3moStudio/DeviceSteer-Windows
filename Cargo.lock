@@ -429,7 +429,7 @@ checksum = "9e9de72ce2ad1f90dc62fa25f0f430ef85eb4b0d8fa0be4f30373bc40a21d28e"
 
 [[package]]
 name = "devicesteer-core"
-version = "1.0.0-preview.9"
+version = "1.0.0-preview.10"
 dependencies = [
  "anyhow",
  "base64 0.22.1",
@@ -450,13 +450,14 @@ dependencies = [
 
 [[package]]
 name = "devicesteer-native"
-version = "1.0.0-preview.9"
+version = "1.0.0-preview.10"
 dependencies = [
  "ab_glyph",
  "anyhow",
  "devicesteer-core",
  "png 0.18.1",
  "serde_json",
+ "sha2 0.10.9",
  "tauri-winres",
  "tiny-skia",
  "tokio",

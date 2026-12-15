@@ -1,5 +1,5 @@
 //! A single local executor per active job. No background service or polling at idle.
-use crate::controls::{Focus, Point, Scroll, Step, WheelBatch};
+use crate::controls::{DragBatch, Focus, Point, Scroll, Step, WheelBatch};
 use crate::{
     audio,
     capture::{self, Command},
@@ -25,7 +25,9 @@ use tokio::{
 pub type Notify = Arc<dyn Fn(Event) + Send + Sync>;
 pub enum Event {
     Located(std::net::Ipv4Addr, Box<ds::DeviceInfo>),
-    Found(ds::DeviceList),
+    Found(ds::DeviceList, Option<String>),
+    Paired,
+    WaitingWifi,
     Nearby(String),
     Offline(String),
     Restart,
@@ -49,9 +51,10 @@ pub enum Input {
     Presented(Instant),
     Button(Button),
     Touch(TouchPhase, Option<(f64, f64)>),
+    Drag(DragBatch),
     Wheel(WheelBatch),
     LongPress(Point),
-    RightUp,
+    RightUp(Option<Point>),
     Pinch(Point, f64),
     Dim(bool),
     Audio(bool),
@@ -73,7 +76,7 @@ pub enum Job {
     Direct(std::net::Ipv4Addr),
     Watch(String, Preferences, Option<std::net::Ipv4Addr>),
 }
-/// A bounded, cancellable DNS-SD watch while a saved phone is offline.
+/// A cancellable DNS-SD watch while the saved phone card is visible.
 /// Retry at widening intervals so Windows can re-resolve a sleeping device.
 /// The next user action drops the sender. No session or HID input is started.
 pub fn listen(udid: String, notify: Notify) -> Option<oneshot::Sender<()>> {
@@ -87,13 +90,21 @@ pub fn listen(udid: String, notify: Notify) -> Option<oneshot::Sender<()>> {
                 return;
             };
             rt.block_on(async move {
-                let windows = [5, 10, 15, 30].map(Duration::from_secs);
-                tokio::select! {
-                    biased;
-                    _ = &mut cancel => {},
-                    nearby = watch_wifi(windows, |wait| ds::wait_for_wifi(&udid,wait)) => {
-                        if nearby { notify(Event::Nearby(udid.clone())); }
+                let mut windows = [5, 10, 15, 30].map(Duration::from_secs);
+                loop {
+                    tokio::select! {
+                        biased;
+                        _ = &mut cancel => return,
+                        nearby = watch_wifi(windows, |wait| ds::wait_for_wifi(&udid,wait)) => {
+                            if nearby {
+                                notify(Event::Nearby(udid.clone()));
+                                return;
+                            }
+                        }
                     }
+                    // Keep listening after the first minute without frequent
+                    // rescans. Dropping the card immediately cancels the query.
+                    windows = [Duration::from_secs(60); 4];
                 }
             });
         })
@@ -236,6 +247,7 @@ async fn run(
         let mut rx = rx;
         let mut state = PlaybackState::default();
         let mut retries = Retries::default();
+        let mut waited_for_wifi = false;
         loop {
             let started = Instant::now();
             state.presented = None;
@@ -259,14 +271,31 @@ async fn run(
                     let cb = gate.bind(notify.clone());
                     watch(c, &mut rx, cb, &mut options, &mut state, &mut cancel).await
                 }
-                // A quiet saved phone returns to its reconnect card. Keep the
-                // bounded stream recovery policy if a live session was lost.
-                Err(e) if !retries.viewed && e.is::<ds::WifiUnanswered>() => {
+                // Only a user-requested Watch job can resume viewing. Never
+                // create a pairing or silently change the selected device.
+                Err(e) if address.is_none() && e.is::<ds::WifiUnanswered>() => {
+                    if !waited_for_wifi {
+                        waited_for_wifi = true;
+                        notify(Event::WaitingWifi);
+                        let windows = [5, 15, 40, 120].map(Duration::from_secs);
+                        let seen = tokio::select! {
+                            biased;
+                            _ = &mut cancel => return Ok(()),
+                            seen = watch_wifi(windows, |wait| ds::wait_for_wifi(&id,wait)) => seen,
+                        };
+                        if seen {
+                            continue;
+                        }
+                    }
                     notify(Event::Offline(id));
                     return Ok(());
                 }
                 Err(e) => Err(e),
             };
+            if state.presented.is_some() {
+                // A later outage of the same active session has its own wait budget.
+                waited_for_wifi = false;
+            }
             let delay = match &outcome {
                 Ok(End::Stop) => None,
                 Ok(End::Record) => {
@@ -319,7 +348,11 @@ async fn run(
                 return Ok(());
             }
             Job::Pair => {
-                setup::pair_wifi(wait, progress).await?;
+                let id = setup::pair_wifi_for_viewer(wait, progress).await?;
+                notify(Event::Paired);
+                let devices = ds::viewer_devices_after_setup(&id).await?;
+                notify(Event::Found(devices, Some(id)));
+                return Ok(());
             }
             Job::Setup(id, step) => {
                 let u = Some(id.as_str());
@@ -330,10 +363,13 @@ async fn run(
                     }
                     SetupStep::DiskImage => setup::disk_image(u, None, progress).await?,
                 };
+                let devices = ds::viewer_devices_after_setup(&id).await?;
+                notify(Event::Found(devices, Some(id)));
+                return Ok(());
             }
             Job::Watch(..) => unreachable!(),
         }
-        notify(Event::Found(ds::viewer_devices().await?));
+        notify(Event::Found(ds::viewer_devices().await?, None));
         Ok(())
     };
     tokio::select! {_=&mut cancel=>Ok(()),r=work=>r}
@@ -453,10 +489,12 @@ impl Recovery {
     fn lost(&mut self) -> bool {
         // Additional damage invalidates the previous keyframe but never extends the timeout.
         self.clean = None;
-        self.displayed = None;
         if self.deadline.is_some() {
+            // The UI may already have acknowledged the *next* clean picture.
+            // Keep its timestamp. resume() rejects any older acknowledgement.
             return false;
         }
+        self.displayed = None;
         self.deadline = Some(Instant::now() + Duration::from_millis(1100));
         true
     }
@@ -547,13 +585,7 @@ impl Gesture {
             }
             Step::Idle => {}
         }
-        // A short pause before lift prevents iOS from flinging a list (PITFALLS #17).
-        let done = Instant::now();
-        if self.scroll.moving() {
-            self.deadline = Some(Scroll::next_tick(started, done));
-        } else if c.touching() {
-            self.deadline = Some(done + Duration::from_millis(65));
-        }
+        self.deadline = self.scroll.after_step(started, Instant::now());
         Ok(())
     }
 }
@@ -591,7 +623,7 @@ impl Input {
             self,
             Self::Release
                 | Self::Detach
-                | Self::RightUp
+                | Self::RightUp(_)
                 | Self::Capture(Command::Sync(false) | Command::Record(false))
                 | Self::Audio(false)
                 | Self::Dim(false)
@@ -600,8 +632,14 @@ impl Input {
 
     fn discard(self) {
         // The batch is shared with the UI. Drain its pending wake-up as well as the command.
-        if let Self::Wheel(batch) = self {
-            batch.take();
+        match self {
+            Self::Wheel(batch) => {
+                batch.take();
+            }
+            Self::Drag(batch) => {
+                batch.take();
+            }
+            _ => {}
         }
     }
 }
@@ -660,6 +698,7 @@ async fn watch(
         fps: options.fps,
         processor: options.processor,
         direct: options.direct,
+        adaptive: options.adaptive && options.fps == 0,
     };
     let mut pump = Abort(if backend == Playback::Windows {
         tokio::task::spawn_local(video::pump(frames, notify.clone()))
@@ -790,14 +829,17 @@ async fn watch(
                             if locked { notify(Event::Failed("p4.locked")); }
                             continue;
                         }
-                        if !matches!(cmd, Input::Wheel(_) | Input::Key(..) | Input::Detach | Input::RightUp | Input::Touch(Move, _))
+                        if !matches!(cmd, Input::Wheel(_) | Input::Key(..) | Input::Detach | Input::RightUp(_) | Input::Drag(_) | Input::Touch(Move, _))
                             && gesture.reset() {
                             c.touch(Up, None).await?;
                         }
                         match cmd {
                             Input::Presented(_) => unreachable!(),
-                            Input::RightUp => {
-                                if gesture.right_up() { c.touch(Up, None).await?; }
+                            Input::RightUp(point) => {
+                                // Button-up can arrive before the next sampled move.
+                                // A stale release still cleans up, without old coordinates.
+                                let at = point.filter(|&p| issued == revision && gesture.drag(p));
+                                if gesture.right_up() { c.touch(Up, at).await?; }
                             }
                             Input::Capture(Command::Record(true)) => {
                                 options.auto = true;
@@ -831,8 +873,12 @@ async fn watch(
                                 c.button(Button::Eject).await?;
                             }
                             Input::Button(b) => c.button(b).await?,
-                            Input::Touch(Move, p) if gesture.right.is_some() => {
-                                if let Some(p) = p && gesture.drag(p) { c.touch(Move, Some(p)).await?; }
+                            Input::Drag(batch) => {
+                                if let Some(p) = batch.take()
+                                    && c.touching()
+                                    && (gesture.right.is_none() || gesture.drag(p)) {
+                                    c.touch(Move, Some(p)).await?;
+                                }
                             }
                             Input::Touch(phase, p) => {
                                 if phase != Move || c.touching() { c.touch(phase, p).await?; }
@@ -841,15 +887,8 @@ async fn watch(
                                 if let Some(w) = batch.take()
                                     && gesture.right.is_none()
                                     && (!c.touching() || gesture.deadline.is_some()) {
-                                    let moving = gesture.scroll.moving();
                                     gesture.scroll.add(w, size);
-                                    if gesture.scroll.moving() {
-                                        if !moving || gesture.deadline.is_none() {
-                                            gesture.deadline = Some(gesture.scroll.ready_at(Instant::now()));
-                                        }
-                                    } else {
-                                        gesture.deadline = Some(Instant::now() + Duration::from_millis(65));
-                                    }
+                                    gesture.deadline = Some(gesture.scroll.ready_at(Instant::now()));
                                 }
                             }
                             Input::LongPress(p) => {
@@ -980,6 +1019,24 @@ mod tests {
         assert!(r.resume());
         assert!(r.deadline.is_none());
         assert!(!r.resume());
+    }
+
+    #[test]
+    fn repeated_loss_keeps_a_fast_display_ack_until_the_monitor_catches_up() {
+        let mut r = Recovery::default();
+        assert!(r.lost());
+        let deadline = r.deadline;
+        // The UI caught up before the monitor reported the second gap.
+        // A quiet or minimized phone might never send another picture.
+        let second = Instant::now();
+        r.displayed = Some(second);
+        assert!(!r.resume());
+        assert!(!r.lost());
+        assert_eq!(r.deadline, deadline);
+        assert!(!r.resume());
+        r.clean = Some(second);
+        assert!(r.resume());
+        assert!(r.deadline.is_none());
     }
 
     #[test]

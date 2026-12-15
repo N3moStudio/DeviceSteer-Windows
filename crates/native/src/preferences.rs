@@ -12,6 +12,8 @@ pub struct Preferences {
     pub direct: bool,
     pub stats: bool,
     pub edge: usize,
+    pub adaptive: bool,
+    pub updates: bool,
     pub fps: u32,
     pub wheel: WheelOptions,
     pub backend: Playback,
@@ -38,6 +40,9 @@ impl Preferences {
                 Some(n @ (0 | 720 | 960 | 1440)) => n as usize,
                 _ => 0,
             },
+            adaptive: v["adaptive"].as_bool().unwrap_or(true)
+                && !matches!(v["fps"].as_u64(), Some(15 | 24 | 30 | 60)),
+            updates: flag("check_updates"),
             fps: match v["fps"].as_u64() {
                 Some(n @ (15 | 24 | 30 | 60)) => n as u32,
                 _ => 0,
@@ -61,7 +66,7 @@ impl Preferences {
     pub fn write(&self, window: Value) -> Value {
         json!({"window":window, "stop_minimized":self.stop_minimized, "wifi":self.wifi, "auto_record":self.auto, "mirror_audio":self.audio,
             "processor":self.processor,"direct_gpu":self.direct,"stats":self.stats,"side":self.side,"hidden":self.hidden,
-            "sizeChosen":true,"edge":self.edge,"fps":self.fps,"speed":self.wheel.speed,"reverse":self.wheel.reversed,
+            "adaptive":self.adaptive,"check_updates":self.updates,"sizeChosen":true,"edge":self.edge,"fps":self.fps,"speed":self.wheel.speed,"reverse":self.wheel.reversed,
             "back":self.wheel.back,"switcher":self.wheel.switcher,
             "decoder":match self.backend{Playback::Auto=>"auto", Playback::Cpu=>"cpu",Playback::Windows=>"windows"}})
     }
@@ -93,6 +98,17 @@ mod tests {
             assert_eq!(Preferences::read(&p.write(Value::Null)).edge, edge);
         }
         assert_eq!(Preferences::read(&json!({"edge":720,"fps":24})).edge, 720);
+    }
+    #[test]
+    fn adaptive_respects_manual_limits_and_updates_require_opt_in() {
+        let mut p = Preferences::read(&Value::Null);
+        assert!(p.adaptive && !p.updates);
+        p.updates = true;
+        p.adaptive = false;
+        let p = Preferences::read(&p.write(Value::Null));
+        assert!(p.updates && !p.adaptive);
+        assert!(!Preferences::read(&json!({"fps":24,"adaptive":true})).adaptive);
+        assert!(!Preferences::read(&json!({"fps":60})).adaptive);
     }
     #[test]
     fn invalid_preferences_are_safe() {

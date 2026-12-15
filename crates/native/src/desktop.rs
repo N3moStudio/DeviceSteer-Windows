@@ -5,7 +5,7 @@ mod sharing;
 mod tools;
 use crate::{
     capture::{Command, Update},
-    controls::{Choice, Edge, Focus, Pan, Route, Wheel, WheelBatch},
+    controls::{Choice, DragBatch, Edge, Focus, Pan, Route, Wheel, WheelBatch},
     draw::Canvas,
     engine::{Event, Input, Job, Notify, Worker},
     floating,
@@ -36,6 +36,8 @@ const WAKE: u32 = WM_APP + 28;
 const POPUP: u32 = WM_APP + 29;
 const ADDRESS: u32 = WM_APP + 30;
 const SPEAKERS: u32 = WM_APP + 31;
+const UPDATE_READY: u32 = WM_APP + 33;
+type ReleaseCheck = std::result::Result<Option<u32>, ()>;
 const BT_READY: u32 = WM_APP + 32;
 const STATS_TIMER: usize = 2;
 const PINCH_TIMER: usize = 3;
@@ -70,6 +72,9 @@ struct App {
     direct: Option<crate::video::Direct>,
     picture: Option<Picture>,
     mailbox: Option<crate::picture::Mailbox>,
+    checking: Option<mpsc::Receiver<ReleaseCheck>>,
+    update: Option<ReleaseCheck>,
+    resize_canvas: Option<Canvas>,
     moving: bool,
     minimized: bool,
     turned: Rotated,
@@ -87,6 +92,7 @@ struct App {
     edge: Option<Edge>,
     pan: Pan,
     wheel: WheelBatch,
+    drag: DragBatch,
     moved: Instant,
     scale: f32,
     error: Option<String>,
@@ -129,6 +135,9 @@ impl App {
             direct: None,
             picture: None,
             mailbox: None,
+            checking: None,
+            update: None,
+            resize_canvas: None,
             moving: false,
             minimized: false,
             turned: Rotated::default(),
@@ -146,6 +155,7 @@ impl App {
             edge: None,
             pan: Pan::default(),
             wheel: WheelBatch::default(),
+            drag: DragBatch::default(),
             moved: Instant::now(),
             scale,
             error: None,
@@ -197,6 +207,7 @@ impl App {
     }
     fn update_limit(&self) {
         if let Some(mailbox) = &self.mailbox {
+            mailbox.set_statistics(self.prefs.stats && !self.ui.floating && !self.minimized);
             mailbox.set_window_state(self.minimized, self.moving);
         }
     }
@@ -210,10 +221,13 @@ impl App {
                 self.watch_saved();
             }
             self.moving = false;
+            self.resize_canvas = None;
             self.sync_animation();
             self.update_limit();
             if minimized {
-                if self.prefs.stop_minimized && matches!(self.ui.mode, Mode::Live | Mode::Starting)
+                if self.ui.waiting_wifi
+                    || (self.prefs.stop_minimized
+                        && matches!(self.ui.mode, Mode::Live | Mode::Starting))
                 {
                     self.stop();
                     return;
@@ -228,6 +242,45 @@ impl App {
             self.redraw();
         }
     }
+    fn update_label(&self) -> Option<String> {
+        if self.checking.is_some() {
+            return Some(self.lang.t("p10.checking").into());
+        }
+        Some(match self.update? {
+            Ok(Some(number)) => format!("{} · Preview {number}", self.lang.t("p10.available")),
+            Ok(None) => self.lang.t("p10.none").into(),
+            Err(()) => self.lang.t("p10.failed").into(),
+        })
+    }
+    fn check_updates(&mut self, manual: bool) {
+        if self.checking.is_some() {
+            return;
+        }
+        let (sender, receiver) = mpsc::channel();
+        let hwnd = self.hwnd.0 as usize;
+        if std::thread::Builder::new()
+            .spawn(move || {
+                if sender.send(crate::updates::check()).is_ok() {
+                    unsafe {
+                        let _ = PostMessageW(
+                            Some(HWND(hwnd as _)),
+                            UPDATE_READY,
+                            WPARAM(usize::from(manual)),
+                            LPARAM(0),
+                        );
+                    }
+                }
+            })
+            .is_ok()
+        {
+            self.checking = Some(receiver);
+        } else {
+            self.update = Some(Err(()));
+            if manual {
+                self.note(self.lang.t("p10.failed").into());
+            }
+        }
+    }
     fn note(&mut self, text: String) {
         self.ui.toast = text;
         unsafe {
@@ -236,6 +289,7 @@ impl App {
         self.redraw();
     }
     fn reset_stats(&mut self) {
+        self.update_limit();
         self.ui.stats.clear();
         self.latency = crate::metrics::FrameTimes::default();
         self.monitor = Monitor::default();
@@ -287,6 +341,7 @@ impl App {
     fn reset_input(&mut self) {
         self.take_edge();
         self.cut_wheel();
+        self.drag.cancel();
         self.pan = Pan::default();
         self.finger = false;
         self.pressed = None;
@@ -336,6 +391,7 @@ impl App {
             && self.ui.private.is_none()
             && !self.minimized
             && self.worker.is_none()
+            && self.ui.paired()
             && self.wake_watch.as_ref().is_none_or(|s| s.is_closed())
             && let Some(d) = self.ui.device().filter(|d| d.transports.is_empty())
         {
@@ -350,7 +406,11 @@ impl App {
         self.ui.phase = 0.;
     }
     fn sync_animation(&mut self) {
-        if self.minimized || self.moving || !matches!(self.ui.mode, Mode::List | Mode::Starting) {
+        if self.minimized
+            || self.moving
+            || self.ui.waiting_wifi
+            || !matches!(self.ui.mode, Mode::List | Mode::Starting)
+        {
             if self.animation.is_some() {
                 self.end_animation();
             }
@@ -428,6 +488,7 @@ impl App {
     }
     fn stop(&mut self) {
         self.wake_watch.take();
+        self.ui.waiting_wifi = false;
         self.end_animation();
         self.reset_input();
         self.ui.floating = false;
@@ -553,6 +614,7 @@ impl App {
                     {
                         d.transports.push(link);
                     }
+                    self.ui.waiting_wifi = false;
                     self.ui.connected = Some(link);
                 }
                 Event::Lock(state, revision) => {
@@ -596,15 +658,17 @@ impl App {
                     self.ui.selected = 0;
                     self.ui.devices = vec![*d];
                 }
-                Event::Found(list) => {
-                    self.ui.private = None;
-                    let selected = self
-                        .ui
-                        .device()
-                        .and_then(|old| list.devices.iter().position(|d| d.udid == old.udid));
-                    self.ui.devices = list.devices;
-                    self.ui.no_usb = list.usbmuxd_missing.is_some();
-                    self.ui.selected = selected.unwrap_or_default();
+                Event::Paired => {
+                    self.ui.pin.clear();
+                    self.ui.mode = Mode::Starting;
+                    self.ui.detail = self.lang.t("p7.paired").into();
+                }
+                Event::Found(list, selected) => self.ui.found(list, selected),
+                Event::WaitingWifi => {
+                    self.ui.waiting_wifi = true;
+                    if self.minimized {
+                        self.stop();
+                    }
                 }
                 Event::Progress(s, pin) => {
                     if let Some(code) = pin {
@@ -765,21 +829,52 @@ impl App {
         if !self.ui.live() {
             return;
         }
-        if self.ui.paused && !matches!(input, Input::Presented(_) | Input::Release | Input::Detach)
+        if self.ui.paused
+            && !matches!(
+                input,
+                Input::Presented(_) | Input::Release | Input::Detach | Input::Audio(false)
+            )
         {
             return;
         }
-        // A busy connection can skip motion. Never silently lose a finger/key release.
-        let motion = matches!(input, Input::Touch(TouchPhase::Move, _));
+        if self.prefs.adaptive
+            && !matches!(
+                &input,
+                Input::Presented(_)
+                    | Input::Release
+                    | Input::Detach
+                    | Input::Audio(_)
+                    | Input::Capture(_)
+                    | Input::Dim(_)
+            )
+            && let Some(m) = &self.mailbox
+        {
+            m.interact();
+        }
         if let Some(job) = self.worker.as_ref() {
-            if motion && job.input.capacity() < 112 {
-                return;
-            }
+            // A slow Wi-Fi link needs only the newest drag point. Never
+            // coalesce across a key, button, release, or another command.
+            let input = match input {
+                Input::Touch(TouchPhase::Move, None) => return,
+                Input::Touch(TouchPhase::Move, Some(point)) => {
+                    if !self.drag.add(point) {
+                        return;
+                    }
+                    if job.input.capacity() < 112 {
+                        self.drag.cancel();
+                        return;
+                    }
+                    Input::Drag(self.drag.clone())
+                }
+                input => {
+                    self.drag.seal();
+                    input
+                }
+            };
             if job
                 .input
                 .try_send((self.epoch, self.input_revision, input))
                 .is_err()
-                && !motion
             {
                 self.fail(self.lang.t("native.overload").into());
             }
@@ -957,7 +1052,7 @@ impl App {
         match msg {
             WM_RBUTTONUP if self.right => {
                 self.right = false;
-                self.send(Input::RightUp);
+                self.send(Input::RightUp(point));
                 unsafe {
                     let _ = ReleaseCapture();
                 }
@@ -1086,18 +1181,32 @@ impl App {
                     _ => self.send(Input::Capture(Command::Record(!self.ui.recording))),
                 }
             }
-        } else if self.ui.live() && !ctrl && matches!(vk, 0x24 | 0x75 | 0x76 | 0x78 | 0x7a | 0xa6) {
+        } else if self.ui.live()
+            && !ctrl
+            && matches!(vk, 0x24 | 0x75 | 0x76 | 0x78 | 0x7a | 0x7b | 0xa6)
+        {
             if down && !repeat && !self.finger {
                 match vk {
                     0x24 => self.activate(Action::Home),
                     0x75 => self.activate(Action::Switcher),
                     0x76 => {
                         self.ui.reversed = !self.ui.reversed;
+                        self.save();
                         self.pan = Pan::default();
                         self.redraw();
                     }
                     0x78 => self.activate(Action::Lock),
                     0x7a => self.activate(Action::Float),
+                    0x7b => {
+                        if !self.ui.locked && !self.ui.paused && !self.right {
+                            let shift = unsafe { GetKeyState(VK_SHIFT.0 as i32) < 0 };
+                            self.send(if shift {
+                                Input::Notifications
+                            } else {
+                                Input::ControlCenter
+                            });
+                        }
+                    }
                     _ => self.activate(Action::Back),
                 }
             }
@@ -1235,7 +1344,10 @@ impl App {
             (w as f32 * raster).ceil() as i32,
             (h as f32 * raster).ceil() as i32,
         );
-        let mut c = Canvas::new(rw as u32, rh as u32, self.scale * raster);
+        let mut c = match self.resize_canvas.take() {
+            Some(c) => c.resized(rw as u32, rh as u32, self.scale * raster),
+            None => Canvas::new(rw as u32, rh as u32, self.scale * raster),
+        };
         self.view = self.ui.render(&mut c, &self.lang);
         if let (Some(video), Some(rect), Some(display)) =
             (&self.video, self.view.screen, &self.display)
@@ -1244,6 +1356,9 @@ impl App {
             self.fail(e.to_string());
         }
         Self::blit(dc, &mut c, 0, 0, w, h);
+        if self.moving {
+            self.resize_canvas = Some(c);
+        }
         self.present(dc);
     }
     fn blit(dc: HDC, c: &mut Canvas, x: i32, y: i32, w: i32, h: i32) {
@@ -1359,7 +1474,7 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> 
         // app twice. Re-post queued worker notifications if the outer call is busy.
         let handled = APP.with(|slot| {
             let Ok(mut guard) = slot.try_borrow_mut() else {
-                if matches!(msg, WAKE | SPEAKERS | WM_CLOSE) {
+                if matches!(msg, WAKE | SPEAKERS | UPDATE_READY | WM_CLOSE) {
                     // Preserve audio-test completion when a modal call re-enters.
                     let _ = PostMessageW(Some(hwnd), msg, wp, lp);
                 }
@@ -1370,6 +1485,17 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> 
             };
             match msg {
                 WAKE => a.events(),
+                UPDATE_READY => {
+                    if let Some(result) = a.checking.as_ref().and_then(|rx| rx.try_recv().ok()) {
+                        a.checking = None;
+                        a.update = Some(result);
+                        if (wp.0 == 1 || matches!(result, Ok(Some(_))))
+                            && let Some(text) = a.update_label()
+                        {
+                            a.note(text);
+                        }
+                    }
+                }
                 SPEAKERS => {
                     a.testing_sound = false;
                     a.note(
@@ -1384,6 +1510,7 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> 
                     a.sync_animation();
                     a.update_limit();
                     if !a.moving {
+                        a.resize_canvas = None;
                         a.redraw();
                     }
                     return false;
@@ -1432,6 +1559,7 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> 
                     a.take_edge();
                     if a.finger || a.right {
                         a.cut_wheel();
+                        a.drag.cancel();
                         a.pan = Pan::default();
                         a.send(Input::Release);
                     }
@@ -1545,7 +1673,7 @@ pub fn run() -> Result<()> {
         let hwnd = CreateWindowExW(
             WINDOW_EX_STYLE::default(),
             class,
-            w!("DeviceSteer · Preview 9"),
+            w!("DeviceSteer · Preview 10"),
             WS_OVERLAPPEDWINDOW,
             CW_USEDEFAULT,
             CW_USEDEFAULT,
@@ -1571,6 +1699,9 @@ pub fn run() -> Result<()> {
         floating::load(hwnd, &settings["window"]);
         let mut app = App::new(hwnd, prefs, scale);
         app.begin(Job::List);
+        if prefs.updates {
+            app.check_updates(false);
+        }
         APP.with(|s| s.replace(Some(app)));
         windows::Win32::UI::Shell::DragAcceptFiles(hwnd, true);
         let _ = ShowWindow(hwnd, SW_SHOW);
@@ -1643,6 +1774,14 @@ mod tests {
                 error: None,
             });
             app.generation = 2;
+            // An old notification for a deleted pairing is ignored even when
+            // the same device is still selected.
+            app.tx
+                .send((2, None, Event::Nearby("selected".into())))
+                .unwrap();
+            app.events();
+            assert!(app.ui.offline() && app.worker.is_none());
+            app.ui.wifi_saved.push("selected".into());
             for (generation, id) in [(1, "selected"), (2, "old")] {
                 app.tx
                     .send((generation, None, Event::Nearby(id.into())))
@@ -1667,6 +1806,41 @@ mod tests {
         }
     }
 
+    #[test]
+    fn minimizing_cancels_an_explicit_wifi_wait_without_starting_a_session() {
+        unsafe {
+            let hwnd = CreateWindowExW(
+                WINDOW_EX_STYLE::default(),
+                w!("STATIC"),
+                None,
+                WINDOW_STYLE::default(),
+                0,
+                0,
+                1,
+                1,
+                Some(HWND_MESSAGE),
+                None,
+                None,
+                None,
+            )
+            .unwrap();
+            let mut app = App::new(hwnd, Preferences::read(&serde_json::Value::Null), 1.);
+            app.ui.mode = Mode::Starting;
+            app.worker = Some(Worker::inert());
+            app.tx
+                .send((app.generation, None, Event::WaitingWifi))
+                .unwrap();
+            app.events();
+            assert!(app.ui.waiting_wifi && app.animation.is_none());
+            app.size_changed(true);
+            assert_eq!(app.ui.mode, Mode::Closing);
+            assert!(!app.ui.waiting_wifi);
+            app.tx.send((app.generation, None, Event::Done)).unwrap();
+            app.events();
+            assert!(app.worker.is_none() && app.ui.idle());
+            DestroyWindow(hwnd).unwrap();
+        }
+    }
     #[test]
     fn closing_pumps_messages_until_worker_cleanup_finishes() {
         unsafe {

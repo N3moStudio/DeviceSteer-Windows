@@ -28,6 +28,10 @@ enum Tool {
     Gpu,
     Edge(usize),
     Rate(u32),
+    Adaptive,
+    CheckUpdates,
+    AutoUpdates,
+    Releases,
     Battery,
     Auto,
     Wifi,
@@ -137,11 +141,17 @@ impl App {
         let access = !u.locked && !u.paused;
         if u.live() {
             let controls = root.sub(t("p4.control"))?;
-            add(controls, ControlCenter, t("p4.cc"), false, access)?;
+            add(
+                controls,
+                ControlCenter,
+                &format!("{}\tF12", t("p4.cc")),
+                false,
+                access,
+            )?;
             add(
                 controls,
                 Notifications,
-                t("p4.notifications"),
+                &format!("{}\tShift+F12", t("p4.notifications")),
                 false,
                 access,
             )?;
@@ -285,6 +295,7 @@ impl App {
                 can_set,
             )?;
         }
+        add(perf, Adaptive, t("p10.adaptive"), p.adaptive, can_set)?;
         for fps in [15, 24, 30, 60, 0] {
             let option = if fps == 0 {
                 t("p4.max").to_owned()
@@ -295,10 +306,23 @@ impl App {
                 perf,
                 Rate(fps),
                 &format!("{}   ·   {option}", t("p4.fps")),
-                p.fps == fps,
+                !p.adaptive && p.fps == fps,
                 can_set,
             )?;
         }
+        let updates = root.sub(t("p10.updates"))?;
+        if let Some(status) = self.update_label() {
+            add(updates, CheckUpdates, &status, false, false)?;
+        }
+        add(
+            updates,
+            CheckUpdates,
+            t("p10.check"),
+            false,
+            self.checking.is_none(),
+        )?;
+        add(updates, AutoUpdates, t("p10.auto"), p.updates, true)?;
+        add(updates, Releases, t("p10.releases"), false, true)?;
         add(m, Wifi, t("p4.wifi"), p.wifi, true)?;
         if u.idle() {
             add(m, Address, t("p4.address"), false, true)?;
@@ -404,9 +428,25 @@ impl App {
             DirectGpu => self.prefs.direct = !self.prefs.direct,
             Gpu => self.prefs.processor = !self.prefs.processor,
             Edge(n) => self.prefs.edge = n,
-            Rate(n) => self.prefs.fps = n,
+            Rate(n) => {
+                self.prefs.adaptive = false;
+                self.prefs.fps = n;
+            }
+            Adaptive => {
+                self.prefs.adaptive = !self.prefs.adaptive;
+                self.prefs.fps = 0;
+            }
+            CheckUpdates => self.check_updates(true),
+            AutoUpdates => self.prefs.updates = !self.prefs.updates,
+            Releases => {
+                let uri = HSTRING::from(crate::updates::RELEASES);
+                if !sharing::shell(self.hwnd, windows::core::PCWSTR(uri.as_ptr())) {
+                    self.note(self.lang.t("p4.failed").into());
+                }
+            }
             Battery => {
                 let saver = self.prefs.edge == 720 && self.prefs.fps == 24;
+                self.prefs.adaptive = saver;
                 (self.prefs.edge, self.prefs.fps) = if saver { (0, 0) } else { (720, 24) };
             }
             Auto => self.prefs.auto = !self.prefs.auto,

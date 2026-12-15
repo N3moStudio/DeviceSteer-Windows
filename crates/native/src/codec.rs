@@ -2,7 +2,7 @@
 //! dedicated blocking thread, never in the window procedure or the device runtime.
 use crate::{
     engine::{Event, Notify},
-    picture::{Continuity, Decode, Mailbox, Picture, output_size},
+    picture::{Adaptive, Continuity, Decode, Mailbox, Picture, output_size},
 };
 use anyhow::{Context, Result, bail, ensure};
 use devicesteer_core::{Display, Frame};
@@ -22,6 +22,7 @@ use windows::{
 pub struct Options {
     pub edge: usize,
     pub fps: u32,
+    pub adaptive: bool,
     pub processor: bool,
     pub direct: bool,
 }
@@ -180,13 +181,19 @@ impl Decoder {
         ensure!(w <= 4096 && h <= 4096, "HEVC output size");
         // Give the UI the entire decode interval to return its previous buffer.
         // The final 64 bytes are SIMD padding.
-        let mut picture = mailbox.buffer();
+        let mut picture = if self.present_direct(visible, (w, h), notify) {
+            Picture {
+                processor: true,
+                direct: true,
+                ..Default::default()
+            }
+        } else {
+            mailbox.buffer()
+        };
         picture.w = w;
         picture.h = h;
         picture.decoded = (dw as usize, dh as usize);
-        picture.direct = self.present_direct(visible, (w, h), notify);
         if picture.direct {
-            picture.processor = true;
             return Ok(picture);
         }
         // Do not retry a failed driver or composition binding every frame.
@@ -222,6 +229,7 @@ pub fn pump(
     let mailbox = Mailbox::default();
     let runtime = tokio::runtime::Handle::current();
     let mut continuity = Continuity::default();
+    let mut adaptive = (options.adaptive && options.fps == 0).then(Adaptive::default);
     let mut last = None;
     let mut pending = None;
     let mut submitted = 0_u64;
@@ -230,7 +238,12 @@ pub fn pump(
         // All waits happen on this worker. Idle sessions have no video timer.
         let incoming = if pending.is_some() {
             runtime
-                .block_on(mailbox.next(&mut frames, last, options.fps))
+                .block_on(mailbox.next(
+                    &mut frames,
+                    last,
+                    options.fps,
+                    adaptive.as_ref().map_or(0, Adaptive::limit),
+                ))
                 .transpose()
         } else {
             Some(frames.blocking_recv())
@@ -271,6 +284,9 @@ pub fn pump(
                 result => result?,
             };
             submitted += 1;
+            if let Some(pacing) = &mut adaptive {
+                pacing.decoded(f.annexb.len(), f.keyframe);
+            }
             if mode > 0 && pending.replace((mode, f)).is_some() {
                 dropped += 1;
             }
@@ -282,7 +298,9 @@ pub fn pump(
         }
         let (mut mode, f) = pending.take().context("HEVC pending picture")?;
         // Start the next interval before scaling to include the transfer cost.
-        last = Some(Instant::now());
+        let start = Instant::now();
+        let first = last.replace(start).is_none();
+        let previous = decoder.bound.as_ref().map(Interface::as_raw);
         let mut picture = match decoder.render(&display, options.edge, &mailbox, &notify) {
             Err(_) if mode == 2 && f.keyframe => {
                 decoder = Decoder::new(false, false, false)?;
@@ -295,7 +313,14 @@ pub fn pump(
         picture.gpu = mode == 2;
         picture.arrived = Some(f.arrived);
         picture.dropped = dropped;
-        if mailbox.publish(picture) {
+        let rebound = previous != decoder.bound.as_ref().map(Interface::as_raw);
+        if !first
+            && !rebound
+            && let Some(pacing) = &mut adaptive
+        {
+            pacing.converted(start.elapsed());
+        }
+        if mailbox.publish(picture, first || rebound || f.keyframe) {
             notify(Event::Picture(mailbox.clone()));
         }
     }

@@ -1,8 +1,17 @@
-# Preview 9 verification
+# Preview 10 verification
 
 Local testing used Linux x86-64, a Windows x64 build under Wine, and Windows cross-compilers. No physical iPhone or Windows laptop was attached. See [GitHub Actions](https://github.com/N3moStudio/DeviceSteer-Windows/actions) for the native Windows jobs for each commit.
 
-## Scroll behavior
+## Reconnect, input and rendering
+
+- A scratch compatibility test generated a synthetic record with the Preview 8 dependency. It checked the identifier, discovery identity, public key and corresponding signing key during 50 successive device description changes. The Preview 10 pairing file remained byte-for-byte identical. No personal pairing records were used.
+- The store tests cover an incomplete replacement, a corrupt record, a failed metadata write and a deleted pairing. The setup tests verify that a timeout leaves the phone visible and that a response for another phone cannot update the selected row.
+- The Windows message tests exercise stale discovery events, a missing pairing, a matching saved phone, and minimizing during an explicit reconnect. Discovering a phone leaves the app idle. None of these tests pairs with a physical iPhone.
+- The scroll tests cover both axes, reversals, the screen edges, and the quiet period before lifting. With a 440 × 956 point fixture, three standard notches travel about 372.84 points. A subsequent notch travels about 124.28 points. Drag tests check command order and release coordinates.
+- The adaptive pacing tests exercise small updates, expensive conversions, manual limits, interaction and restore. With statistics off, a simulated direct display suppressed 120 routine window notifications. Forced updates, recovery and software fallback still notify the window. A second packet loss cannot erase a valid early display acknowledgement for the next clean frame.
+- The release tests use local response fixtures, including incorrect architectures and unexpected asset URLs. They do not contact GitHub. Bluetooth preference tests use synthetic IDs.
+
+## Earlier scroll measurements from Preview 9
 
 The same simulated wheel notch was passed to Preview 8 and Preview 9 at the center of a 440 × 956 point display, with default speed and a wheel delta of −120. Both traveled 124.28 points. The first movement decreased from 36.04 to 14.91 points. The new algorithm spaces updates from the start of each step, includes the time spent sending the previous step and limits how much a late update can move.
 
@@ -18,24 +27,25 @@ Motion time runs from the first movement to the last scheduled movement. It excl
 
 | Check | Result |
 | --- | --- |
-| Linux Rust tests | 127 core and 61 viewer tests passed |
-| Windows x64 under Wine | 127 core and 64 viewer tests passed |
+| Linux Rust tests | 133 core and 80 viewer tests passed |
+| Windows x64 under Wine | 133 core and 84 viewer tests passed |
 | ARM64 Windows Clippy | Passed for all targets with warnings denied |
 | Synthetic HEVC | 60 frames passed with 8-bit and 10-bit input, cropping, scaling, flush and buffer guards |
 | Windows x64 decoder DLL under Wine | With software decoding, Direct GPU display returned unavailable. The same 1320 × 2868 visible frame rendered successfully into memory. |
 | AAC-ELD | Left, right and silent fixtures passed |
 | Pairing compatibility | A synthetic pairing serialized by the Preview 8 library was read by the updated library. Its identifier, public key, corresponding signing key and discovery identity matched. |
-| Offline layouts | All ten generated sample images matched Preview 8 byte for byte. These samples exclude native menus. |
+| Offline layouts | Rendered 13 sample screens. Checked the new reconnect, USB, waiting and unreadable states. Minimum-size button tests cover all ten locales. Native menus require Windows. |
 | Dependency audit | [One unresolved advisory](../SECURITY.md) across 252 lockfile entries. No advisories suppressed. |
 | Publication checks | actionlint passed. Gitleaks found no known secret patterns in the source directory. |
 
 ## Checks to repeat on hardware
 
-1. Install over Preview 8 and verify the selected device and settings survive. Follow the [installer checklist](../installer/README.md) for uninstall tests.
+1. Install over Preview 9 and verify the selected device and settings survive. Follow the [installer checklist](../installer/README.md) for uninstall tests.
 2. In Settings on an unlocked phone, scroll one notch, reverse several times and make a slow two-finger drag. Check for accidental taps, missed movements and motion after release. Repeat over USB and Wi-Fi.
 3. Use [the measurement procedure](../BUILDING.md#measure-the-viewer-on-windows) for the same static, scrolling, resizing and minimized cases. Compare the default path and **Direct GPU display** at the same resolution. Check the codec label, colors, rotation, rounded corners, keyboard focus and a static screen immediately after restoring.
-4. Wake a saved phone after the laptop sleeps. Check discovery before viewing. Confirm the viewer never starts a session by itself.
+4. Wake a saved phone after more than a minute and confirm discovery leaves the viewer idle. Choose Reconnect while the phone is asleep, then unlock it on the same Wi-Fi. Verify that viewing starts without a new code. Repeat with Cancel and confirm viewing stays off.
 5. Test Bluetooth with a working device and an unavailable device. Confirm failed connections preserve the previous audio setting. Test a local video and select the PC as the iPhone media output. Check that recordings finish normally when closing the viewer.
+6. Check the **F2 → Updates** status on Windows with and without network access. Verify startup checking remains off until explicitly enabled.
 
 Direct GPU display is experimental and disabled by default. The software fallback check does not exercise a hardware swap chain. No end-to-end CPU, memory, battery, input latency or audio routing improvement has been measured on a Snapdragon laptop.
 

@@ -85,6 +85,28 @@ impl Edge {
     }
 }
 
+/// One pending drag position per uninterrupted run of mouse moves. A command
+/// boundary seals the old position so a queued move cannot become a later one.
+#[derive(Clone, Default)]
+pub struct DragBatch(Arc<Mutex<Option<Point>>>);
+impl DragBatch {
+    pub fn add(&self, p: Point) -> bool {
+        self.0.lock().unwrap().replace(p).is_none()
+    }
+    pub fn take(&self) -> Option<Point> {
+        self.0.lock().unwrap().take()
+    }
+    pub fn seal(&mut self) {
+        if Arc::strong_count(&self.0) > 1 {
+            *self = Self::default();
+        }
+    }
+    pub fn cancel(&mut self) {
+        self.take();
+        self.seal();
+    }
+}
+
 #[derive(Debug, Clone, Copy)]
 pub struct Wheel {
     pub at: Point,
@@ -140,6 +162,7 @@ pub struct Scroll {
     pending: f64,
     extent: f64,
     last_step: Option<Instant>,
+    last_report: Option<Instant>,
     previous_distance: f64,
 }
 #[derive(Debug, PartialEq)]
@@ -150,6 +173,9 @@ pub enum Step {
     Idle,
 }
 impl Scroll {
+    const MIN_DRAG: f64 = 14.;
+    // Longer than the 50 ms rest required by the HID still-sample path.
+    const REST: Duration = Duration::from_millis(65);
     // Do all easing and edge handling in (across, along) coordinates.
     fn orient(&self, (x, y): Point) -> Point {
         if self.horizontal { (y, x) } else { (x, y) }
@@ -164,7 +190,7 @@ impl Scroll {
         // Never make the user unwind the old tail to reverse direction.
         if self.pending * w.delta < 0. {
             self.pending = 0.;
-            self.last_step = None;
+            self.previous_distance = 0.;
         }
         let (width, extent) = self.orient(size);
         let (x, y) = self.orient(w.at);
@@ -177,12 +203,19 @@ impl Scroll {
     pub fn reset(&mut self) -> bool {
         self.pending = 0.;
         self.last_step = None;
+        self.last_report = None;
         self.previous_distance = 0.;
         let contact = self.pos.take().is_some();
         std::mem::take(&mut self.lift) || contact
     }
     pub fn moving(&self) -> bool {
-        self.lift || self.pending.abs() >= if self.pos.is_some() { 0.5 } else { 14. }
+        self.lift
+            || self.pending.abs()
+                >= if self.pos.is_some() {
+                    0.5
+                } else {
+                    Self::MIN_DRAG
+                }
     }
     // Start-to-start pacing counts time spent sending HID. If a send overruns
     // the slot, yield before continuing instead of replaying a burst of ticks.
@@ -190,12 +223,46 @@ impl Scroll {
     pub fn next_tick(start: Instant, finished: Instant) -> Instant {
         (start + Self::TICK).max(finished + Duration::from_millis(2))
     }
-    // Resume a resting drag promptly but coalesce sub-tick trackpad input.
+    fn at_edge(&self) -> bool {
+        self.pos.is_some_and(|(_, y)| {
+            let h = self.extent;
+            let limit = if self.pending > 0. {
+                h * 0.945
+            } else {
+                h * 0.055
+            };
+            (limit - y).abs() < 0.25
+        })
+    }
+    // Rest before an edge/axis change as well as at the end of a gesture.
+    // Additional input towards a blocked edge must not postpone lift forever.
+    // Reversing away from that edge resumes the current contact immediately.
     pub fn ready_at(&self, now: Instant) -> Instant {
-        self.last_step.map_or(now, |at| now.max(at + Self::TICK))
+        if self.lift || self.at_edge() || !self.moving() {
+            return now.max(self.last_report.unwrap_or(now) + Self::REST);
+        }
+        self.last_step.map_or(now, |started| {
+            now.max(Self::next_tick(
+                started,
+                self.last_report.unwrap_or(started),
+            ))
+        })
+    }
+    pub fn after_step(&mut self, started: Instant, done: Instant) -> Option<Instant> {
+        self.last_report = self.pos.map(|_| done);
+        if self.pos.is_some() {
+            Some(self.ready_at(done))
+        } else {
+            self.moving().then(|| Self::next_tick(started, done))
+        }
     }
     pub fn step(&mut self, now: Instant) -> Step {
-        if std::mem::take(&mut self.lift) {
+        if std::mem::take(&mut self.lift) || self.at_edge() {
+            self.pos = None;
+            self.last_step = None;
+            self.previous_distance = 0.;
+            // An incomplete second drag can neither move nor tap. Discard
+            // it now, even if there will be no further timer or input.
             if !self.moving() {
                 self.pending = 0.;
             }
@@ -217,16 +284,12 @@ impl Scroll {
         let remaining = self.pending.abs();
         // Limit acceleration as well as speed so an overdue tick cannot
         // undo the gentle start. A fresh notch may follow a tiny trackpad step.
-        let cap = (self.previous_distance.max(14.) * 1.45)
+        let cap = (self.previous_distance.max(Self::MIN_DRAG) * 1.45)
             .min(h * 0.035)
             .max(3.);
         let amount = remaining.min((remaining * fraction).clamp(2.75, cap)) * self.pending.signum();
         if let Some((x, y)) = self.pos {
             let next = (y + amount).clamp(h * 0.055, h * 0.945);
-            if (next - y).abs() < 0.25 {
-                self.pos = None;
-                return Step::Lift;
-            }
             self.previous_distance = (next - y).abs();
             self.pending -= next - y;
             self.pos = Some((x, next));
@@ -240,7 +303,22 @@ impl Scroll {
         } else {
             y.clamp(h * 0.37, h * 0.92)
         };
-        let dy = (remaining * 0.12).clamp(14., 24.).min(remaining) * amount.signum();
+        // If this burst would leave less than one safe drag at the edge,
+        // shift the starting point by just that shortfall. Keep the cursor
+        // over the same content for longer movements that require a restart.
+        let dir = amount.signum();
+        let room = if dir > 0. {
+            h * 0.945 - y
+        } else {
+            y - h * 0.055
+        };
+        let shortfall = remaining - room;
+        let y = if (0.0..Self::MIN_DRAG).contains(&shortfall) {
+            y - dir * shortfall
+        } else {
+            y
+        };
+        let dy = (remaining * 0.12).clamp(Self::MIN_DRAG, 24.).min(remaining) * dir;
         self.previous_distance = dy.abs();
         self.pending -= dy;
         self.pos = Some((x, y + dy));
@@ -376,6 +454,24 @@ mod tests {
         f.cancel();
         assert!(!queued.active());
         assert!(Focus::new().active());
+    }
+    #[test]
+    fn consecutive_drag_motion_has_one_wake_and_preserves_command_order() {
+        let mut batch = DragBatch::default();
+        let first = batch.clone();
+        for n in 0..1_000 {
+            assert_eq!(batch.add((n as f64, 80.)), n == 0);
+        }
+        batch.seal(); // A key, button-up or other ordered command.
+        assert!(batch.add((5., 6.)));
+        let second = batch.clone();
+        assert_eq!(first.take(), Some((999., 80.)));
+        assert_eq!(second.take(), Some((5., 6.)));
+        assert!(batch.add((12., 34.)));
+        batch.cancel(); // Alt-Tab, lost capture, rotation or disconnect.
+        assert!(batch.add((56., 78.)));
+        assert_eq!(second.take(), None);
+        assert_eq!(batch.take(), Some((56., 78.)));
     }
     #[test]
     fn bottom_center_home_without_tapping() {
@@ -769,5 +865,170 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn short_edge_overrun_delivers_exact_travel_without_leaking_to_next_notch() {
+        for horizontal in [false, true] {
+            for dir in [-1., 1.] {
+                let mut scroll = Scroll::default();
+                let size = if horizontal { (956., 440.) } else { SIZE };
+                let mut cursor = 415.;
+                if dir > 0. {
+                    cursor = 956. - cursor;
+                }
+                let at = if horizontal {
+                    (cursor, 200.)
+                } else {
+                    (200., cursor)
+                };
+                let mut t = Instant::now();
+                for notches in [3., 1.] {
+                    scroll.add(
+                        Wheel {
+                            at,
+                            horizontal,
+                            delta: dir * 120. * notches,
+                        },
+                        size,
+                    );
+                    let along = |p: Point| if horizontal { p.0 } else { p.1 };
+                    let Step::Begin(start, mut end) = scroll.step(t) else {
+                        panic!()
+                    };
+                    assert!((along(start) - cursor).abs() < 14.);
+                    for _ in 0..50 {
+                        let done = t + Duration::from_millis(6);
+                        t = scroll.after_step(t, done).unwrap();
+                        match scroll.step(t) {
+                            Step::Move(p) => end = p,
+                            Step::Lift => {
+                                assert_eq!(t - done, Scroll::REST);
+                                assert_eq!(scroll.after_step(t, t), None);
+                                break;
+                            }
+                            _ => panic!("unexpected second contact"),
+                        }
+                    }
+                    assert!((along(end) - along(start) - dir * 124.28 * notches).abs() < 0.5);
+                    assert_eq!(scroll.pending, 0.);
+                    t += Duration::from_secs(1);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn sustained_edge_movement_settles_without_starving_the_next_contact() {
+        let mut s = Scroll::default();
+        let mut t = Instant::now();
+        let w = Wheel {
+            horizontal: false,
+            at: (200., 478.),
+            delta: -720.,
+        };
+        s.add(w, SIZE);
+        let mut lifts = 0;
+        for _ in 0..100 {
+            let action = s.step(t);
+            let done = t + Duration::from_millis(5);
+            if action == Step::Lift {
+                lifts += 1;
+            }
+            let Some(next) = s.after_step(t, done) else {
+                break;
+            };
+            if s.at_edge() {
+                assert_eq!(next - done, Scroll::REST);
+                for ms in 1..=50 {
+                    s.add(Wheel { delta: -1., ..w }, SIZE);
+                    assert_eq!(s.ready_at(done + Duration::from_millis(ms)), next);
+                }
+            }
+            t = next;
+        }
+        assert_eq!(lifts, 2);
+        assert!(!s.reset());
+    }
+
+    #[test]
+    fn rapid_reversals_share_one_tick_and_axis_changes_allow_a_rest() {
+        let mut s = Scroll::default();
+        let start = Instant::now();
+        let w = Wheel {
+            at: (190., 480.),
+            delta: -480.,
+            horizontal: false,
+        };
+        s.add(w, SIZE);
+        let Step::Begin(_, (_, y)) = s.step(start) else {
+            panic!()
+        };
+        s.after_step(start, start + Duration::from_millis(2));
+        for ms in 3..=11 {
+            let delta = if ms % 2 == 0 { -120. } else { 120. };
+            s.add(Wheel { delta, ..w }, SIZE);
+            assert_eq!(
+                s.ready_at(start + Duration::from_millis(ms)),
+                start + Scroll::TICK
+            );
+        }
+        let tick = start + Scroll::TICK;
+        assert!(matches!(s.step(tick), Step::Move((_, z)) if z > y));
+        let done = tick + Duration::from_millis(9);
+        s.after_step(tick, done);
+        s.add(
+            Wheel {
+                horizontal: true,
+                delta: -120.,
+                ..w
+            },
+            SIZE,
+        );
+        let lift = s.ready_at(done + Duration::from_millis(4));
+        assert_eq!(lift - done, Scroll::REST);
+        assert_eq!(s.step(lift), Step::Lift);
+        let next = s.after_step(lift, lift).unwrap();
+        assert!(matches!(s.step(next), Step::Begin((x, y), (xx, yy)) if xx < x && yy == y));
+    }
+
+    #[test]
+    fn reverse_away_from_edge_without_lifting_and_forget_late_tiny_remainders() {
+        let mut s = Scroll::default();
+        let mut t = Instant::now();
+        let w = Wheel {
+            horizontal: false,
+            at: (200., 478.),
+            delta: -720.,
+        };
+        s.add(w, SIZE);
+        for _ in 0..50 {
+            s.step(t);
+            let next = s.after_step(t, t).unwrap();
+            if s.at_edge() {
+                break;
+            }
+            t = next;
+        }
+        assert!(s.at_edge());
+        s.add(Wheel { delta: 30., ..w }, SIZE);
+        let reverse = s.ready_at(t);
+        assert_eq!(reverse - t, Scroll::TICK);
+        assert!(matches!(s.step(reverse),Step::Move((_,y)) if y>SIZE.1*0.055));
+        s.after_step(reverse, reverse);
+        // A small additional wheel pulse arrives after the original down.
+        s.add(Wheel { delta: -10., ..w }, SIZE);
+        t = reverse;
+        for _ in 0..20 {
+            t = s.ready_at(t);
+            s.step(t);
+            if s.after_step(t, t).is_none() {
+                break;
+            }
+        }
+        assert_eq!(s.pending, 0.);
+        assert!(!s.reset());
+        s.add(Wheel { delta: -120., ..w }, SIZE);
+        assert!((s.pending + 124.28).abs() < 1e-6);
     }
 }

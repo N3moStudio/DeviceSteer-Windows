@@ -2,7 +2,7 @@
 
 Mirror a paired iPhone in a resizable Windows window and control it with a mouse, trackpad or keyboard. The viewer is written in Rust and uses Win32. Native builds are available for Windows 11 on Arm and for Intel or AMD PCs.
 
-**Preview 9** is an independent, community-maintained adaptation of [DeviceSteer by Sunghyun Kim](https://github.com/sunghyun-k/devicesteer/tree/5faf52bcc319f999dbe7baa90d6944480d476c94). The Windows viewer, installer and release process in this repository are separate from the original project. This preview is unaffiliated with Apple and the upstream project.
+**Preview 10** is an independent, community-maintained adaptation of [DeviceSteer by Sunghyun Kim](https://github.com/sunghyun-k/devicesteer/tree/5faf52bcc319f999dbe7baa90d6944480d476c94). The Windows viewer, installer and release process in this repository are separate from the original project. This preview is unaffiliated with Apple and the upstream project.
 
 <p>
   <img src="docs/images/viewer.png" width="265" alt="Compact viewer with a synthetic Calculator screen and phone controls">
@@ -11,9 +11,11 @@ Mirror a paired iPhone in a resizable Windows window and control it with a mouse
 
 *These examples use the viewer's offline renderer and sample data.*
 
-## New in Preview 9
+## New in Preview 10
 
-Mouse wheels and precision touchpads start scrolling more gently and respond to direction changes. The viewer also retries discovery when Wi-Fi is slow to wake up. Minimizing releases spare image buffers and skips most display conversions.
+**Pair once on your Windows account.** DeviceSteer keeps listening while the selected offline phone is visible. Choose **Reconnect** to wait up to three minutes for it to return. The viewer keeps pairing keys separate from routine phone detail updates and distinguishes an unreadable record from an offline phone.
+
+Scrolling stops more consistently at screen edges. A fast drag skips stale positions and keeps the release point. Adaptive frame rate reduces unnecessary preview conversions while preserving the selected resolution. The Bluetooth picker remembers your preferred device. **F2 → Updates** offers an optional check for a newer installer on GitHub. Installation is manual.
 
 For an optional experiment, stop viewing, select **F2 → Performance → Direct GPU display**, then reconnect. **HEVC · D3D11 Direct** confirms the new path is active. Keep it off if you see driver or color issues. See the [viewer guide](crates/native/README.md#picture-quality-and-battery) for performance measurements and recovery.
 
@@ -23,7 +25,7 @@ For an optional experiment, stop viewing, select **F2 → Performance → Direct
 2. Use an installer built from this repository or extract the matching portable ZIP. Keep the viewer and its matching decoder DLL together. Preview installers are unsigned. Keep Windows security protections enabled.
 3. Use an iPhone you own or have permission to control, running iOS 27 or later. Review the [setup instructions](crates/native/README.md#pairing-and-recovery) before enabling Developer Mode. It reduces the phone's security. Keep it off if you don't need these developer features.
 4. Unlock your iPhone. For USB, use a data cable and verify that Apple Devices recognizes it. For Wi-Fi, join the same trusted network and choose **Pair over Wi-Fi** once. USB trust and the viewer's wireless pairing are separate.
-5. Choose **View Screen**. Try a digit in Calculator. If the phone is asleep, wake it and choose **Reconnect** or press **F5**.
+5. Choose **View Screen**. Try a digit in Calculator. If the phone is offline, wake it and choose **Reconnect**. **F5** refreshes the list.
 
 ## What you can do
 
@@ -34,6 +36,7 @@ For an optional experiment, stop viewing, select **F2 → Performance → Direct
 | Type | Click a text field. Escape releases the keyboard |
 | Move a phone-only window | F11, then Alt + left-drag |
 | Show tools or toggle always on top | F2 or F10 |
+| Open Control Center or Notification Center | F12 or Shift + F12 |
 | Capture a screenshot or start a silent recording | F3 or F4 |
 
 The full-resolution preview uses the incoming image dimensions. Try a smaller preview or Battery saver under **F2 → Performance** if your PC is busy. The [viewer guide](crates/native/README.md) covers clipboard sharing, file transfers, audio and keyboard shortcuts. The [connection guide](crates/native/CONNECTIVITY.md) covers hotspot and private network experiments.

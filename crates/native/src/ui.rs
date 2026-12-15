@@ -80,6 +80,9 @@ pub struct Ui {
     pub devices: Vec<DeviceInfo>,
     pub selected: usize,
     pub no_usb: bool,
+    pub wifi_saved: Vec<String>,
+    pub wifi_unreadable: bool,
+    pub waiting_wifi: bool,
     pub mode: Mode,
     pub keyboard: bool,
     pub hidden: bool,
@@ -184,11 +187,29 @@ impl Ui {
     pub fn tools_available(&self) -> bool {
         self.live() || self.idle() || self.mode == Mode::List
     }
+    pub fn paired(&self) -> bool {
+        self.device()
+            .is_some_and(|d| self.wifi_saved.contains(&d.udid))
+    }
+    #[cfg(any(windows, test))]
+    pub fn found(&mut self, list: devicesteer_core::DeviceList, paired: Option<String>) {
+        let target = paired
+            .as_deref()
+            .or_else(|| self.device().map(|d| d.udid.as_str()));
+        self.selected = target
+            .and_then(|id| list.devices.iter().position(|d| d.udid == id))
+            .unwrap_or_default();
+        self.private = None;
+        self.devices = list.devices;
+        self.no_usb = list.usbmuxd_missing.is_some();
+        self.wifi_saved = list.wifi_saved;
+        self.wifi_unreadable = list.wifi_unreadable;
+    }
     pub fn offline(&self) -> bool {
         self.device().is_some_and(|d| d.transports.is_empty())
     }
     pub fn nearby(&mut self, udid: &str) -> bool {
-        if self.mode != Mode::Idle || self.private.is_some() || !self.offline() {
+        if self.mode != Mode::Idle || self.private.is_some() || !self.offline() || !self.paired() {
             return false;
         }
         let Some(d) = self
@@ -227,7 +248,7 @@ impl Ui {
             .map(|t| t == Transport::Usb)
             .unwrap_or_else(|| d.is_some_and(|d| d.transports.contains(&Transport::Usb)));
         let saved = self.offline() && !self.live();
-        let new_pair = if saved || d.is_some_and(|d| d.transports.contains(&Transport::Wifi)) {
+        let new_pair = if saved || self.paired() {
             t("p7.add")
         } else {
             t("sidebar.pairWifi")
@@ -504,20 +525,36 @@ impl Ui {
         let badge = hint
             .map(|(label, key)| format!("{}{key}", t(label)))
             .unwrap_or(badge);
+        let badge = if self.idle()
+            && self.wifi_unreadable
+            && !self.paired()
+            && d.is_some()
+            && hint.is_none()
+        {
+            t("p10.unreadable").to_owned()
+        } else {
+            badge
+        };
         let badge = if !self.toast.is_empty() {
             self.toast.clone()
         } else {
             badge
         };
+        let pill_end = w - if self.tools_available() { 78. } else { 18. };
+        let pill_width = if self.live() {
+            0.
+        } else {
+            (c.width(status, 12., true) + 32.).min(123.)
+        };
+        let text_width = (if self.live() {
+            w - 180.
+        } else {
+            pill_end - pill_width - 8.
+        }) - start;
         let title_y = if badge.is_empty() { 33. } else { 23. };
         if !badge.is_empty() {
             c.fit(
-                Box2(
-                    start,
-                    42.,
-                    w - start - if self.live() { 180. } else { 209. },
-                    0.,
-                ),
+                Box2(start, 42., text_width, 0.),
                 &badge,
                 11.,
                 if self.keyboard
@@ -534,18 +571,13 @@ impl Ui {
             );
             if self.idle() {
                 view.targets.push((
-                    Box2(start - 3., 33., (w - start - 194.).clamp(45., 135.), 27.),
+                    Box2(start - 3., 33., text_width.clamp(45., 135.), 27.),
                     Action::Decoder,
                 ));
             }
         }
         c.fit(
-            Box2(
-                start,
-                title_y,
-                (w - start - if self.live() { 180. } else { 209. }).max(65.),
-                0.,
-            ),
+            Box2(start, title_y, (text_width).max(65.), 0.),
             title,
             15.,
             WHITE,
@@ -603,7 +635,7 @@ impl Ui {
                 view.targets.push((rect, id));
             }
         } else {
-            let end = if self.tools_available() {
+            if self.tools_available() {
                 // The badge ends before a fixed divider. Refresh never takes the
                 // settings button's space, even in the narrow layout.
                 let r = Box2(w - 52., 11., 40., 40.);
@@ -617,12 +649,9 @@ impl Ui {
                     if over { 0x1e3835 } else { 0x23232b },
                 );
                 c.icon(w - 32., 31., "settings", if over { MINT } else { WHITE });
-                w - 78.
-            } else {
-                w - 18.
-            };
-            let bw = (c.width(status, 12., true) + 32.).min(123.);
-            let sx = end - bw;
+            }
+            let bw = pill_width;
+            let sx = pill_end - bw;
             let pill = Box2(sx, 16., bw, 30.);
             view.badge = Some(pill);
             c.rect(pill, 15., mix(BASE, tint, 0.09));
@@ -813,7 +842,7 @@ impl Ui {
             );
             c.wrap(
                 Box2(cx, cy + 41., max.min(338.), 69.),
-                t("p7.wake"),
+                t("p10.wake"),
                 14.,
                 DIM,
             );
@@ -840,7 +869,18 @@ impl Ui {
             } else {
                 link.to_owned()
             };
-            c.center(cx, ty + 35., &desc, 14., DIM, false);
+            c.center(cx, ty + 32., &desc, 14., DIM, false);
+            if self.paired() {
+                let label = t("p7.paired");
+                c.center(
+                    cx,
+                    ty + 53.,
+                    label,
+                    13f32.min(13. * max / c.width(label, 13., true).max(1.)),
+                    MINT,
+                    true,
+                );
+            }
             view.button(
                 c,
                 Box2(cx - 106., ty + 72., 212., 49.),
@@ -871,6 +911,8 @@ impl Ui {
                     },
                     if self.mode == Mode::List {
                         t("p7.scanHint")
+                    } else if self.waiting_wifi {
+                        t("p10.wait")
                     } else {
                         self.detail.as_str()
                     },
@@ -895,6 +937,13 @@ impl Ui {
                     t(&format!("setup.{kind}.text")),
                     t(&format!("setup.{kind}.button")),
                     Action::View,
+                )
+            } else if self.wifi_unreadable {
+                (
+                    t("p10.unreadable"),
+                    t("p10.recover"),
+                    t("p7.refresh"),
+                    Action::Refresh,
                 )
             } else if self.no_usb {
                 (

@@ -13,7 +13,7 @@
 use std::{
     collections::HashMap,
     net::{IpAddr, SocketAddr},
-    path::PathBuf,
+    path::{Path, PathBuf},
     time::Duration,
 };
 
@@ -190,7 +190,7 @@ pub(crate) struct Pairing {
 
 /// What the device told us, kept so a Wi-Fi device can be listed without opening a tunnel.
 /// Personal data (the name): stays in the state directory, never logged.
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub(crate) struct About {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub name: Option<String>,
@@ -215,70 +215,133 @@ fn valid_udid(udid: &str) -> bool {
     !udid.is_empty() && udid.len() <= 64 && udid.chars().all(|c| c.is_ascii_alphanumeric() || c == '-')
 }
 
-/// Every stored pairing. Unreadable files are skipped (and stay on disk).
-pub(crate) fn pairings() -> Vec<Pairing> {
+pub(crate) const UNREADABLE: &str = "Could not read a saved Wi-Fi pairing. Check your Windows account and access to DeviceSteer's local data.";
+
+fn usable(file: &RpPairingFile) -> bool {
+    !file.identifier().trim().is_empty()
+        && file.alt_irk().is_some_and(|irk| irk.len() == 16)
+        && file.e_private_key.verifying_key() == file.e_public_key
+}
+
+fn read_about(path: &Path) -> About {
+    std::fs::read(path.with_extension("json"))
+        .ok()
+        .and_then(|b| serde_json::from_slice(&b).ok())
+        .unwrap_or_default()
+}
+
+/// Missing, unreadable, and a valid pairing whose phone is asleep are different states.
+fn pairing_in(dir: &Path, udid: &str) -> Result<Option<Pairing>> {
+    if !valid_udid(udid) {
+        bail!("Invalid device identifier");
+    }
+    let path = dir.join(format!("{udid}.plist"));
+    let bytes = match std::fs::read(&path) {
+        Ok(bytes) => bytes,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(_) => bail!(UNREADABLE),
+    };
+    let file = RpPairingFile::from_bytes(&bytes).ok().filter(usable).context(UNREADABLE)?;
+    Ok(Some(Pairing { udid: udid.to_owned(), file, about: read_about(&path) }))
+}
+
+pub(crate) fn pairing(udid: &str) -> Result<Option<Pairing>> {
+    pairing_in(&store_dir(), udid)
+}
+
+/// Return usable records independently of unreadable ones. Never remove a failed read.
+pub(crate) fn pairings() -> (Vec<Pairing>, bool) {
     pairings_in(&store_dir())
 }
 
-fn pairings_in(dir: &std::path::Path) -> Vec<Pairing> {
-    let Ok(entries) = std::fs::read_dir(dir) else { return Vec::new() };
-    let mut out: Vec<Pairing> = entries
-        .filter_map(|e| {
-            let path = e.ok()?.path();
-            if path.extension()? != "plist" {
-                return None;
-            }
-            let udid = path.file_stem()?.to_str()?.to_string();
-            let file = RpPairingFile::from_bytes(&std::fs::read(&path).ok()?).ok()?;
-            let about = std::fs::read(path.with_extension("json"))
-                .ok()
-                .and_then(|b| serde_json::from_slice(&b).ok())
-                .unwrap_or_default();
-            Some(Pairing { udid, file, about })
-        })
-        .collect();
+fn pairings_in(dir: &Path) -> (Vec<Pairing>, bool) {
+    let entries = match std::fs::read_dir(dir) {
+        Ok(entries) => entries,
+        Err(e) => return (Vec::new(), e.kind() != std::io::ErrorKind::NotFound),
+    };
+    let mut unreadable = false;
+    let mut out = Vec::new();
+    for entry in entries {
+        let Ok(entry) = entry else {
+            unreadable = true;
+            continue;
+        };
+        let path = entry.path();
+        if path.extension().is_none_or(|ext| ext != "plist") {
+            continue;
+        }
+        let udid = path.file_stem().and_then(|stem| stem.to_str()).unwrap_or_default();
+        match pairing_in(dir, udid) {
+            Ok(Some(p)) => out.push(p),
+            Ok(None) => {} // Removed during enumeration.
+            Err(_) => unreadable = true,
+        }
+    }
     out.sort_by(|a, b| a.udid.cmp(&b.udid));
-    out
+    (out, unreadable)
 }
 
-/// The stored pairing for `udid`.
-pub(crate) fn pairing(udid: &str) -> Option<Pairing> {
-    pairings().into_iter().find(|p| p.udid == udid)
-}
-
-fn save_in(dir: &std::path::Path, udid: &str, file: &RpPairingFile, about: &About) -> Result<()> {
-    if !valid_udid(udid) {
-        bail!("the device sent an unusable UDID; pairing not saved");
+fn save_in(dir: &Path, udid: &str, file: &RpPairingFile, about: &About) -> Result<()> {
+    if !valid_udid(udid) || !usable(file) {
+        bail!("The iPhone sent incomplete pairing information. No saved pairing was changed.");
     }
     let path = dir.join(format!("{udid}.plist"));
-    // Holds this computer's private key for the device: owner-only.
-    write_private(&path, &file.to_bytes())?;
-    std::fs::write(path.with_extension("json"), serde_json::to_vec_pretty(about)?)?;
+    write_private(&path, &file.to_bytes()).context("Could not save the Wi-Fi pairing. Check local storage and permissions.")?;
+    // The optional name/model cache must never turn an accepted code into a pairing failure.
+    let _ = save_about(&path, about);
     Ok(())
 }
 
-fn write_private(path: &std::path::Path, bytes: &[u8]) -> Result<()> {
+fn save_about(path: &Path, about: &About) -> Result<()> {
+    write_private(&path.with_extension("json"), &serde_json::to_vec_pretty(about)?)
+}
+
+/// Stage on the same volume. A failed write must never truncate a working pairing.
+fn write_private(path: &Path, bytes: &[u8]) -> Result<()> {
+    use std::io::Write;
+
+    let tmp = path.with_file_name(format!(".wifi-{}.tmp", uuid::Uuid::new_v4()));
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create_new(true);
     #[cfg(unix)]
     {
-        use std::{io::Write, os::unix::fs::OpenOptionsExt};
-        let mut f = std::fs::OpenOptions::new().write(true).create(true).truncate(true).mode(0o600).open(path)?;
-        f.write_all(bytes)?;
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
     }
-    #[cfg(not(unix))]
-    std::fs::write(path, bytes)?;
+    let mut file = options.open(&tmp)?;
+    let result = file.write_all(bytes).and_then(|_| file.sync_all());
+    drop(file);
+    if let Err(e) = result.and_then(|_| std::fs::rename(&tmp, path)) {
+        let _ = std::fs::remove_file(tmp);
+        return Err(e.into());
+    }
     Ok(())
 }
 
-/// Updates what is known about `udid` after a connection, keeping what this one didn't say.
+/// Reconnecting updates the optional device description only. Never reserialize or
+/// recreate the pairing itself, even if another process is pairing or forgetting it.
 pub(crate) fn remember(udid: &str, fresh: About) {
-    let Some(mut p) = pairing(udid) else { return };
-    let a = &mut p.about;
+    remember_in(&store_dir(), udid, fresh);
+}
+
+fn remember_in(dir: &Path, udid: &str, fresh: About) {
+    if !valid_udid(udid) {
+        return;
+    }
+    let path = dir.join(format!("{udid}.plist"));
+    if !path.is_file() {
+        return;
+    }
+    let old = read_about(&path);
+    let mut a = old.clone();
     a.name = fresh.name.or(a.name.take());
     a.product_type = fresh.product_type.or(a.product_type.take());
     a.device_class = fresh.device_class.or(a.device_class.take());
     a.os_version = fresh.os_version.or(a.os_version.take());
     a.build_version = fresh.build_version.or(a.build_version.take());
-    let _ = save_in(&store_dir(), udid, &p.file, &p.about);
+    if a != old {
+        let _ = save_about(&path, &a);
+    }
 }
 
 /// Forgets the pairing with `udid`. The device keeps its side until the user removes it there.
@@ -334,7 +397,7 @@ impl std::error::Error for WifiUnanswered {}
 
 /// Opens a tunnel to `udid` over the network with its stored pairing.
 pub(crate) async fn open(udid: &str) -> Result<RemoteTunnel> {
-    let pairing = pairing(udid).with_context(|| {
+    let pairing = pairing(udid)?.with_context(|| {
         format!("device {udid} is not connected (no usbmuxd connection and no Wi-Fi pairing). Run `devices` to see what is")
     })?;
     let Some(advert) = find(BROWSE_WAIT, &pairing).await? else {
@@ -349,7 +412,7 @@ pub(crate) async fn open(udid: &str) -> Result<RemoteTunnel> {
 fn match_one(advert: &Advert, stored: Vec<Pairing>, expected: Option<&str>) -> Result<Pairing> {
     let mut matched = stored.into_iter().filter(|p| advert.matches(p));
     let Some(p) = matched.next() else {
-        bail!("No matching iPhone. Pair on your home Wi-Fi first, then check the phone’s private address.");
+        bail!("No matching saved iPhone answered. Check the phone’s private address and retry.");
     };
     if matched.next().is_some() || expected.is_some_and(|id| p.udid != id) {
         bail!("The paired iPhone changed. Check the address and select your phone again.");
@@ -358,7 +421,10 @@ fn match_one(advert: &Advert, stored: Vec<Pairing>, expected: Option<&str>) -> R
 }
 
 pub(crate) async fn at_address(ip: std::net::Ipv4Addr, expected: Option<&str>) -> Result<(Pairing, Advert)> {
-    let stored = pairings();
+    let (stored, unreadable) = pairings();
+    if unreadable && (stored.is_empty() || expected.is_some_and(|id| !stored.iter().any(|p| p.udid == id))) {
+        bail!(UNREADABLE);
+    }
     if stored.is_empty() {
         bail!("First pair your iPhone with DeviceSteer on the same Wi-Fi network.");
     }
@@ -372,18 +438,23 @@ pub(crate) async fn open_at(ip: std::net::Ipv4Addr, udid: &str) -> Result<Remote
     open_verified(pairing, advert).await
 }
 
+fn verification_failure(error: &idevice::IdeviceError) -> &'static str {
+    use idevice::remote_pairing::errors::RemotePairingError;
+    match error {
+        idevice::IdeviceError::RemotePairing(RemotePairingError::PairVerifyFailed) =>
+            "The iPhone rejected the saved Wi-Fi pairing. Unlock it and retry. Pair again only if it keeps rejecting this computer.",
+        _ => "Wi-Fi connection interrupted during verification. Your pairing is still saved. Unlock the iPhone and retry.",
+    }
+}
+
 async fn open_verified(mut pairing: Pairing, advert: Advert) -> Result<RemoteTunnel> {
-    let udid = &pairing.udid;
     let (stream, reachable) = connect_any(&advert.addrs).await?;
     let mut control = RemotePairingClient::new(RpPairingSocket::new(stream), HOST_NAME);
     step("pairing handshake", control.attempt_pair_verify()).await?;
     match tokio::time::timeout(crate::STEP_TIMEOUT, control.validate_pairing(&mut pairing.file)).await {
         Ok(Ok(())) => {}
-        Ok(Err(e)) => bail!(
-            "the device no longer accepts this computer's Wi-Fi pairing ({e:?}); it was removed on the device. \
-             Run `devicesteer setup forget --udid {udid}`, then `devicesteer setup wifi` to pair again"
-        ),
-        Err(_) => bail!("pair-verify timed out (connection stalled)"),
+        Ok(Err(e)) => bail!(verification_failure(&e)),
+        Err(_) => bail!("Wi-Fi connection timed out during verification. Your pairing is still saved. Unlock the iPhone and retry."),
     }
     let port = step("tunnel listener request", control.create_tcp_listener()).await?;
     // The verified control connection already found a working interface.
@@ -616,6 +687,88 @@ mod tests {
     }
 
     #[test]
+    fn only_explicit_verification_rejection_suggests_pairing_again() {
+        let refused = idevice::remote_pairing::errors::RemotePairingError::PairVerifyFailed.into();
+        let reset = idevice::IdeviceError::Socket(std::io::ErrorKind::ConnectionReset.into());
+        let unexpected = idevice::IdeviceError::UnexpectedResponse("private details".into());
+        assert!(verification_failure(&refused).contains("rejected"));
+        for e in [reset, unexpected] {
+            let msg = verification_failure(&e);
+            assert!(msg.contains("still saved"));
+            assert!(!msg.contains("Pair again"));
+            assert!(!msg.contains("private details"));
+        }
+    }
+
+    #[test]
+    fn pairing_read_distinguishes_absent_invalid_and_usable_records() {
+        let dir = std::env::temp_dir().join(format!("devicesteer-store-test-{}", uuid::Uuid::new_v4()));
+        assert!(!pairings_in(&dir).1, "new profile");
+        std::fs::create_dir_all(&dir).unwrap();
+        assert!(pairing_in(&dir, "phone").unwrap().is_none());
+        assert!(pairing_in(&dir, "../phone").is_err());
+        let p = pairing_with([7; 16], "phone");
+        save_in(&dir, &p.udid, &p.file, &p.about).unwrap();
+        let path = dir.join("phone.plist");
+        let original = std::fs::read(&path).unwrap();
+        let mut invalid = p.file.clone();
+        invalid.alt_irk = Some(vec![1; 15]);
+        assert!(save_in(&dir, &p.udid, &invalid, &p.about).is_err());
+        assert_eq!(std::fs::read(&path).unwrap(), original, "incomplete replacement refused");
+        invalid.alt_irk = p.file.alt_irk.clone();
+        invalid.e_public_key = pairing_with([1; 16], "other").file.e_public_key;
+        assert!(save_in(&dir, &p.udid, &invalid, &p.about).is_err());
+        std::fs::write(dir.join("bad.plist"), invalid.to_bytes()).unwrap();
+        assert!(pairing_in(&dir, "bad").is_err());
+        assert!(pairings_in(&dir).1);
+        assert!(dir.join("bad.plist").is_file());
+        assert!(pairing_in(&dir, "phone").unwrap().is_some());
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn reconnect_only_updates_the_description() {
+        let dir = std::env::temp_dir().join(format!("devicesteer-store-test-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let p = pairing_with([4; 16], "phone");
+        let before = About { product_type: Some("iPhone18,2".into()), ..About::default() };
+        save_in(&dir, &p.udid, &p.file, &before).unwrap();
+        let path = dir.join("phone.plist");
+        // A prior version's plist may be encoded differently. It must survive byte-for-byte.
+        let mut bytes = Vec::new();
+        let record: plist::Dictionary = plist::from_bytes(&p.file.to_bytes()).unwrap();
+        plist::to_writer_binary(&mut bytes, &record).unwrap();
+        std::fs::write(&path, &bytes).unwrap();
+        let fresh = About { os_version: Some("27.3".into()), ..About::default() };
+        remember_in(&dir, &p.udid, fresh.clone());
+        assert_eq!(std::fs::read(&path).unwrap(), bytes);
+        let (saved, unreadable) = pairings_in(&dir);
+        assert!(!unreadable);
+        assert_eq!(saved[0].about.product_type, before.product_type);
+        assert_eq!(saved[0].about.os_version, fresh.os_version);
+        std::fs::remove_file(&path).unwrap();
+        remember_in(&dir, &p.udid, before);
+        assert!(!path.exists(), "a reconnect must never recreate a forgotten pairing");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn metadata_write_failure_still_leaves_a_usable_pairing() {
+        let dir = std::env::temp_dir().join(format!("devicesteer-store-test-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(dir.join("phone.json")).unwrap();
+        let p = pairing_with([8; 16], "phone");
+        save_in(&dir, &p.udid, &p.file, &p.about).unwrap();
+        let new = pairing_with([6; 16], "phone");
+        save_in(&dir, &new.udid, &new.file, &new.about).unwrap();
+        let (saved, unreadable) = pairings_in(&dir);
+        assert!(!unreadable);
+        assert_eq!(saved.len(), 1);
+        assert_eq!(saved[0].file.alt_irk(), new.file.alt_irk());
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 2, "failed rename cleans up its temp file");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
     fn store_round_trip() {
         let dir = std::env::temp_dir().join(format!("devicesteer-store-test-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(&dir).unwrap();
@@ -624,7 +777,8 @@ mod tests {
         save_in(&dir, &p.udid, &p.file, &about).unwrap();
         assert!(save_in(&dir, "../x", &p.file, &about).is_err(), "UDIDs become file names");
         std::fs::write(dir.join("junk.plist"), b"not a plist").unwrap();
-        let back = pairings_in(&dir);
+        let (back, unreadable) = pairings_in(&dir);
+        assert!(unreadable);
         assert_eq!(back.len(), 1);
         assert_eq!(back[0].udid, p.udid);
         assert_eq!(back[0].file.alt_irk(), p.file.alt_irk());

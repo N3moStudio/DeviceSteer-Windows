@@ -106,7 +106,7 @@ impl Session {
             }) && let Ok(session) = Self::open_tunnel(device).await {
                 return Ok(session);
             }
-            if crate::remote::pairing(udid).is_some() {
+            if let Ok(Some(_)) = crate::remote::pairing(udid) {
                 let result = Self::open_remote(udid).await;
                 // open() would repeat the same remote search without a cable.
                 if result.is_ok() || !can_use_usb {
@@ -485,7 +485,7 @@ pub(crate) async fn pick_target(udid: Option<&str>) -> Result<Target> {
         if let Ok(d) = pick_device(mux, Some(u)) {
             return Ok(Target::Mux(d));
         }
-        if crate::remote::pairing(u).is_some() {
+        if crate::remote::pairing(u)?.is_some() {
             return Ok(Target::Remote(u.to_string()));
         }
         if let Some(e) = mux_err {
@@ -494,7 +494,7 @@ pub(crate) async fn pick_target(udid: Option<&str>) -> Result<Target> {
         bail!("device {u} is not connected (no usbmuxd connection and no Wi-Fi pairing). Run `devices` to see what is");
     }
 
-    let stored = crate::remote::pairings();
+    let (stored, unreadable) = crate::remote::pairings();
     let mut remote: Vec<String> = Vec::new();
     if !stored.is_empty() {
         let adverts = crate::remote::browse(crate::remote::BROWSE_WAIT).await.unwrap_or_default();
@@ -507,6 +507,8 @@ pub(crate) async fn pick_target(udid: Option<&str>) -> Result<Target> {
     all.sort();
     all.dedup();
     match all.len() {
+        0 if !stored.is_empty() => bail!("No saved iPhone answered. Wake and unlock it on the same Wi-Fi and retry."),
+        0 if unreadable => bail!(crate::remote::UNREADABLE),
         0 => match mux_err {
             Some(e) => Err(e),
             None => bail!(

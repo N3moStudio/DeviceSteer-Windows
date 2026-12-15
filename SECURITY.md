@@ -6,10 +6,14 @@ Never post the contents of `%LOCALAPPDATA%\local.devicesteer.viewer`. It can con
 
 Use GitHub's private vulnerability reporting feature if available. If it is unavailable, ask the maintainer for a private reporting channel without posting sensitive details publicly.
 
-## Dependency review for Preview 9
+The viewer stages a new Wi-Fi credential file before replacing the previous file. A regular reconnect only updates optional device details. Treat backups of the pairing folder as sensitive. The Bluetooth audio preference stores a local SHA-256 digest of the Windows device ID. You can clear it from the picker.
+
+The optional update check contacts the GitHub Releases API over HTTPS. Like any website, GitHub receives the connection's network address. The request includes no phone identifiers or pairing data. Checking on startup is disabled by default. The viewer only opens the fixed project releases page on request. It never installs code from a release response.
+
+## Dependency review for Preview 10
 
 The [pinned idevice update](https://github.com/jkcoxson/idevice/commit/49e95846aede47a819177fcd51fcfbf92f1087a1) brings in curve25519-dalek 5.1.0. This resolves [RUSTSEC-2026-0620](https://rustsec.org/advisories/RUSTSEC-2026-0620.html). A locally generated Preview 8 pairing record loaded in the updated library with the same identity and matching keys. Physical pairing and reconnect tests remain necessary.
 
-[RUSTSEC-2023-0071](https://rustsec.org/advisories/RUSTSEC-2023-0071.html) remains open for rsa 0.9.10, including in the ARM64 dependency check. The advisory describes timing leakage in RSA operations. Both pairing features in the pinned device library still require the 0.9 series. The advisory lists the 0.10 series as patched. The review did not establish exploitability in this viewer.
+[RUSTSEC-2023-0071](https://rustsec.org/advisories/RUSTSEC-2023-0071.html) remains open for rsa 0.9.10, including in the ARM64 dependency check. The advisory describes timing leakage in RSA operations. Both pairing features in the pinned device library still require the 0.9 series. The advisory lists the 0.10 series as patched. The pinned library uses RSA during USB certificate generation. The viewer's Wi-Fi verification path uses Ed25519 and X25519. Cargo rejected the 0.10 upgrade with the current dependency requirements. The review did not establish exploitability in this viewer.
 
 RustSec also lists chrono and ttf-parser as unmaintained. No advisories are suppressed. Repeat the lockfile check with `cargo audit` after installing cargo-audit. A dependency check does not certify the app, Windows drivers or the multimedia library.

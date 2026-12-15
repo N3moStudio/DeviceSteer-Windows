@@ -124,6 +124,7 @@ pub fn demo() -> Ui {
     };
     Ui {
         devices: vec![dev],
+        wifi_saved: vec![String::new()],
         aspect: 1320. / 2868.,
         ..Default::default()
     }
@@ -132,11 +133,37 @@ pub fn run() {
     let root = std::env::args().nth(1).unwrap_or_else(|| ".".to_string());
     let lang = Catalog::load("en");
     for kind in [
-        "ready", "live", "pair", "compact", "phone", "wide", "transfer", "offline", "refresh",
+        "ready",
+        "live",
+        "pair",
+        "compact",
+        "phone",
+        "wide",
+        "transfer",
+        "offline",
+        "refresh",
         "empty",
+        "waiting",
+        "unreadable",
+        "usb",
     ] {
         let mut ui = demo();
         let (w, h) = match kind {
+            "waiting" => {
+                ui.mode = Mode::Starting;
+                ui.waiting_wifi = true;
+                (365, 595)
+            }
+            "usb" => {
+                ui.devices[0].transports = vec![Transport::Usb];
+                (365, 595)
+            }
+            "unreadable" => {
+                ui.devices.clear();
+                ui.wifi_saved.clear();
+                ui.wifi_unreadable = true;
+                (365, 595)
+            }
             "pair" => {
                 ui.mode = Mode::Pair;
                 ui.devices.clear();

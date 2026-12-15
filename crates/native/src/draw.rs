@@ -40,6 +40,18 @@ impl Canvas {
             fonts: [normal, bold],
         }
     }
+    // GDI reads synchronously. Reuse the backing bytes only for the duration
+    // of an interactive resize, clearing every pixel before drawing again.
+    #[cfg(any(windows, test))]
+    pub fn resized(mut self, width: u32, height: u32, s: f32) -> Self {
+        let mut bytes = self.p.take();
+        bytes.resize(width as usize * height as usize * 4, 0);
+        self.p =
+            Pixmap::from_vec(bytes, tiny_skia::IntSize::from_wh(width, height).unwrap()).unwrap();
+        self.p.fill(color(BASE));
+        self.s = s;
+        self
+    }
     fn render(&mut self, path: &Path, c: u32, line: f32) {
         let mut p = Paint::default();
         p.set_color(color(c));

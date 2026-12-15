@@ -44,7 +44,7 @@ mod typing;
 pub use control::{Controller, Sent};
 pub use devices::{
     APPLE_DEVICES_STORE_URL, DeviceInfo, DeviceList, MIN_OS_MAJOR, Transport, UsbmuxdMissing, list_devices,
-    unsupported_reason, viewer_devices, wait_for_wifi,
+    unsupported_reason, viewer_devices, viewer_devices_after_setup, wait_for_wifi,
 };
 pub use display::{Display, DisplayPoller, Rotation};
 pub use remote::WifiUnanswered;

@@ -20,6 +20,8 @@ mod preferences;
 #[cfg(not(windows))]
 mod preview;
 mod ui;
+#[cfg(any(windows, test))]
+mod updates;
 #[cfg(windows)]
 mod video;
 #[cfg(not(windows))]
@@ -42,9 +44,51 @@ mod tests {
     use super::{draw::Canvas, layout::*, preview::demo, ui::*};
     use devicesteer_core::{Rotation, SetupStep};
     #[test]
+    fn refresh_preserves_selected_phone_and_prefers_new_pairing_even_on_usb() {
+        use devicesteer_core::{DeviceList, Transport};
+        let mut ui = demo();
+        ui.devices[0].udid = "first".into();
+        let list = || {
+            let mut old = demo().devices.remove(0);
+            old.udid = "first".into();
+            old.transports.clear();
+            let mut new = demo().devices.remove(0);
+            new.udid = "second".into();
+            new.transports = vec![Transport::Usb];
+            DeviceList {
+                devices: vec![new, old],
+                usbmuxd_missing: None,
+                wifi_saved: vec!["first".into(), "second".into()],
+                wifi_unreadable: false,
+            }
+        };
+        ui.found(list(), None);
+        assert!(ui.paired() && ui.offline() && ui.selected == 1);
+        ui.found(list(), Some("second".into()));
+        assert!(ui.paired() && !ui.offline() && ui.selected == 0);
+        let mut broken = list();
+        broken.wifi_saved.remove(1);
+        broken.wifi_unreadable = true;
+        ui.found(broken, None);
+        assert!(!ui.paired() && ui.wifi_unreadable);
+    }
+    #[test]
+    fn resizing_reuses_clean_pixels_without_carrying_swizzled_colors() {
+        let mut c = Canvas::new(410, 600, 1.);
+        let ptr = c.p.data().as_ptr();
+        c.p.data_mut().fill(71);
+        let c = c.resized(380, 595, 1.25);
+        assert_eq!(ptr, c.p.data().as_ptr());
+        assert_eq!(c.s, 1.25);
+        assert_eq!(c.p.data(), Canvas::new(380, 595, 1.25).p.data());
+        let c = c.resized(620, 610, 1.);
+        assert_eq!(c.p.data(), Canvas::new(620, 610, 1.).p.data());
+    }
+    #[test]
     fn only_the_selected_idle_saved_phone_can_become_ready() {
         let mut ui = demo();
         ui.devices[0].udid = "saved".into();
+        ui.wifi_saved = vec!["saved".into()];
         ui.devices[0].transports.clear();
         for mode in [
             Mode::Live,
@@ -62,6 +106,9 @@ mod tests {
         ui.private = None;
         assert!(!ui.nearby("different"));
         assert!(ui.offline());
+        ui.wifi_saved.clear();
+        assert!(!ui.nearby("saved"));
+        ui.wifi_saved.push("saved".into());
         assert!(ui.nearby("saved"));
         assert!(!ui.nearby("saved"));
         assert_eq!(ui.mode, Mode::Idle);
@@ -148,6 +195,36 @@ mod tests {
     }
 
     #[test]
+    fn saved_wait_offers_only_cancel_and_unreadable_offers_recovery() {
+        let mut ui = demo();
+        let mut c = Canvas::new(365, 595, 1.);
+        for code in [
+            "en", "de", "es", "fr", "it", "ja", "ko", "pt-BR", "zh-Hans", "zh-Hant",
+        ] {
+            let lang = Catalog::load(code);
+            assert_ne!(lang.t("p10.wait"), "—");
+            ui.mode = Mode::Starting;
+            ui.waiting_wifi = true;
+            let v = ui.render(&mut c, &lang);
+            assert!(v.targets.iter().any(|(_, a)| *a == Action::Cancel));
+            assert!(
+                v.targets
+                    .iter()
+                    .all(|(_, a)| !matches!(a, Action::View | Action::Pair))
+            );
+            ui.mode = Mode::Idle;
+            ui.waiting_wifi = false;
+            ui.devices.clear();
+            ui.wifi_saved.clear();
+            ui.wifi_unreadable = true;
+            let v = ui.render(&mut c, &lang);
+            assert!(v.targets.iter().any(|(_, a)| *a == Action::Refresh));
+            assert!(v.targets.iter().any(|(_, a)| *a == Action::Pair));
+            assert!(!v.targets.iter().any(|(_, a)| *a == Action::View));
+            ui = demo();
+        }
+    }
+    #[test]
     fn discovery_animation_stays_inside_the_reusable_patch() {
         let mut canvas = Canvas::new(148, 148, 1.);
         let bg = canvas.p.pixels()[0];
@@ -199,6 +276,18 @@ mod tests {
             assert_eq!(key_usage(0x60 + i), key_usage(0x30 + i));
         }
         assert_eq!(key_usage(0x6e), key_usage(0xbe));
+        for (key, usage) in [
+            (0x6a, 85),
+            (0x6b, 87),
+            (0x6d, 86),
+            (0x6f, 84),
+            (0x21, 75),
+            (0x22, 78),
+            (0x23, 77),
+            (0xe2, 100),
+        ] {
+            assert_eq!(key_usage(key), Some(usage));
+        }
     }
     #[test]
     fn phone_only_has_no_controls_or_screen_crop() {

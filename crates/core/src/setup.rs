@@ -603,6 +603,14 @@ pub fn forget_wifi(udid: &str) -> Result<bool> {
 ///
 /// Gives up after `wait` without a device, and after `wait` again while the code isn't entered.
 pub async fn pair_wifi(wait: Duration, progress: ProgressFn) -> Result<SetupStatus> {
+    let udid = pair_wifi_for_viewer(wait, progress).await?;
+    remote_status(&udid).await.context("Wi-Fi pairing saved. Retry checking the device after unlocking it")
+}
+
+/// Returns the device ID once the code was accepted and its pairing was saved.
+/// The viewer checks Developer Mode and the disk image separately, so slow discovery
+/// after pairing cannot turn a successful save into another code prompt.
+pub async fn pair_wifi_for_viewer(wait: Duration, progress: ProgressFn) -> Result<String> {
     let s = SetupStep::Trust;
     let p = progress.clone();
     let udid = crate::remote::pair(wait, move |e| match e {
@@ -620,7 +628,7 @@ pub async fn pair_wifi(wait: Duration, progress: ProgressFn) -> Result<SetupStat
     })
     .await?;
     report(&progress, s, false, "Paired over Wi-Fi");
-    remote_status(&udid).await
+    Ok(udid)
 }
 
 /// The setup state of a device reached through our Wi-Fi pairing, read through its tunnel:

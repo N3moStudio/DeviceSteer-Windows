@@ -175,6 +175,13 @@ pub struct DeviceList {
     /// [`UsbmuxdMissing`] says it. `devices` then holds only the Wi-Fi-paired devices that answer.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub usbmuxd_missing: Option<String>,
+    /// Valid local DeviceSteer pairings, independent of the currently available transports.
+    /// Do not expose offline phone identifiers in CLI output.
+    #[serde(skip)]
+    pub wifi_saved: Vec<String>,
+    /// At least one local pairing could not be read. Existing files are left in place.
+    #[serde(skip)]
+    pub wifi_unreadable: bool,
 }
 
 /// Every device usbmuxd lists, with what lockdown says about it, and every device paired over
@@ -189,9 +196,38 @@ pub async fn viewer_devices() -> Result<DeviceList> {
     discover(true).await
 }
 
+/// After explicit setup, check the next step for the selected phone. Ordinary
+/// refreshes never open a tunnel. Keep the saved row even if this check stalls.
+pub async fn viewer_devices_after_setup(udid: &str) -> Result<DeviceList> {
+    let mut list = viewer_devices().await?;
+    // USB devices have already been probed by list_mux_devices.
+    if list.wifi_saved.iter().any(|id| id == udid)
+        && let Some(phone) = list.devices.iter_mut().find(|d| d.udid == udid)
+        && !phone.transports.contains(&Transport::Usb)
+    {
+        check_saved_setup(phone, crate::setup::status(Some(udid)), std::time::Duration::from_secs(8)).await;
+    }
+    Ok(list)
+}
+
+async fn check_saved_setup(
+    phone: &mut DeviceInfo,
+    probe: impl Future<Output = Result<crate::SetupStatus>>,
+    wait: std::time::Duration,
+) {
+    if let Ok(Ok(status)) = tokio::time::timeout(wait, probe).await
+        && status.udid == phone.udid
+    {
+        phone.setup = status.step;
+        phone.unsupported = status.unsupported;
+        phone.transports = status.transports;
+        phone.error = None;
+    }
+}
+
 /// Listen only for a matching saved Wi-Fi pairing. This never opens a tunnel.
 pub async fn wait_for_wifi(udid: &str, wait: std::time::Duration) -> Result<bool> {
-    let Some(p) = crate::remote::pairing(udid) else {
+    let Some(p) = crate::remote::pairing(udid)? else {
         return Ok(false);
     };
     Ok(crate::remote::find(wait, &p).await?.is_some())
@@ -207,7 +243,7 @@ fn add_saved(list: &mut Vec<DeviceInfo>, saved: impl Iterator<Item = DeviceInfo>
 }
 
 async fn discover(viewer: bool) -> Result<DeviceList> {
-    let stored = crate::remote::pairings();
+    let (stored, wifi_unreadable) = crate::remote::pairings();
     // The network search runs while usbmuxd and lockdown are asked, and only when there is a
     // pairing it could find.
     let adverts = async {
@@ -226,7 +262,15 @@ async fn discover(viewer: bool) -> Result<DeviceList> {
                 .unwrap_or_default()
         }
     };
-    let (mut list, adverts) = tokio::join!(list_mux_devices(), adverts);
+    let mux = async {
+        if viewer && (!stored.is_empty() || wifi_unreadable) {
+            // A stalled Apple Devices probe must not hide saved Wi-Fi phones indefinitely.
+            tokio::time::timeout(STEP_TIMEOUT, list_mux_devices()).await?
+        } else {
+            list_mux_devices().await
+        }
+    };
+    let (mut list, adverts) = tokio::join!(mux, adverts);
     let (matched, _) = crate::remote::match_adverts(adverts, &stored);
     let mut usbmuxd_missing = None;
     if let Err(e) = &list {
@@ -236,7 +280,7 @@ async fn discover(viewer: bool) -> Result<DeviceList> {
         if let Some(m) = e.downcast_ref::<UsbmuxdMissing>() {
             usbmuxd_missing = Some(m.to_string());
             list = Ok(Vec::new());
-        } else if !matched.is_empty() || (viewer && !stored.is_empty()) {
+        } else if !matched.is_empty() || (viewer && (!stored.is_empty() || wifi_unreadable)) {
             list = Ok(Vec::new());
         }
     }
@@ -251,12 +295,15 @@ async fn discover(viewer: bool) -> Result<DeviceList> {
             None => list.push(remote_info(p)),
         }
     }
+    let wifi_saved = stored.iter().map(|p| p.udid.clone()).collect();
     if viewer {
         add_saved(&mut list, stored.into_iter().map(remote_info));
     }
     Ok(DeviceList {
         devices: list,
         usbmuxd_missing,
+        wifi_saved,
+        wifi_unreadable,
     })
 }
 
@@ -340,9 +387,8 @@ async fn list_mux_devices() -> Result<Vec<DeviceInfo>> {
 mod tests {
     use super::*;
 
-    #[test]
-    fn only_absent_saved_devices_are_listed_offline() {
-        let device = |id: &str| DeviceInfo {
+    fn device(id: &str) -> DeviceInfo {
+        DeviceInfo {
             udid: id.into(),
             transports: vec![Transport::Wifi],
             name: None,
@@ -354,7 +400,45 @@ mod tests {
             setup: None,
             unsupported: None,
             error: None,
-        };
+        }
+    }
+
+    #[tokio::test]
+    async fn setup_failure_does_not_discard_a_saved_phone() {
+        let mut phone = device("saved");
+        phone.transports.clear();
+        let failed = async { bail!("temporary connection failure") };
+        check_saved_setup(&mut phone, failed, STEP_TIMEOUT).await;
+        check_saved_setup(&mut phone, std::future::pending(), std::time::Duration::ZERO).await;
+        assert_eq!(phone.udid, "saved");
+        assert!(phone.transports.is_empty());
+        assert!(phone.setup.is_none() && phone.error.is_none());
+    }
+
+    #[tokio::test]
+    async fn setup_success_only_updates_the_selected_phone() {
+        let mut phone = device("saved");
+        phone.transports.clear();
+        let status = |udid: &str, step: SetupStep| std::future::ready(Ok(crate::SetupStatus {
+            udid: udid.to_owned(),
+            transports: vec![Transport::Wifi],
+            ready: false,
+            unsupported: None,
+            step: Some(step),
+            steps: Vec::new(),
+            next: String::new(),
+        }));
+        check_saved_setup(&mut phone, status("other", SetupStep::Trust), STEP_TIMEOUT).await;
+        assert!(phone.transports.is_empty() && phone.setup.is_none());
+        for step in [SetupStep::DeveloperMode, SetupStep::DiskImage] {
+            check_saved_setup(&mut phone, status("saved", step), STEP_TIMEOUT).await;
+            assert_eq!(phone.setup, Some(step));
+            assert_eq!(phone.transports, [Transport::Wifi]);
+        }
+    }
+
+    #[test]
+    fn only_absent_saved_devices_are_listed_offline() {
         let mut online = vec![device("usb"), device("wifi")];
         online[0].transports = vec![Transport::Usb];
         let saved = ["wifi", "late", "usb", "late"].map(device);

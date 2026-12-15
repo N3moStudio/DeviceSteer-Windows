@@ -10,6 +10,11 @@ pub(super) enum Tool {
     PhoneLink,
     Notices,
     Address,
+    HotspotAddress,
+    BluetoothSettings,
+    WifiSettings,
+    OutputMode(crate::preferences::Output),
+    RetryRoute,
     RemoteDesktop,
     TestSound,
     Mixer,
@@ -233,13 +238,7 @@ impl App {
                 !bt && (access || p.audio),
             )?;
             let label = if bt { "p6.disconnect" } else { "p6.bt" };
-            add(
-                m,
-                Bluetooth,
-                t(label),
-                bt,
-                !self.bt.pending() && (bt || access),
-            )?;
+            add(m, Bluetooth, t(label), bt, bt || access)?;
             let clipboard = root.sub(t("p4.clipboard"))?;
             add(
                 clipboard,
@@ -449,6 +448,29 @@ impl App {
             session: self.session_key(),
         })
     }
+    fn apply_output(&mut self, mode: crate::preferences::Output) {
+        use crate::preferences::Output;
+        if mode != Output::Phone && (self.ui.paused || self.ui.locked) {
+            return;
+        }
+        if mode == Output::Copy && !self.ui.live() {
+            return;
+        }
+        if mode != Output::Laptop {
+            bluetooth::disconnect(self);
+        }
+        let copying = self.prefs.audio || self.meter.is_some();
+        self.prefs.set_output(mode);
+        if self.ui.live() {
+            self.audio_tried = true;
+            if copying || mode == Output::Copy {
+                self.send(Input::Audio(mode == Output::Copy));
+            }
+            if mode == Output::Laptop {
+                bluetooth::reconnect(self);
+            }
+        }
+    }
     pub(super) fn run_tool(&mut self, tool: Tool) {
         use Tool::*;
         match tool {
@@ -473,9 +495,20 @@ impl App {
                     self.note(self.lang.t("p4.failed").into());
                 }
             }
-            Address => unsafe {
-                let _ = PostMessageW(Some(self.hwnd), ADDRESS, WPARAM(0), LPARAM(0));
+            Address | HotspotAddress => unsafe {
+                let is_hotspot = usize::from(matches!(tool, HotspotAddress));
+                let _ = PostMessageW(Some(self.hwnd), ADDRESS, WPARAM(is_hotspot), LPARAM(0));
             },
+            WifiSettings | BluetoothSettings => {
+                let uri = if matches!(tool, WifiSettings) {
+                    w!("ms-settings:network-wifi")
+                } else {
+                    w!("ms-settings:bluetooth")
+                };
+                if !sharing::shell(self.hwnd, uri) {
+                    self.note(self.lang.t("p4.failed").into());
+                }
+            }
             RemoteDesktop => {
                 if open_desktop().is_none() {
                     self.note(self.lang.t("p4.failed").to_owned());
@@ -494,6 +527,7 @@ impl App {
                     return;
                 }
                 let hwnd = self.hwnd.0 as usize;
+                self.tone_result = None;
                 self.testing_sound = std::thread::Builder::new()
                     .spawn(move || {
                         let ok = crate::audio::test_output().is_ok();
@@ -508,6 +542,7 @@ impl App {
                     })
                     .is_ok();
                 if !self.testing_sound {
+                    self.tone_result = Some(false);
                     self.note(self.lang.t("p5.output").into());
                 }
             }
@@ -516,8 +551,15 @@ impl App {
                     self.note(self.lang.t("p4.failed").into());
                 }
             }
+            Bluetooth if self.bt.enabled() => self.apply_output(crate::preferences::Output::Phone),
             Bluetooth => bluetooth::toggle(self),
-            Audio => self.send(Input::Audio(!self.prefs.audio)),
+            RetryRoute => bluetooth::reconnect(self),
+            OutputMode(mode) => self.apply_output(mode),
+            Audio => self.apply_output(if self.prefs.audio {
+                crate::preferences::Output::Phone
+            } else {
+                crate::preferences::Output::Copy
+            }),
             ControlCenter => self.send(Input::ControlCenter),
             Notifications => self.send(Input::Notifications),
             Spotlight => self.send(Input::Spotlight),

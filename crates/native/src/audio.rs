@@ -14,12 +14,13 @@ use tokio::{
 };
 
 // A snapshot when Tools opens avoids per-packet messages and idle UI timers.
-// Only two timestamps and the queue state are retained, never sample data.
+// Retain timestamps and queue state, never sample data.
 #[derive(Default)]
 struct Signal {
     latest: Option<Instant>,
     audible: Option<Instant>,
     queued: Option<Instant>,
+    retrying: bool,
 }
 #[derive(Default)]
 pub struct Meter(Mutex<Signal>);
@@ -30,10 +31,19 @@ impl Meter {
         s.latest = Some(now);
         if signal >= 0 {
             s.queued = Some(now);
+            s.retrying = false;
         }
         if signal > 0 {
             s.audible = Some(now);
         }
+    }
+    fn retrying(&self, now: Instant) {
+        // The old device's queued and audible timestamps are no longer valid.
+        *self.0.lock().unwrap_or_else(|e| e.into_inner()) = Signal {
+            latest: Some(now),
+            retrying: true,
+            ..Signal::default()
+        };
     }
     pub fn key(&self, now: Instant) -> &'static str {
         let s = self.0.lock().unwrap_or_else(|e| e.into_inner());
@@ -42,6 +52,8 @@ impl Meter {
         };
         if !recent(s.latest, 1600) {
             "p5.wait"
+        } else if s.retrying {
+            "p14.audioRetry"
         } else if !recent(s.queued, 1600) {
             "p5.busy"
         } else if recent(s.audible, 1100) {
@@ -49,6 +61,55 @@ impl Meter {
         } else {
             "p5.quiet"
         }
+    }
+}
+
+// WinMM can fail for several seconds while Windows changes outputs. Retry
+// from arriving packets so stopping playback never waits for a timer.
+#[derive(Default)]
+struct Recovery {
+    retry_at: Option<Instant>,
+    retries: u8,
+    accepted: u8,
+    full_since: Option<Instant>,
+}
+
+impl Recovery {
+    fn ready(&self, now: Instant) -> bool {
+        self.retry_at.is_none_or(|at| now >= at)
+    }
+
+    fn stalled(&mut self, signal: i32, now: Instant) -> bool {
+        if signal < 0 {
+            // A burst can fill all six 10 ms buffers. A quarter second with
+            // no released slot indicates a driver that stopped draining.
+            let start = *self.full_since.get_or_insert(now);
+            return now.saturating_duration_since(start) >= Duration::from_millis(250);
+        }
+        self.full_since = None;
+        if self.retries != 0 {
+            // A broken device may accept six blocks on every open and then
+            // stall again. Require evidence of draining before resetting.
+            self.accepted += 1;
+            if self.accepted >= 12 {
+                *self = Self::default();
+            }
+        }
+        false
+    }
+
+    fn retry(&mut self, now: Instant) -> bool {
+        // 100, 200, 400, 800 ms, then one second per retry. Limit repeated
+        // opens to 12 attempts (9.5 s of backoff) on a missing output.
+        if self.retries >= 12 {
+            return false;
+        }
+        let millis = (100u64 << self.retries).min(1_000);
+        self.retries += 1;
+        self.retry_at = Some(now + Duration::from_millis(millis));
+        self.accepted = 0;
+        self.full_since = None;
+        true
     }
 }
 
@@ -259,7 +320,7 @@ mod winmm {
         let mut player = Player::new()?;
         let mut stream = Stream::default();
         let mut errors = 0;
-        let mut retried = false;
+        let mut recovery = Recovery::default();
         while let Some(packet) = rx.blocking_recv() {
             if rx.is_closed() {
                 break;
@@ -267,6 +328,9 @@ mod winmm {
             let Some(data) = stream.next(&packet) else {
                 continue;
             };
+            if !recovery.ready(packet.at) {
+                continue;
+            }
             let lead = stream.lead();
             if player.lead != lead
                 && let Some(delay) = player.delay
@@ -277,24 +341,31 @@ mod winmm {
             // ds_audio_play copies the input and queues only DLL-owned samples.
             let status =
                 unsafe { (player.send)(player.ctx, data.as_ptr(), i32::try_from(data.len())?) };
-            if status > 0 {
-                // Retry the default output once after device removal or failure.
-                ensure!(!retried, "WinMM waveOut ({status})");
-                retried = true;
-                player = Player::new()?;
-                continue;
-            }
             if status < 0 {
                 errors += 1;
                 ensure!(errors < 10, "AAC-ELD ds_audio_play ({status})");
                 if errors == 5 {
                     player = Player::new()?;
                 }
-            } else {
-                errors = 0;
-                retried = false;
-                meter.record(unsafe { (player.signal)(player.ctx) }, Instant::now());
+                continue;
             }
+            errors = 0;
+            let now = Instant::now();
+            if status == 0 {
+                let signal = unsafe { (player.signal)(player.ctx) };
+                if !recovery.stalled(signal, now) {
+                    meter.record(signal, now);
+                    continue;
+                }
+            }
+            if !recovery.retry(now) {
+                ensure!(status != 0, "WinMM playback stalled");
+                anyhow::bail!("WinMM waveOut ({status})");
+            }
+            meter.retrying(now);
+            // Drop the stale output now. ds_audio_play opens the current
+            // Windows default lazily when a fresh packet can be delivered.
+            player = Player::new()?;
         }
         Ok(())
     }
@@ -322,6 +393,65 @@ mod tests {
         assert_eq!(meter.key(later(500)), "p5.playing");
         assert_eq!(meter.key(later(1200)), "p5.quiet");
         assert_eq!(meter.key(later(2000)), "p5.wait");
+    }
+
+    #[test]
+    fn reconnecting_clears_the_disconnected_speakers_signal() {
+        let meter = Meter::default();
+        let now = Instant::now();
+        meter.record(1, now);
+        meter.retrying(now);
+        meter.record(-1, now);
+        assert_eq!(meter.key(now), "p14.audioRetry");
+        meter.record(0, now);
+        assert_eq!(meter.key(now), "p5.quiet");
+        meter.retrying(now);
+        assert_eq!(meter.key(now + Duration::from_secs(2)), "p5.wait");
+    }
+
+    #[test]
+    fn unavailable_outputs_have_a_bounded_packet_driven_retry_budget() {
+        let mut r = Recovery::default();
+        let start = Instant::now();
+        let mut now = start;
+        assert!(r.ready(now));
+        for ms in [
+            100, 200, 400, 800, 1000, 1000, 1000, 1000, 1000, 1000, 1000, 1000,
+        ] {
+            assert!(r.retry(now));
+            now += Duration::from_millis(ms);
+            assert!(!r.ready(now - Duration::from_millis(1)));
+            assert!(r.ready(now));
+        }
+        assert_eq!(now.duration_since(start), Duration::from_millis(9500));
+        assert!(!r.retry(now));
+    }
+
+    #[test]
+    fn only_sustained_stalls_reopen_and_draining_restores_the_budget() {
+        let mut r = Recovery::default();
+        let now = Instant::now();
+        let at = |ms| now + Duration::from_millis(ms);
+        assert!(!r.stalled(-1, now));
+        assert!(!r.stalled(-1, at(50)));
+        assert!(!r.stalled(1, at(60)));
+        assert!(!r.stalled(-1, at(300)));
+        assert!(!r.stalled(-1, at(549)));
+        assert!(r.stalled(-1, at(550)));
+        assert!(r.retry(at(550)));
+        for i in 0..6 {
+            assert!(!r.stalled(0, at(650 + i * 10)));
+        }
+        assert!(!r.stalled(-1, at(710)));
+        assert!(r.stalled(-1, at(960)));
+        assert!(r.retry(at(960)));
+        assert!(!r.ready(at(1060)));
+        assert!(r.ready(at(1160)));
+        for i in 0..12 {
+            assert!(!r.stalled(1, at(1160 + i * 10)));
+        }
+        assert!(r.retry(at(1300)));
+        assert!(r.ready(at(1400)));
     }
 
     fn packet(seq: u16) -> MediaPacket {

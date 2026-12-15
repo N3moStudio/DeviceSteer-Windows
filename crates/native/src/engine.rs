@@ -211,30 +211,66 @@ impl Drop for Worker {
 struct Retries {
     used: u8,
     viewed: bool,
+    private_until: Option<Instant>,
 }
 
 impl Retries {
+    const OPEN_TIMEOUT: Duration = Duration::from_secs(32);
+
+    fn open_budget(&self) -> Duration {
+        self.private_until.map_or(Self::OPEN_TIMEOUT, |until| {
+            until.saturating_duration_since(Instant::now())
+        })
+    }
+
     /// Only time spent actually viewing can replenish retries. Slow tunnel or media setup
     /// must never turn an unreachable device into a permanent reconnect loop.
     fn after_failure(
         &mut self,
         elapsed: Duration,
         viewed_for: Option<Duration>,
+        private_error: Option<&anyhow::Error>,
     ) -> Option<Duration> {
+        use ds::ConnectionDiagnostic as D;
+        // An IP may now belong to another phone. Stop on identity, pairing
+        // or setup errors. Untyped media errors get only the ordinary retries.
+        let transient = match private_error.and_then(D::from_error) {
+            Some(
+                D::AddressFailed
+                | D::WifiUnreachable
+                | D::WifiReachTimeout
+                | D::WifiHandshakeTimeout
+                | D::WifiInterrupted
+                | D::WifiTunnelFailed
+                | D::WifiTunnelTimeout,
+            ) => true,
+            Some(_) => return None,
+            None => false,
+        };
         if let Some(viewed_for) = viewed_for {
             self.viewed = true;
+            self.private_until = private_error.map(|_| Instant::now() + Self::OPEN_TIMEOUT);
             if viewed_for >= Duration::from_secs(90) {
                 self.used = 0;
             }
         } else if elapsed >= Duration::from_secs(30) {
             return None;
         }
-        let limit = if self.viewed { 2 } else { 1 };
-        if self.used >= limit {
+        // Give a hotspot or VPN a little longer to rejoin after a live view.
+        // All attempts share one deadline and reverify the same host and ID.
+        let delay = match self.used {
+            0 => Duration::from_millis(900),
+            1 if self.viewed => Duration::from_millis(1800),
+            2 | 3 if transient && self.private_until.is_some() => {
+                Duration::from_secs(if self.used == 2 { 4 } else { 8 })
+            }
+            _ => return None,
+        };
+        if delay + Duration::from_secs(1) > self.open_budget() {
             return None;
         }
         self.used += 1;
-        Some(Duration::from_millis(900) * u32::from(self.used))
+        Some(delay)
     }
 }
 
@@ -352,10 +388,15 @@ async fn run(
             let record_once = restart_recording.take();
             let started = Instant::now();
             state.presented = None;
+            let budget = retries.open_budget();
             let opened = tokio::select! {
                 biased;
                 _ = &mut cancel => return Ok(()),
-                result = timeout(Duration::from_secs(32), async{
+                result = timeout(budget, async{
+                    // After sleep a zero timeout can still poll the future once.
+                    if budget.is_zero() {
+                        bail!(ds::ConnectionDiagnostic::ConnectionTimedOut);
+                    }
                     match (address, resume, returning.take()) {
                         (Some(ip), _, _) => Session::open_at(&id, ip).await,
                         (None, Some(route), answer) => resume_viewer(&id, route, answer).await,
@@ -426,12 +467,15 @@ async fn run(
             let delay = match &outcome {
                 Ok(End::Stop) => None,
                 Ok(End::RestartAndRecord { audio }) => {
+                    retries.private_until = None;
                     restart_recording = Some(*audio);
                     Some(Duration::ZERO)
                 }
-                Err(_) => {
-                    retries.after_failure(started.elapsed(), state.presented.map(|at| at.elapsed()))
-                }
+                Err(e) => retries.after_failure(
+                    started.elapsed(),
+                    state.presented.map(|at| at.elapsed()),
+                    address.map(|_| e),
+                ),
             };
             // Invalidate the old picture and input immediately, before waiting for teardown.
             if delay.is_some() {
@@ -1277,14 +1321,25 @@ mod tests {
 
     #[test]
     fn long_or_repeated_startup_failures_stop() {
-        let mut budget = Retries::default();
-        assert!(
-            budget
-                .after_failure(Duration::from_secs(92), None)
-                .is_none()
-        );
-        assert!(budget.after_failure(Duration::from_secs(3), None).is_some());
-        assert!(budget.after_failure(Duration::from_secs(3), None).is_none());
+        let private = anyhow::Error::new(ds::ConnectionDiagnostic::AddressFailed);
+        for error in [None, Some(&private)] {
+            let mut budget = Retries::default();
+            assert!(
+                budget
+                    .after_failure(Duration::from_secs(92), None, error)
+                    .is_none()
+            );
+            assert!(
+                budget
+                    .after_failure(Duration::from_secs(3), None, error)
+                    .is_some()
+            );
+            assert!(
+                budget
+                    .after_failure(Duration::from_secs(3), None, error)
+                    .is_none()
+            );
+        }
     }
 
     #[test]
@@ -1292,14 +1347,83 @@ mod tests {
         let mut budget = Retries::default();
         let failed = Duration::from_secs(100);
         let flash = Some(Duration::from_secs(1));
-        assert!(budget.after_failure(failed, flash).is_some());
-        assert!(budget.after_failure(failed, flash).is_some());
-        assert!(budget.after_failure(failed, flash).is_none());
+        assert!(budget.after_failure(failed, flash, None).is_some());
+        assert!(budget.after_failure(failed, flash, None).is_some());
+        assert!(budget.after_failure(failed, flash, None).is_none());
         assert!(
             budget
-                .after_failure(failed, Some(Duration::from_secs(91)))
+                .after_failure(failed, Some(Duration::from_secs(91)), None)
                 .is_some()
         );
+    }
+
+    #[test]
+    fn live_private_retries_share_a_deadline_and_require_transient_failures() {
+        use ds::ConnectionDiagnostic as D;
+        let mut budget = Retries::default();
+        let brief = Duration::from_secs(1);
+        let stream = anyhow::anyhow!("stream ended");
+        let address = anyhow::Error::new(D::AddressFailed);
+        let timeout = anyhow::Error::new(D::WifiReachTimeout);
+        for (attempt, (error, ms)) in [
+            (&stream, 900),
+            (&address, 1800),
+            (&timeout, 4000),
+            (&address, 8000),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            assert_eq!(
+                budget.after_failure(brief, (attempt == 0).then_some(brief), Some(error)),
+                Some(Duration::from_millis(ms))
+            );
+        }
+        assert!(budget.after_failure(brief, None, Some(&address)).is_none());
+        assert!(
+            budget
+                .after_failure(brief, Some(brief), Some(&stream))
+                .is_none()
+        );
+
+        let long = Duration::from_secs(91);
+        assert!(
+            budget
+                .after_failure(long, Some(long), Some(&stream))
+                .is_some()
+        );
+        let until = budget.private_until.unwrap();
+        assert!(budget.after_failure(brief, None, Some(&address)).is_some());
+        assert_eq!(budget.private_until, Some(until));
+        assert!(budget.after_failure(brief, None, Some(&stream)).is_none());
+        budget.private_until = Some(Instant::now() + Duration::from_secs(3));
+        assert!(budget.after_failure(brief, None, Some(&timeout)).is_none());
+        assert!(budget.open_budget() <= Duration::from_secs(3));
+        budget.private_until = Some(Instant::now());
+        assert!(budget.open_budget().is_zero());
+    }
+
+    #[test]
+    fn private_reconnect_stops_immediately_on_unverified_or_wrong_phone() {
+        use ds::ConnectionDiagnostic as D;
+        for reason in [
+            D::NoPairing,
+            D::PairingUnreadable,
+            D::PairingRejected,
+            D::IdentityMismatch,
+            D::UnsupportedOs,
+            D::SetupRequired,
+        ] {
+            let failure = anyhow::Error::new(reason).context("opening private route");
+            let brief = Duration::from_secs(1);
+            let mut budget = Retries::default();
+            assert!(budget.after_failure(brief, None, Some(&failure)).is_none());
+            assert!(
+                budget
+                    .after_failure(brief, Some(brief), Some(&failure))
+                    .is_none()
+            );
+        }
     }
 
     #[test]

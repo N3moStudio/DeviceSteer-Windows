@@ -1,6 +1,13 @@
-# Preview 13 verification
+# Preview 14 verification
 
 Local testing used Linux x86-64, a Windows x64 build under Wine, and Windows cross-compilers. No physical iPhone or Windows laptop was attached. See [GitHub Actions](https://github.com/N3moStudio/DeviceSteer-Windows/actions) for the native Windows jobs for each commit.
+
+## Preview 14 changes
+
+- The audio preference migrates earlier copies to Laptop. Tests cover selecting Both explicitly, independent MP4 recording, storing separate phone choices, rejecting an unbound or different Bluetooth target, bounded retries, cancellation, expired callbacks, pairing changes, and speaker setup during minimize or lock.
+- A Windows x64 test under Wine used the decoder and a simulated audio driver. Output removal, short and persistent outages, a full queue during silence and disabling playback during recovery were exercised. The app drops stale audio on recovery. The simulator cannot verify a real Bluetooth connection or where iOS plays media.
+- Synthetic adapter snapshots cover connected Wi-Fi, ambiguous gateways, disconnected or malformed adapters, mismatched subnets and a gateway matching a local address. The dialog test checks the suggested address and the empty fallback. Connection tests bound private reconnect time, reject a different phone and stop retrying after failed verification. No hotspot or VPN hardware was connected.
+- A repeat of the isolated memory experiment below reported 5.85 MiB less peak resident memory for NV12 and 11.74 MiB less for P010. The full viewer still needs a Windows hardware comparison.
 
 ## Preview 13 changes
 
@@ -63,20 +70,20 @@ Motion time runs from the first movement to the last scheduled movement. It excl
 
 | Check | Result |
 | --- | --- |
-| Linux Rust tests | 146 core and 117 viewer tests passed |
-| Windows x64 under Wine | 146 core and 131 viewer tests passed |
+| Linux Rust tests | 146 core and 122 viewer tests passed |
+| Windows x64 under Wine | 146 core and 146 viewer tests passed |
 | ARM64 Windows Clippy | Passed for all targets with warnings denied |
 | Synthetic HEVC | 60 frames passed with 8-bit and 10-bit input, cropping, scaling, flush and buffer guards |
 | Windows x64 decoder DLL under Wine | With software decoding, Direct GPU display returned unavailable. The same 1320 × 2868 visible frame rendered successfully into memory. |
 | AAC-ELD | Left, right and silent fixtures passed |
 | Pairing compatibility | A synthetic pairing serialized by the Preview 8 library was read by the updated library. Its identifier, public key, corresponding signing key and discovery identity matched. |
-| Offline layouts | The renderer generated 13 viewer screens and five settings views. Minimum-size button tests cover all ten locales. Native menus require Windows. |
+| Offline layouts | The renderer generated 13 viewer screens and seven settings views. Minimum-size button tests cover all ten locales. Native menus require Windows. |
 | Dependency audit | [One unresolved advisory](../SECURITY.md) across 252 lockfile entries. No advisories suppressed. |
 | Publication checks | actionlint passed. Gitleaks found no known secret patterns in the source directory. |
 
 ## Checks to repeat on hardware
 
-1. Install over Preview 12 and verify the selected device and settings survive. Follow the [installer checklist](../installer/README.md) for uninstall tests.
+1. Install over Preview 13 and verify the selected device and settings survive. Follow the [installer checklist](../installer/README.md) for uninstall tests.
 2. In Settings on an unlocked phone, scroll one notch, reverse several times and make a slow two-finger drag. Check for accidental taps, missed movements and motion after release. Repeat over USB and Wi-Fi. In Photos, hold Ctrl and rotate the wheel for a second, then switch away and check that zoom stops.
 3. Use [the measurement procedure](../BUILDING.md#measure-the-viewer-on-windows) for the same static, scrolling, resizing and minimized cases. Compare the default path and **Direct GPU display** at the same resolution. Check the codec label, colors, rotation, rounded corners, keyboard focus and a static screen immediately after restoring.
 4. Wake a saved phone after more than a minute and confirm discovery leaves the viewer idle. Choose Reconnect while the phone is asleep, then unlock it on the same Wi-Fi. Verify that viewing starts without a new code. Repeat with Cancel and confirm viewing stays off.
@@ -88,6 +95,8 @@ Motion time runs from the first movement to the last scheduled movement. It excl
 9. During a live session try Full, Fit and Full again at a fixed window size while scrolling. Compare working set and FPS in the Performance tab. Try Smooth, then resize and move to another display. Confirm the entire screen remains visible and a Calculator tap lands correctly.
 10. With both transports ready and USB active, disconnect the cable. Confirm the same phone returns over Wi-Fi, check the transport label and verify that any recording and clipboard sharing stay stopped. Repeat with switching off. Verify that a different phone cannot take over the session.
 11. Hover over the phone-only grip, restore the viewer, set a shortcut, then minimize to the tray and restore. Repeat after an Explorer restart.
+12. Choose the paired iPhone in **F2 → Audio**. Verify the selected media destination on the phone, reconnect the viewer and check that no extra copy plays. Test with the phone out of range, then return and explicitly retry. Switch to iPhone to confirm the viewer releases its receiver. In Both mode, unplug the active audio output and check recovery.
+13. With a saved pairing, join the nearby phone's hotspot. Refresh first. Check the suggested address under Hotspot help against Windows network properties. Cancel first, then test with your own phone and verify Calculator taps. Repeat with Bluetooth audio enabled. Record whether the phone offered developer services on that network.
 
 Direct GPU display is experimental and disabled by default. The software fallback check does not exercise a hardware swap chain. No end-to-end CPU, memory, battery, input latency or audio routing improvement has been measured on a Snapdragon laptop.
 

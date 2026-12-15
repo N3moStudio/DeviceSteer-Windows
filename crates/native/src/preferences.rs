@@ -14,6 +14,7 @@ pub struct Preferences {
     pub auto: bool,
     pub stop_minimized: bool,
     pub audio: bool,
+    pub laptop: bool,
     pub record_audio: bool,
     pub tune_gpu: bool,
     pub processor: bool,
@@ -29,7 +30,36 @@ pub struct Preferences {
     pub hidden: bool,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Output {
+    Laptop,
+    Phone,
+    Copy,
+}
+impl Output {
+    fn name(self) -> &'static str {
+        match self {
+            Self::Laptop => "laptop",
+            Self::Phone => "phone",
+            Self::Copy => "copy",
+        }
+    }
+}
 impl Preferences {
+    pub fn output(&self) -> Output {
+        if self.audio {
+            Output::Copy
+        } else if self.laptop {
+            Output::Laptop
+        } else {
+            Output::Phone
+        }
+    }
+    #[cfg(any(windows, test))]
+    pub fn set_output(&mut self, mode: Output) {
+        self.audio = mode == Output::Copy;
+        self.laptop = mode == Output::Laptop;
+    }
     pub fn read(v: &Value) -> Self {
         let flag = |k: &str| v[k].as_bool().unwrap_or(false);
         Self {
@@ -42,7 +72,10 @@ impl Preferences {
             shortcuts: Shortcuts::read(&v["shortcuts"]),
             auto: flag("auto_record"),
             stop_minimized: flag("stop_minimized"),
-            audio: flag("mirror_audio"),
+            // Old mirror_audio enabled a second copy. Never silently revive
+            // duplication when updating to the new media routing controls.
+            audio: v["speaker_mode"] == "copy",
+            laptop: !matches!(v["speaker_mode"].as_str(), Some("phone" | "copy")),
             record_audio: flag("record_audio"),
             tune_gpu: v["tune_gpu"].as_bool().unwrap_or(true),
             processor: flag("processor"),
@@ -80,7 +113,7 @@ impl Preferences {
         }
     }
     pub fn write(&self, window: Value) -> Value {
-        json!({"window":window, "stop_minimized":self.stop_minimized, "wifi":self.wifi, "auto_record":self.auto, "mirror_audio":self.audio,
+        json!({"window":window, "stop_minimized":self.stop_minimized, "wifi":self.wifi, "auto_record":self.auto, "speaker_mode":self.output().name(),
             "fit_window":self.fit,"smooth":self.smooth,"battery_cap":self.battery_cap,"failover":self.failover,
             "tray":self.tray,"shortcuts":self.shortcuts.write(),"record_audio":self.record_audio,"tune_gpu":self.tune_gpu,
             "processor":self.processor,"direct_gpu":self.direct,"stats":self.stats,"side":self.side,"hidden":self.hidden,
@@ -101,13 +134,30 @@ mod tests {
     }
     #[test]
     fn soundtracks_are_independent_of_speakers_and_tuning_is_reversible() {
-        let mut p = Preferences::read(&json!({"mirror_audio":true,"auto_record":true}));
+        let mut p = Preferences::read(&json!({"speaker_mode":"copy","auto_record":true}));
         assert!(p.tune_gpu && p.audio && !p.record_audio);
         p.record_audio = true;
         p.audio = false;
         p.tune_gpu = false;
         let p = Preferences::read(&p.write(Value::Null));
         assert!(p.record_audio && !p.audio && !p.tune_gpu);
+    }
+    #[test]
+    fn migration_and_mode_changes_never_silently_start_duplication() {
+        for old in [
+            json!({"mirror_audio":true}),
+            json!({"speaker_mode":"broken"}),
+            Value::Null,
+        ] {
+            let mut p = Preferences::read(&old);
+            assert_eq!(p.output(), Output::Laptop);
+            for mode in [Output::Copy, Output::Phone, Output::Laptop] {
+                p.set_output(mode);
+                assert!(!p.laptop || !p.audio);
+                assert_eq!(Preferences::read(&p.write(Value::Null)).output(), mode);
+                assert!(!p.record_audio);
+            }
+        }
     }
     #[test]
     fn duplicate_audio_requires_a_new_opt_in() {
@@ -223,11 +273,12 @@ impl Preferences {
 }
 
 // Keep profiles separate from the copyable preferences used by the worker.
-// Store only display, control and connection choices. Global privacy choices
-// (recording, sound and clipboard), updates, window layout and shortcuts never
+// Store only display, control, output and connection choices. Global preferences
+// (recording and clipboard), updates, window layout and shortcuts never
 // change silently as discovery changes the selected iPhone.
 const PHONE_KEYS: &[&str] = &[
     "wifi",
+    "speaker_mode",
     "failover",
     "edge",
     "sizeChosen",
@@ -251,6 +302,7 @@ fn phone_values(v: &Value) -> Value {
         let x = &v[*k];
         if x.is_boolean()
             || x.is_u64()
+            || (*k == "speaker_mode" && matches!(x.as_str(), Some("phone" | "laptop" | "copy")))
             || (*k == "decoder" && matches!(x.as_str(), Some("cpu" | "auto" | "windows")))
         {
             values[*k] = x.clone();
@@ -357,11 +409,14 @@ mod profile_tests {
         let old = json!({"edge":1440,"fps":30});
         let mut profiles = Profiles::load(&old);
         let mut p = profiles.select(Some("phone-identifier-A"), Preferences::read(&old));
+        p.set_output(Output::Copy);
         p.fps = 60;
         p.wheel.speed = 5;
         p.wifi = false;
         p.tray = true;
         p = profiles.select(Some("phone-identifier-B"), p);
+        assert_eq!(p.output(), Output::Laptop);
+        p.set_output(Output::Phone);
         assert!(p.wifi && p.tray && p.fps == 30 && p.wheel.speed == 3);
         p.auto = true;
         p.fit = true;
@@ -370,8 +425,10 @@ mod profile_tests {
         saved["phones"][Profiles::id("phone-identifier-A")]["auto_record"] = json!(false);
         let mut next = Profiles::load(&saved);
         let a = next.select(Some("phone-identifier-A"), Preferences::read(&saved));
+        assert_eq!(a.output(), Output::Copy);
         assert!(a.auto && !a.wifi && a.fps == 60 && a.wheel.speed == 5 && !a.fit);
         let b = next.select(Some("phone-identifier-B"), a);
+        assert_eq!(b.output(), Output::Phone);
         assert!(b.fit && b.fps == 30 && b.wifi && b.auto);
         assert_eq!(saved["window"]["h"], 123);
     }

@@ -19,6 +19,7 @@ png = "0.18"
 windows-collections = "0.3.2"
 windows-numerics = "0.3"
 windows = { version="0.62.2", features = [
+ "Win32_NetworkManagement_IpHelper","Win32_NetworkManagement_Ndis","Win32_Networking_WinSock",
  "Win32_System_Power","Win32_Storage_FileSystem","Storage","Media_Audio","Devices_Enumeration","ApplicationModel_DataTransfer","Win32_System_Ole","Win32_UI_Shell_Common",
  "Foundation","Media_Core","Media_Playback","Media_MediaProperties","Storage_Streams",
  "System","UI_Composition_Desktop","Win32_System_WinRT_Composition","Win32_System_LibraryLoader",

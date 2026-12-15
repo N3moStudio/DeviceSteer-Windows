@@ -1,19 +1,19 @@
-# DeviceSteer Native · Preview 13 · Windows 11 ARM64 and x64
+# DeviceSteer Native · Preview 14 · Windows 11 ARM64 and x64
 
 ## Install or update
 
 Close all copies of DeviceSteer. Choose one package. The viewer can reuse your existing DeviceSteer Wi-Fi pairing on the same Windows account.
 
-- **ARM64 setup for Windows on Arm** — Run `DeviceSteer-Preview13-Setup-ARM64.exe`, then open DeviceSteer from Start.
-- **x64 setup for Intel and AMD** — Run `DeviceSteer-Preview13-Setup-x64.exe`.
+- **ARM64 setup for Windows on Arm** — Run `DeviceSteer-Preview14-Setup-ARM64.exe`, then open DeviceSteer from Start.
+- **x64 setup for Intel and AMD** — Run `DeviceSteer-Preview14-Setup-x64.exe`.
 
   Both installers update the app for your Windows account in
   `%LOCALAPPDATA%\Programs\DeviceSteer`. For future updates, close the app and run the new Setup.
-- **Portable ZIP** — Use Extract All on `DeviceSteer-Preview13-ARM64.zip` in a new folder on ARM64.
-  Use `DeviceSteer-Preview13-x64.zip` on an Intel or AMD PC.
+- **Portable ZIP** — Use Extract All on `DeviceSteer-Preview14-ARM64.zip` in a new folder on ARM64.
+  Use `DeviceSteer-Preview14-x64.zip` on an Intel or AMD PC.
   Run `devicesteer-native.exe` with its matching `DeviceSteerHEVC.dll` beside it.
 
-Check that the title says Preview 13. This prototype is unsigned. Keep Windows protections enabled.
+Check that the title says Preview 14. This prototype is unsigned. Keep Windows protections enabled.
 
 **F2 → All tools → Updates → Check for updates** asks GitHub for the latest published release and
 looks for a newer preview installer for this build's architecture. **Check GitHub on startup**
@@ -182,49 +182,53 @@ iPhone's own notification list on the live screen.
 
 ## Choose an audio output
 
-**iPhone only** is the default on a fresh installation. Leave both PC playback options off.
+**F2 → Audio → Laptop** is the default media preference, including when upgrading from
+the older duplicate speaker switch. This uses the laptop as a nearby Bluetooth receiver.
+The picture can still travel over USB or Wi-Fi. Keep Bluetooth on for both devices.
 
-**PC as the media speaker (experimental)** uses Windows Bluetooth audio reception.
-The screen still uses USB or Wi-Fi. Pair the iPhone with Windows under **Settings →
-Bluetooth & devices**. While viewing, choose **F2 → All tools → Use PC as Bluetooth speaker…**.
-Select the paired iPhone by name. If necessary, choose your PC in the iPhone
-Control Center media output picker. Play a local video with the volume low.
+1. Choose **Bluetooth settings** on the Audio tab. Pair your iPhone in Windows and
+   confirm the pairing on the iPhone. This is separate from DeviceSteer Wi-Fi pairing.
+2. Start viewing the unlocked phone. Open **F2 → Audio → Choose iPhone…** and select
+   your iPhone. Select the correct phone even if two have similar names. Older versions
+   remembered a picker position only, so choose once again after upgrading.
+3. Play a local video at low volume. If you hear the phone, open iPhone **Control Center**,
+   tap the playback destination icon on the media card, and select your PC. A connected
+   Windows receiver cannot confirm which speaker iOS selected.
+4. On later connections, Laptop mode tries the last successful Bluetooth device only
+   when its saved fingerprint and the mirrored iPhone fingerprint both match. A missing
+   device or timeout gets one automatic retry. Use **Retry saved iPhone** for another
+   attempt or **Choose iPhone…** if pairing changed. After an established link closes,
+   the viewer leaves the choice to you so it will not take audio back from headphones.
 
-Once the Bluetooth connection opens, the viewer turns off duplicate audio.
-The last successful device appears first as **Preferred** in the picker. DeviceSteer stores
-a local fingerprint of its Windows ID. Choose **Forget preferred audio device** to clear it.
-You still choose when to connect.
-If it fails to open, the existing audio setting stays in effect. **F2 → All tools → Audio check**
-shows a connected Bluetooth receiver. Confirm the media output on the iPhone too.
-Use **F2 → All tools → Disconnect
-Bluetooth audio** to release the receiver. Ending the session also releases it.
-This route depends on Windows Bluetooth support and iOS output selection and can
-add delay. Calls, alerts and some apps can use a different route. If the device
-is missing, try the Bluetooth settings shortcut. The receiver is never started
-automatically. [Microsoft Bluetooth audio receiver documentation](https://learn.microsoft.com/en-us/windows/uwp/audio-video-camera/enable-remote-audio-playback).
+Choose **iPhone** to close the viewer’s receiver and stop copying sound on Windows.
+To forget a selection, disconnect the receiver and use **Choose iPhone… → Forget
+preferred audio device**. Ending the session also releases the receiver. DeviceSteer
+does not change iPhone volume. Keep the phone nearby. Calls, alerts and some apps may
+use a different destination. Bluetooth can add latency. See [Apple’s output guide](https://support.apple.com/guide/iphone/play-audio-iphone-a-bluetooth-accessory-iph01b6ea9a3/ios)
+and [Microsoft’s Bluetooth receiver documentation](https://learn.microsoft.com/en-us/windows/apps/develop/media-playback/enable-remote-audio-playback).
 
-**Both speakers** uses the existing mirroring stream. **Also play audio on PC** was
-called **Play iPhone audio on PC** in Preview 5. It adds a copy through Windows and
-cannot silence the iPhone speaker. Turn it off if you hear an echo. The audio check
-below diagnoses this copy and the PC output, independent of Bluetooth.
+**Both** requests a second audio copy over the existing video connection. The phone
+may remain audible. This mode is optional and can produce an echo. A Bluetooth
+failure never turns it on automatically. Speaker preferences are separate from MP4 sound.
 
 ## Check sound
 
-1. Start with the PC volume low. Choose **F2 → All tools → Audio check → Test speakers**.
-   A short tone tests the Windows playback path even without a phone.
-   **Test tone sent** means Windows accepted playback. If you hear nothing, check
-   the output device and mute state under **Audio check → Open volume mixer**.
-2. While live, enable **F2 → Recording → Also play iPhone audio on PC**. Play a video with speech
-   that you recorded yourself. In Photos, make sure the speaker icon is unmuted.
-3. Reopen **F2 → All tools → Audio check** during playback for a fresh status. The status is
-   sampled when the menu opens and appears only when audio streaming is enabled.
+1. Start with the PC volume low. Choose **F2 → Audio → Test speakers**. Windows plays
+   a short tone even without a phone. If you hear nothing, check **Volume mixer**.
+2. To test a copy specifically, choose **Both** while live. Play a local video in Photos
+   with sound enabled. Return to **Laptop** afterward for Bluetooth output.
+3. Watch **F2 → Audio** or reopen **F2 → All tools → Audio check** for a fresh reading.
+   If the Windows output fails or stalls, the copy can reopen the default device while
+   new packets arrive. Automatic retries back off for about ten seconds. Select
+   **Restart PC sound** after changing the default device or if the retries finish.
 
 | Status | What to check |
 | --- | --- |
 | Waiting for iPhone audio | No recent decoded frames. Try reconnecting after closing calls and the Camera app, then compare USB with Wi-Fi. |
 | iPhone is sending silence | Check that the video has sound. Try a different clip or app. |
 | iPhone sound sent to Windows | Windows accepted audio samples. Check DeviceSteer in the Windows volume mixer, headphones and speaker choice. |
-| Windows audio queue full | Turn playback off and back on after choosing a working output. |
+| Reconnecting to Windows audio… | Check that the intended output is available. Only fresh audio is played after recovery. |
+| Windows audio queue full | Choose a working output and select Restart PC sound. |
 | iPhone audio unavailable | The session did not offer audio or the decoder or driver failed. Check the speaker test, matching DLL and connection. |
 
 PC playback starts with a short audio buffer and adjusts its target between 10 and 30 ms
@@ -337,16 +341,16 @@ system HEVC support and disables the preview size and frame rate options.
 - **F9** sends a short Sleep / Wake press. Locking can interrupt control and lock detection
   can fail. Unlock on the physical iPhone and reconnect if needed. **Dim iPhone screen**
   changes brightness only. Restoration is approximate, so check brightness afterward.
-- **Away from home** — USB works alongside cellular data. Try Personal Hotspot if the router is unavailable.
+- **Away from home** — USB works alongside cellular data. For a nearby phone without a router, see **F2 → Connection → Hotspot help**. Join the iPhone hotspot before choosing **Review gateway**. Verify it belongs to your phone before pressing Connect. A hotspot may only share internet access.
   The **Connect by private IP (experimental)** command checks one previously paired phone
   on a private network. A phone alone on cellular may not answer. For tests with a home VPN,
   a hotspot or a second PC, read [CONNECTIVITY.md](CONNECTIVITY.md).
 
-Display, scrolling and connection choices are remembered separately for each iPhone.
-Sound, automatic recording, keyboard shortcuts and window preferences apply across phones.
+Display, speaker mode, scrolling and connection choices are remembered separately for each iPhone.
+Recording choices, keyboard shortcuts and window preferences apply across phones.
 Settings are in `%LOCALAPPDATA%\local.devicesteer.viewer\preview-settings.json`. Keep this
 folder private because it also holds pairing data. Uninstalling via Windows Settings →
 Apps → Installed apps leaves settings, pairings and captures in place.
 
-See `DeviceSteer-Preview13-Source.zip` for source and build scripts and `Licenses\FFmpeg.txt`
+See `DeviceSteer-Preview14-Source.zip` for source and build scripts and `Licenses\FFmpeg.txt`
 for library licensing and rebuild instructions.

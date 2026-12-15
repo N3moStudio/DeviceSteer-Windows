@@ -10,6 +10,7 @@ thread_local! {
     static HANDLE:Cell<Option<HWND>>=const {Cell::new(None)};
     static VISIBLE:Cell<bool>=const {Cell::new(false)};
     static TRACK:Cell<bool>=const {Cell::new(false)};
+    static SIGNAL:Cell<Option<&'static str>>=const {Cell::new(None)};
     static STATE:RefCell<State>=RefCell::new(State::default());
 }
 #[derive(Default)]
@@ -28,7 +29,22 @@ impl State {
         Panel {
             ui: &app.ui,
             prefs: app.preferences(),
-            bluetooth: app.bt.enabled(),
+            speaker: crate::settings::SpeakerState {
+                connected: app.bt.active(),
+                no_saved: app.bt.needs_setup(),
+                pending: app.bt.pending(),
+                testing: app.testing_sound,
+                test_result: app.tone_result,
+                message: if app.prefs.audio {
+                    app.meter
+                        .as_ref()
+                        .map_or("PC copy unavailable. Try Restart PC sound.", |m| {
+                            app.lang.t(m.key(Instant::now()))
+                        })
+                } else {
+                    app.bt.description()
+                },
+            },
             page: self.page,
             focus: self.focus,
             chart: &self.chart,
@@ -83,7 +99,23 @@ fn read_app(f: impl FnOnce(&App)) {
 fn sample() {
     read_app(|a| STATE.with_borrow_mut(|s| s.sample(a)));
 }
+fn watch_copy(hwnd: HWND, key: Option<&'static str>) {
+    let old = SIGNAL.replace(key);
+    if old.is_some() == key.is_some() {
+        return;
+    }
+    unsafe {
+        if key.is_some() {
+            SetTimer(Some(hwnd), 2, 1000, None);
+        } else {
+            let _ = KillTimer(Some(hwnd), 2);
+        }
+    }
+}
 fn sync_timer(hwnd: HWND) {
+    if !VISIBLE.get() || STATE.with_borrow(|s| s.page != Page::Audio) {
+        watch_copy(hwnd, None);
+    }
     let on = VISIBLE.get() && STATE.with_borrow(|s| s.page == Page::Performance);
     if TRACK.replace(on) == on {
         return;
@@ -190,6 +222,11 @@ pub(super) fn open(owner: HWND) -> Result<()> {
     Ok(())
 }
 fn execute(hwnd: HWND, id: Choice) {
+    let id = match id {
+        Choice::ShowAudio => Choice::Tab(Page::Audio),
+        Choice::ShowConnection => Choice::Tab(Page::Connection),
+        other => other,
+    };
     if let Choice::Tab(page) = id {
         STATE.with_borrow_mut(|s| {
             s.page = page;
@@ -214,7 +251,7 @@ fn execute(hwnd: HWND, id: Choice) {
         }
         use Choice::*;
         let tool = match id {
-            Tab(_) => return,
+            Tab(_) | ShowAudio | ShowConnection => return,
             Tools => {
                 close = true;
                 unsafe {
@@ -241,7 +278,19 @@ fn execute(hwnd: HWND, id: Choice) {
             Stats => Tool::Stats,
             Auto => Tool::Auto,
             Soundtrack => Tool::RecordAudio,
-            Speakers => Tool::Audio,
+            Route(mode) => Tool::OutputMode(mode),
+            RestartCopy => Tool::OutputMode(crate::preferences::Output::Copy),
+            ReleaseReceiver => Tool::OutputMode(crate::preferences::Output::Phone),
+            ChoosePhone => Tool::Bluetooth,
+            RetryRoute => Tool::RetryRoute,
+            SpeakerTest => Tool::TestSound,
+            BluetoothSettings => Tool::BluetoothSettings,
+            WifiSettings => Tool::WifiSettings,
+            Mixer => Tool::Mixer,
+            HotspotAddress => {
+                close = true;
+                Tool::HotspotAddress
+            }
             RestartAndRecord => {
                 a.send(Input::RestartAndRecord {
                     audio: a.prefs.record_audio,
@@ -305,6 +354,13 @@ unsafe extern "system" fn procedure(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM
                 refresh();
                 return LRESULT(0);
             }
+            WM_TIMER if wp.0 == 2 && SIGNAL.get().is_some() => {
+                read_app(|a| {
+                    if SIGNAL.get() != a.meter.as_ref().map(|m| m.key(Instant::now())) {
+                        refresh();
+                    }
+                });
+            }
             WM_TIMER if wp.0 == 1 && watching() => {
                 sample();
                 refresh();
@@ -321,6 +377,12 @@ unsafe extern "system" fn procedure(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM
                                 s.down = None;
                                 s.focus = None;
                             }
+                            let key = if s.page == Page::Audio && VISIBLE.get() && a.prefs.audio {
+                                a.meter.as_ref().map(|m| m.key(Instant::now()))
+                            } else {
+                                None
+                            };
+                            watch_copy(hwnd, key);
                             s.targets = s.panel(a).paint(&mut c);
                             s.session = Some(a.session_key());
                         })
@@ -429,8 +491,11 @@ mod tests {
             assert!(watching());
             execute(hwnd, Choice::Tab(Page::Sound));
             assert!(!watching());
+            execute(hwnd, Choice::Tab(Page::Audio));
+            watch_copy(hwnd, Some("p5.wait"));
+            assert!(SIGNAL.get().is_some() && !watching());
             execute(hwnd, Choice::Tab(Page::Performance));
-            assert!(watching());
+            assert!(watching() && SIGNAL.get().is_none());
             send(WM_SHOWWINDOW, 0);
             assert!(!watching());
             send(WM_SHOWWINDOW, 1);

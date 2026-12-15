@@ -2,7 +2,7 @@
 
 Mirror a paired iPhone in a resizable Windows window and control it with a mouse, trackpad or keyboard. The viewer is written in Rust and uses Win32. Native builds are available for Windows 11 on Arm and for Intel or AMD PCs.
 
-**Preview 13** is an independent, community-maintained adaptation of [DeviceSteer by Sunghyun Kim](https://github.com/sunghyun-k/devicesteer/tree/5faf52bcc319f999dbe7baa90d6944480d476c94). The Windows viewer, installer and release process in this repository are separate from the original project. This preview is unaffiliated with Apple and the upstream project.
+**Preview 14** is an independent, community-maintained adaptation of [DeviceSteer by Sunghyun Kim](https://github.com/sunghyun-k/devicesteer/tree/5faf52bcc319f999dbe7baa90d6944480d476c94). The Windows viewer, installer and release process in this repository are separate from the original project. This preview is unaffiliated with Apple and the upstream project.
 
 <p>
   <img src="docs/images/viewer.png" width="265" alt="Compact viewer with a synthetic Calculator screen and phone controls">
@@ -11,7 +11,20 @@ Mirror a paired iPhone in a resizable Windows window and control it with a mouse
 
 *These examples use the viewer's offline renderer and sample data.*
 
-## New in Preview 13
+## New in Preview 14
+
+- **F2 → Audio** defaults to Laptop. Pair in Windows Bluetooth settings and choose your iPhone once in the viewer. DeviceSteer can reopen that receiver for the same phone. If the phone stays audible, select your PC in the iPhone Control Center media card. [Setup and limits](crates/native/README.md#choose-an-audio-output).
+- **Both** is a separate opt-in copy with live status, bounded speaker recovery and a restart button. Automatic Bluetooth setup never enables a duplicate stream. Older duplicate speaker settings reset to Laptop on upgrade.
+- **F2 → Connection → Hotspot help** walks through using your nearby phone's cellular hotspot. Review the local Wi-Fi gateway before connecting. Private sessions can retry a dropped link to the same verified iPhone. [Cellular, VPN and Wi-Fi requirements](crates/native/CONNECTIVITY.md).
+
+<p>
+  <img src="docs/images/audio.png" width="355" alt="Audio settings with Laptop preferred and a Choose iPhone button">
+  <img src="docs/images/hotspot.png" width="355" alt="Personal Hotspot guide and gateway review">
+</p>
+
+*Offline renders with example settings. Physical Bluetooth routing and hotspot support depend on the devices.*
+
+## Also included from Preview 13
 
 - **F2 → Performance** changes the preview size and frame limit while viewing. Start with Balanced for full resolution. Try **Fit** to shrink the preview buffers in a small window, or Smooth for more frequent updates. The incoming stream and recording resolution stay the same.
 - **F2 → Connection** shows incoming FPS, missing packets and frame jitter. A dropped session can retry the same verified iPhone over USB or previously paired Wi-Fi. Recording and clipboard sync require a fresh start after recovery.
@@ -53,7 +66,7 @@ The full-resolution preview uses the incoming image dimensions. Try a smaller pr
 ### Limits and privacy
 
 - Keep the phone nearby and unlocked for control. Protected content may be blank. Developer services and gestures can change across iOS versions.
-- Audio playback on Windows can leave the phone's speaker audible. Recorded sound depends on the app and the available iPhone audio stream. Start a new recording after changing orientation.
+- iOS selects the media destination. Copying sound in Both mode can leave the phone's speaker audible. Recorded sound depends on the app and the available iPhone audio stream. Start a new recording after changing orientation.
 - The app has no hosted relay or unattended access service. Minimized sessions can keep audio, recording and opted-in clipboard sync active. Use **Stop** to end the session.
 - Treat the local settings folder and its pairing records as private. See [security and dependency notes](SECURITY.md).
 

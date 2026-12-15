@@ -241,8 +241,10 @@ static MMRESULT open_output(Audio *a) {
     const WAVEFORMATEX format = {
         WAVE_FORMAT_PCM, CHANNELS, RATE, RATE * CHANNELS * 2, CHANNELS * 2, 16, 0
     };
-    MMRESULT err = waveOutOpen(&a->output, WAVE_MAPPER, &format, 0, 0, CALLBACK_NULL);
+    HWAVEOUT output = NULL;
+    MMRESULT err = waveOutOpen(&output, WAVE_MAPPER, &format, 0, 0, CALLBACK_NULL);
     if (err) return err;
+    a->output = output;
     for (unsigned i = 0; i < BUFFERS; i++) {
         WAVEHDR *h = &a->headers[i];
         h->lpData = (LPSTR)a->buffers[i];
@@ -255,12 +257,12 @@ static MMRESULT open_output(Audio *a) {
 
 static MMRESULT enqueue(Audio *a, const int16_t *pcm) {
     WAVEHDR *h = &a->headers[a->next];
-    // Bound output latency to 60 ms even after a burst of delayed packets.
-    if (h->dwFlags & WHDR_INQUEUE) return MMSYSERR_NOERROR;
+    if (h->dwFlags & WHDR_INQUEUE) return WAVERR_STILLPLAYING;
     if (pcm) memcpy(h->lpData, pcm, sizeof(PCM));
     else memset(h->lpData, 0, sizeof(PCM));
-    a->next = (a->next + 1) % BUFFERS;
-    return waveOutWrite(a->output, h, sizeof(*h));
+    MMRESULT err = waveOutWrite(a->output, h, sizeof(*h));
+    if (!err) a->next = (a->next + 1) % BUFFERS;
+    return err;
 }
 
 // Called on the playback thread. The queue target can change during
@@ -283,7 +285,7 @@ EXPORT int ds_audio_play(Audio *a, const uint8_t *data, int len) {
     while (queued < BUFFERS &&
            (a->headers[(a->next + BUFFERS - 1 - queued) % BUFFERS].dwFlags & WHDR_INQUEUE))
         ++queued;
-    if (queued == BUFFERS) {
+    if (a->headers[a->next].dwFlags & WHDR_INQUEUE) {
         a->signal = -1;
         return 0;
     }
@@ -299,7 +301,12 @@ EXPORT int ds_audio_play(Audio *a, const uint8_t *data, int len) {
     // active speech to adjust the lead. Six 10 ms buffers cap driver latency.
     unsigned pad = !queued ? lead : 0;
     if (queued && !a->signal) {
-        if (queued > lead + 1) return 0;
+        if (queued > lead + 1) {
+            // No block was submitted. A driver stuck on a few queued blocks
+            // must remain detectable even during a silent stretch.
+            a->signal = -1;
+            return 0;
+        }
         if (queued < lead) pad = 1;
     }
     for (unsigned i = 0; i < pad; ++i) {

@@ -29,6 +29,7 @@
   "p7.scanHint": "Checking USB and saved Wi-Fi pairings…",
   "p7.refresh": "Refresh",
   "p6.background": "Keeps sharing when minimized",
+  "p14.audioRetry": "Reconnecting to Windows audio…",
   "p6.mirror": "Also play audio on PC",
   "p6.bt": "Use PC as Bluetooth speaker…",
   "p6.disconnect": "Disconnect Bluetooth audio",

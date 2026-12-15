@@ -259,13 +259,15 @@ fn settings_panels(root: &str) {
     for (name, page) in [
         ("performance", Page::Performance),
         ("sound", Page::Sound),
+        ("audio", Page::Audio),
+        ("hotspot", Page::Hotspot),
         ("connection", Page::Connection),
         ("offline", Page::Connection),
         ("general", Page::General),
     ] {
         let mut ui = demo();
         let mut prefs = Preferences::read(&serde_json::Value::Null);
-        if name == "offline" {
+        if name == "offline" || name == "hotspot" {
             ui.devices[0].transports.clear();
         } else {
             ui.mode = Mode::Live;
@@ -289,7 +291,10 @@ fn settings_panels(root: &str) {
         Panel {
             ui: &ui,
             prefs,
-            bluetooth: false,
+            speaker: crate::settings::SpeakerState {
+                no_saved: true,
+                ..Default::default()
+            },
             page,
             focus: None,
             chart: &chart,

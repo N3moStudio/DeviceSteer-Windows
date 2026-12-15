@@ -3,7 +3,7 @@
 use crate::{
     draw::*,
     layout::Box2,
-    preferences::{Preferences, Preset},
+    preferences::{Output, Preferences, Preset},
     ui::{Mode, Playback, Ui},
 };
 use devicesteer_core::ConnectionDiagnostic as Reason;
@@ -21,6 +21,8 @@ pub enum Page {
     #[default]
     Performance,
     Sound,
+    Audio,
+    Hotspot,
     Connection,
     General,
 }
@@ -42,7 +44,18 @@ pub enum Choice {
     Stats,
     Soundtrack,
     Auto,
-    Speakers,
+    Route(Output),
+    ChoosePhone,
+    RetryRoute,
+    SpeakerTest,
+    ReleaseReceiver,
+    RestartCopy,
+    ShowAudio,
+    ShowConnection,
+    Mixer,
+    BluetoothSettings,
+    WifiSettings,
+    HotspotAddress,
     Record(bool),
     RestartAndRecord,
     Screenshot,
@@ -142,10 +155,19 @@ impl Targets {
         Some(self.0[i].1)
     }
 }
+#[derive(Default)]
+pub struct SpeakerState<'a> {
+    pub pending: bool,
+    pub no_saved: bool,
+    pub connected: bool,
+    pub message: &'a str,
+    pub testing: bool,
+    pub test_result: Option<bool>,
+}
 pub struct Panel<'a> {
     pub ui: &'a Ui,
     pub prefs: Preferences,
-    pub bluetooth: bool,
+    pub speaker: SpeakerState<'a>,
     pub page: Page,
     pub focus: Option<Choice>,
     pub chart: &'a Chart,
@@ -158,14 +180,29 @@ impl Panel<'_> {
         let access = u.live() && !u.locked && !u.paused;
         let video = (u.idle() || u.live()) && u.backend != Playback::Windows;
         match choice {
-            Tab(_) => true,
+            Tab(_) | ShowAudio | ShowConnection => true,
+            ReleaseReceiver => u.live() && self.speaker.connected,
+            RestartCopy => access && p.audio,
             Tools | Wifi | Stats | Auto => u.tools_available(),
             Edge(_) | Rate(_) | Apply(_) | Fit => video,
             Failover => u.idle(),
             Keys | Folder(_) | BatteryCap | Tray | StopMinimized => u.tools_available(),
             Tune => u.idle() && u.backend == Playback::Auto && !p.processor && !p.direct,
             Soundtrack => u.tools_available() && !u.recording,
-            Speakers => u.live() && !self.bluetooth && (access || p.audio),
+            Route(Output::Phone) => u.live() || (u.idle() && u.device().is_some()),
+            Route(Output::Laptop) => access || (u.idle() && u.device().is_some()),
+            Route(Output::Copy) => access && !self.speaker.pending,
+            ChoosePhone => access && !self.speaker.pending && !self.speaker.connected,
+            RetryRoute => {
+                access
+                    && !self.speaker.pending
+                    && !self.speaker.connected
+                    && !self.speaker.no_saved
+                    && p.laptop
+            }
+            SpeakerTest => u.tools_available() && !self.speaker.testing,
+            Mixer | BluetoothSettings | WifiSettings => u.tools_available(),
+            HotspotAddress => u.idle() && !u.wifi_saved.is_empty(),
             Record(start) => u.live() && start != u.recording && (access || !start),
             RestartAndRecord => access && !u.recording && u.recording_timeout,
             Screenshot => access,
@@ -209,29 +246,30 @@ impl Panel<'_> {
             true,
         );
         c.rect(Box2(24., 68., 488., 42.), 12., SIDE);
-        for (i, (page, label)) in [
-            (Page::Performance, "Performance"),
-            (Page::Sound, "Recording"),
-            (Page::Connection, "Connection"),
-            (Page::General, "General"),
-        ]
-        .into_iter()
-        .enumerate()
-        {
-            let x = 28. + 120. * i as f32;
-            let b = Box2(x, 72., 120., 34.);
+        let mut x = 28.;
+        for (page, label, width) in [
+            (Page::Performance, "Performance", 112.),
+            (Page::Sound, "Recording", 96.),
+            (Page::Audio, "Audio", 77.),
+            (Page::Connection, "Connection", 109.),
+            (Page::General, "General", 86.),
+        ] {
+            let b = Box2(x, 72., width, 34.);
             target(b, Tab(page));
-            if self.page == page {
+            let selected =
+                self.page == page || (self.page == Page::Hotspot && page == Page::Connection);
+            if selected {
                 c.rect(b, 9., 0x203634);
             }
             c.center(
-                x + 60.,
+                x + width / 2.,
                 89.,
                 label,
                 13.,
-                if self.page == page { MINT } else { DIM },
+                if selected { MINT } else { DIM },
                 true,
             );
+            x += width;
         }
         let toggle =
             |c: &mut Canvas, y: f32, title: &str, detail: &str, on: bool, enabled: bool| {
@@ -530,20 +568,24 @@ impl Panel<'_> {
                     p.auto,
                     target(Box2(24., 231., 488., 67.), Auto),
                 );
-                c.text(25., 327., "Laptop speakers", 15., WHITE, true);
+                c.text(25., 327., "Listening while recording", 15., WHITE, true);
                 c.rect(Box2(24., 347., 488., 68.), 14., SIDE);
-                toggle(
-                    c,
-                    381.,
-                    "Also play iPhone audio on PC",
-                    if self.bluetooth {
-                        "Disconnect Bluetooth audio in All tools to use this."
-                    } else {
-                        "The iPhone may keep playing sound too."
-                    },
-                    p.audio,
-                    target(Box2(24., 347., 488., 68.), Speakers),
+                let mode = match p.output() {
+                    Output::Phone => "iPhone output",
+                    Output::Copy => "Also playing on PC",
+                    Output::Laptop if self.speaker.connected => "Bluetooth receiver open",
+                    Output::Laptop => "Laptop preferred",
+                };
+                c.text(40., 370., mode, 14., WHITE, true);
+                c.fit(
+                    Box2(40., 393., 322., 0.),
+                    "Speaker choice is separate from MP4 audio.",
+                    12.,
+                    DIM,
+                    false,
                 );
+                let b = Box2(387., 360., 110., 42.);
+                button(c, b, "Audio   ›", false, target(b, ShowAudio));
                 let b = Box2(24., 445., 238., 46.);
                 button(
                     c,
@@ -581,8 +623,198 @@ impl Panel<'_> {
                 } else if u.locked {
                     "Unlock the iPhone to start a capture."
                 } else {
-                    "Open All tools for Bluetooth audio and speaker tests."
+                    "Open General to find your screenshots and recordings."
                 }
+            }
+            Page::Audio => {
+                c.text(25., 141., "Media output", 15., WHITE, true);
+                let mode = p.output();
+                let speaker = &self.speaker;
+                let live = u.live();
+                let methods = [
+                    (Output::Laptop, "Laptop"),
+                    (Output::Phone, "iPhone"),
+                    (Output::Copy, "Both"),
+                ];
+                for (i, (out, title)) in methods.into_iter().enumerate() {
+                    let b = Box2(24. + 165. * i as f32, 163., 158., 40.);
+                    let enabled = target(b, Route(out));
+                    c.rect(b, 11., if out == mode { 0x203d39 } else { SUBTLE });
+                    c.center(
+                        b.0 + 79.,
+                        183.,
+                        title,
+                        14.,
+                        if out == mode {
+                            MINT
+                        } else if enabled {
+                            WHITE
+                        } else {
+                            MUTED
+                        },
+                        true,
+                    );
+                }
+                c.rect(Box2(24., 215., 488., 148.), 14., SIDE);
+                let (title, help, extra) = match mode {
+                    Output::Laptop => (
+                        if !live {
+                            "Laptop preferred when viewing"
+                        } else if u.locked {
+                            "Unlock your iPhone to connect audio"
+                        } else if u.paused {
+                            "Waiting for the video connection"
+                        } else if speaker.message.is_empty() {
+                            "Set up Bluetooth audio"
+                        } else {
+                            speaker.message
+                        },
+                        if speaker.connected {
+                            "On iPhone, open Control Center and tap the audio output icon."
+                        } else {
+                            "Pair your iPhone in Windows Bluetooth settings, then choose it here."
+                        },
+                        if speaker.connected {
+                            "Select this PC if you still hear the iPhone."
+                        } else {
+                            "DeviceSteer will try that receiver next time."
+                        },
+                    ),
+                    Output::Phone => (
+                        "iPhone manages playback",
+                        "DeviceSteer will close its Bluetooth receiver and stop PC playback.",
+                        "Choose iPhone in Control Center if another device is still selected.",
+                    ),
+                    Output::Copy => (
+                        if !live {
+                            "Start viewing to hear a copy"
+                        } else if speaker.message.is_empty() {
+                            "Waiting for iPhone audio"
+                        } else {
+                            speaker.message
+                        },
+                        "USB or Wi-Fi sends a second copy to your default Windows output.",
+                        "Choose Laptop to use Bluetooth instead and avoid an echo.",
+                    ),
+                };
+                let title = if speaker.pending {
+                    speaker.message
+                } else {
+                    title
+                };
+                let dot = if speaker.connected {
+                    MINT
+                } else if speaker.pending {
+                    0xffca89
+                } else {
+                    DIM
+                };
+                c.circle(43., 240., 4., dot, 0.);
+                c.fit(Box2(56., 240., 444., 0.), title, 14., WHITE, true);
+                c.fit(Box2(40., 266., 456., 0.), help, 12.5, DIM, false);
+                c.fit(Box2(40., 286., 456., 0.), extra, 12.5, DIM, false);
+                let actions = match mode {
+                    Output::Laptop if !speaker.connected => [
+                        ("Choose iPhone…", ChoosePhone),
+                        ("Retry saved iPhone", RetryRoute),
+                    ],
+                    Output::Laptop => [
+                        ("Disconnect receiver", ReleaseReceiver),
+                        ("Connection", ShowConnection),
+                    ],
+                    Output::Phone => [
+                        ("Choose iPhone…", ChoosePhone),
+                        ("Connection", ShowConnection),
+                    ],
+                    Output::Copy => [
+                        ("Restart PC sound", RestartCopy),
+                        ("Connection", ShowConnection),
+                    ],
+                };
+                for (i, (title, action)) in actions.into_iter().enumerate() {
+                    let b = Box2(40. + 232. * i as f32, 309., 224., 40.);
+                    button(c, b, title, i == 0 && !speaker.connected, target(b, action));
+                }
+                c.text(25., 390., "Windows sound", 15., WHITE, true);
+                for (i, (title, id)) in [
+                    ("Bluetooth settings", BluetoothSettings),
+                    ("Test speakers", SpeakerTest),
+                    ("Volume mixer", Mixer),
+                ]
+                .into_iter()
+                .enumerate()
+                {
+                    let b = Box2(24. + 165. * i as f32, 411., 158., 42.);
+                    button(c, b, title, false, target(b, id));
+                }
+                let msg = if speaker.testing {
+                    "Sending test tone…"
+                } else {
+                    match speaker.test_result {
+                        Some(true) => {
+                            "Windows accepted the test tone. Check the mixer if you heard nothing."
+                        }
+                        Some(false) => {
+                            "Test failed. Check the Windows audio output and volume mixer."
+                        }
+                        None if !live => {
+                            "Start viewing to choose the paired iPhone or play a copy."
+                        }
+                        None => "Test speakers checks Windows output only. Start at a low volume.",
+                    }
+                };
+                c.center(268., 481., msg, 12., DIM, false);
+                "iOS chooses the playback destination. Calls and alerts may differ."
+            }
+            Page::Hotspot => {
+                c.text(25., 143., "Nearby with Personal Hotspot", 16., WHITE, true);
+                c.rect(Box2(24., 167., 488., 225.), 14., SIDE);
+                for (i, (title, detail)) in [
+                    (
+                        "Pair over Wi-Fi first",
+                        "Use a trusted network once to save this iPhone in DeviceSteer.",
+                    ),
+                    (
+                        "Turn on Allow Others to Join",
+                        "On iPhone, open Settings → Personal Hotspot. Carrier rates may apply.",
+                    ),
+                    (
+                        "Join the iPhone hotspot on this PC",
+                        "Open Wi-Fi settings below. Refresh devices on the Connection tab.",
+                    ),
+                    (
+                        "If discovery fails, review the gateway",
+                        "Only connect if the Wi-Fi gateway belongs to your own iPhone.",
+                    ),
+                ]
+                .into_iter()
+                .enumerate()
+                {
+                    let y = 190. + i as f32 * 55.;
+                    c.circle(48., y + 5., 13., 0x203d39, 0.);
+                    c.center(48., y + 5., &(i + 1).to_string(), 12., MINT, true);
+                    c.text(73., y - 2., title, 13.5, WHITE, true);
+                    c.fit(Box2(73., y + 18., 425., 0.), detail, 12., DIM, false);
+                }
+                for (b, title, id) in [
+                    (Box2(24., 409., 238., 42.), "Wi-Fi settings", WifiSettings),
+                    (
+                        Box2(274., 409., 238., 42.),
+                        "Review gateway…",
+                        HotspotAddress,
+                    ),
+                ] {
+                    button(c, b, title, id == HotspotAddress, target(b, id));
+                }
+                let note = if !u.idle() {
+                    "Stop viewing before trying a hotspot."
+                } else if u.wifi_saved.is_empty() {
+                    "Save a Wi-Fi pairing first, then return here."
+                } else {
+                    "A hotspot can share internet even if iOS blocks mirroring."
+                };
+                c.center(268., 478., note, 12., DIM, false);
+                "This needs a nearby phone. It does not provide remote cellular access."
             }
             Page::Connection => {
                 let reason = self.diagnostic();
@@ -689,8 +921,13 @@ impl Panel<'_> {
                     target(Box2(24., 378., 488., 55.), Failover),
                 );
                 for (b, title, id) in [
-                    (Box2(24., 445., 238., 46.), "Refresh devices", Refresh),
-                    (Box2(274., 445., 238., 46.), "Connect by address", Address),
+                    (Box2(24., 445., 151., 46.), "Refresh devices", Refresh),
+                    (Box2(184., 445., 166., 46.), "Connect by address", Address),
+                    (
+                        Box2(359., 445., 153., 46.),
+                        "Hotspot help   ›",
+                        Tab(Page::Hotspot),
+                    ),
                 ] {
                     button(c, b, title, id == Refresh, target(b, id));
                 }
@@ -742,6 +979,8 @@ mod tests {
             let mut c = Canvas::new((W * scale) as u32, (H * scale) as u32, scale);
             for page in [
                 Page::Sound,
+                Page::Audio,
+                Page::Hotspot,
                 Page::Connection,
                 Page::General,
                 Page::Performance,
@@ -749,7 +988,7 @@ mod tests {
                 let panel = Panel {
                     ui: &u,
                     prefs: p,
-                    bluetooth: false,
+                    speaker: SpeakerState::default(),
                     page,
                     focus: None,
                     chart: &chart,
@@ -771,7 +1010,7 @@ mod tests {
         Panel {
             ui: u,
             prefs: Preferences::read(&serde_json::Value::Null),
-            bluetooth: false,
+            speaker: SpeakerState::default(),
             page: Page::Sound,
             focus: None,
             chart: &Chart::default(),
@@ -798,6 +1037,26 @@ mod tests {
         assert!(!allowed(&u, RestartAndRecord) && !allowed(&u, Refresh));
     }
     #[test]
+    fn only_start_or_restore_sound_for_an_unlocked_session() {
+        let mut u = Ui {
+            mode: Mode::Live,
+            ..Ui::default()
+        };
+        assert!(allowed(&u, ChoosePhone) && allowed(&u, Route(Output::Copy)));
+        assert!(!allowed(&u, HotspotAddress));
+        u.locked = true;
+        assert!(!allowed(&u, RetryRoute) && !allowed(&u, ChoosePhone));
+        assert!(allowed(&u, Route(Output::Phone)) && !allowed(&u, Route(Output::Laptop)));
+        u.locked = false;
+        u.paused = true;
+        assert!(!allowed(&u, Route(Output::Copy)) && !allowed(&u, ChoosePhone));
+        u.mode = Mode::Idle;
+        u.paused = false;
+        assert!(!allowed(&u, HotspotAddress));
+        u.wifi_saved.push("paired".into());
+        assert!(allowed(&u, HotspotAddress));
+    }
+    #[test]
     fn live_rate_and_size_are_independent_of_decoder_settings() {
         let mut u = Ui::default();
         assert!(allowed(&u, Tune) && allowed(&u, Edge(720)));
@@ -810,11 +1069,11 @@ mod tests {
         assert!(!allowed(&u, Tune) && allowed(&u, Edge(0)));
         assert!(allowed(&u, Fit) && allowed(&u, Rate(None)) && allowed(&u, Apply(Preset::Smooth)));
         assert!(!allowed(&u, Failover));
-        assert!(allowed(&u, Speakers));
+        assert!(allowed(&u, Route(Output::Copy)));
         let mut panel = Panel {
             ui: &Ui::default(),
             prefs: Preferences::read(&serde_json::Value::Null),
-            bluetooth: false,
+            speaker: SpeakerState::default(),
             page: Page::Performance,
             focus: None,
             chart: &Chart::default(),

@@ -429,7 +429,7 @@ checksum = "9e9de72ce2ad1f90dc62fa25f0f430ef85eb4b0d8fa0be4f30373bc40a21d28e"
 
 [[package]]
 name = "devicesteer-core"
-version = "1.0.0-preview.13"
+version = "1.0.0-preview.14"
 dependencies = [
  "anyhow",
  "base64 0.22.1",
@@ -450,7 +450,7 @@ dependencies = [
 
 [[package]]
 name = "devicesteer-native"
-version = "1.0.0-preview.13"
+version = "1.0.0-preview.14"
 dependencies = [
  "ab_glyph",
  "anyhow",

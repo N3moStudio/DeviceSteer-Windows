@@ -1,6 +1,7 @@
 //! HWND host. The UI thread sleeps in GetMessage between user or connection events.
 mod address;
 mod bluetooth;
+mod hotspot;
 mod panel;
 mod power;
 mod sharing;
@@ -122,6 +123,9 @@ struct App {
     share: Option<sharing::Share>,
     meter: Option<Arc<crate::audio::Meter>>,
     testing_sound: bool,
+    tone_result: Option<bool>,
+    audio_tried: bool,
+    setup_hint: bool,
     bt: bluetooth::State,
 }
 impl App {
@@ -189,6 +193,9 @@ impl App {
             share: None,
             meter: None,
             testing_sound: false,
+            tone_result: None,
+            audio_tried: false,
+            setup_hint: false,
             bt: bluetooth::State::Off,
         }
     }
@@ -199,6 +206,31 @@ impl App {
         p.backend = self.ui.backend;
         p.wheel.reversed = self.ui.reversed;
         p
+    }
+    fn restore_output(&mut self) {
+        // Try a saved receiver once per live, unlocked session. Repainting,
+        // unlocking again and switching apps must never reclaim audio.
+        if self.audio_tried
+            || self.minimized
+            || !self.ui.live()
+            || self.ui.locked
+            || self.ui.paused
+            || self.exiting
+        {
+            return;
+        }
+        self.audio_tried = true;
+        if self.prefs.laptop && !self.prefs.audio {
+            bluetooth::reconnect(self);
+            if !self.setup_hint
+                && self.bt.needs_setup()
+                && !self.ui.floating
+                && self.ui.toast.is_empty()
+            {
+                self.setup_hint = true;
+                self.note("Laptop sound   ·   F2 → Audio → Choose iPhone".into());
+            }
+        }
     }
     fn apply_phone_profile(&mut self) {
         let old = self.preferences();
@@ -304,6 +336,7 @@ impl App {
                 self.turned = Rotated::default();
             } else {
                 self.watch_saved();
+                self.restore_output();
             }
             self.moving = false;
             self.resize_canvas = None;
@@ -592,6 +625,7 @@ impl App {
         self.ui.connected = None;
         self.meter = None;
         self.bt = bluetooth::State::Off;
+        self.audio_tried = false;
         self.ui.exported = None;
         self.ui.stats.clear();
         self.corners = None;
@@ -673,6 +707,7 @@ impl App {
                     self.ui.connected = None;
                     self.meter = None;
                     self.bt = bluetooth::State::Off;
+                    self.audio_tried = false;
                     self.ui.exported = None;
                     self.ui.mode = Mode::Starting;
                     self.ui.detail = self.lang.t("p4.reconnect").into();
@@ -687,9 +722,14 @@ impl App {
                     self.ui.quality = None;
                     self.ui.paused = paused;
                     if paused {
+                        if self.bt.pending() {
+                            bluetooth::disconnect(self);
+                        }
                         self.epoch += 1;
                         self.reset_input();
                         self.acknowledge();
+                    } else {
+                        self.restore_output();
                     }
                 }
                 Event::Offline(udid, reason) => {
@@ -727,12 +767,18 @@ impl App {
                     self.input_revision = revision;
                     self.ui.locked = state.unwrap_or(self.ui.locked);
                     if self.ui.locked {
+                        if self.bt.pending() {
+                            bluetooth::disconnect(self);
+                        }
                         self.ui.exported = None;
                         self.reset_input();
+                    } else {
+                        self.restore_output();
                     }
                 }
                 Event::Audio(meter) => {
-                    self.prefs.audio = meter.is_some();
+                    // A decoder callback reflects availability. It cannot
+                    // override a more recent user choice or route preference.
                     self.meter = meter;
                 }
                 Event::Dim(on) => self.dim = on,
@@ -887,6 +933,7 @@ impl App {
                 Event::Playing => {
                     self.ui.live_codec = Some("HEVC · Windows");
                     self.ui.mode = Mode::Live;
+                    self.restore_output();
                     self.send(Input::Presented(Instant::now()));
                     self.reset_stats();
                 }
@@ -916,6 +963,7 @@ impl App {
                         }
                         self.ui.mode = Mode::Live;
                         if !was_live {
+                            self.restore_output();
                             self.end_animation();
                         }
                         let changed = self.ui.live_codec != Some(codec);
@@ -1597,20 +1645,22 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> 
             }
             WM_LBUTTONDOWN if sharing::try_export(hwnd, lp) => return LRESULT(0),
             ADDRESS => {
-                let lang = APP.with(|slot| {
+                let hotspot = wp.0 == 1;
+                let start = APP.with(|slot| {
                     slot.try_borrow()
                         .ok()?
                         .as_ref()
-                        .filter(|app| app.ui.idle())
-                        .map(|app| app.lang.clone())
+                        .filter(|app| app.ui.idle() && (!hotspot || !app.ui.wifi_saved.is_empty()))
+                        .map(|app| (app.lang.clone(), app.session_key()))
                 });
-                if let Some(lang) = lang
-                    && let Some(ip) = address::ask(hwnd, &lang)
+                if let Some((lang, session)) = start
+                    && let Some(ip) = address::ask(hwnd, &lang, hotspot)
                 {
                     APP.with(|slot| {
                         if let Ok(mut guard) = slot.try_borrow_mut()
                             && let Some(app) = guard.as_mut()
                             && app.ui.idle()
+                            && session == app.session_key()
                         {
                             app.begin(Job::Direct(ip))
                         }
@@ -1689,6 +1739,8 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> 
                 }
                 SPEAKERS => {
                     a.testing_sound = false;
+                    a.tone_result = Some(wp.0 == 1);
+                    panel::refresh_page(crate::settings::Page::Audio);
                     a.note(
                         a.lang
                             .t(if wp.0 == 1 { "p5.played" } else { "p5.output" })
@@ -1878,7 +1930,7 @@ pub fn run() -> Result<()> {
         let hwnd = CreateWindowExW(
             WINDOW_EX_STYLE::default(),
             class,
-            w!("DeviceSteer · Preview 13"),
+            w!("DeviceSteer · Preview 14"),
             WS_OVERLAPPEDWINDOW,
             CW_USEDEFAULT,
             CW_USEDEFAULT,
@@ -1938,6 +1990,30 @@ pub fn report(e: windows::core::Error) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn automatic_audio_never_interrupts_a_hidden_locked_or_manually_changed_session() {
+        let mut app = App::new(
+            HWND_MESSAGE,
+            Preferences::read(&serde_json::Value::Null),
+            1.,
+        );
+        app.ui.mode = Mode::Live;
+        app.ui.locked = true;
+        app.restore_output();
+        assert!(!app.audio_tried && !app.bt.enabled());
+        app.ui.locked = false;
+        app.minimized = true;
+        app.restore_output();
+        assert!(!app.audio_tried);
+        app.minimized = false;
+        app.prefs.set_output(crate::preferences::Output::Phone);
+        app.restore_output();
+        assert!(app.audio_tried && !app.bt.enabled());
+        app.prefs.set_output(crate::preferences::Output::Laptop);
+        app.restore_output();
+        assert!(matches!(app.bt, bluetooth::State::Off));
+    }
 
     #[test]
     fn live_window_applies_size_and_power_choices_to_the_same_decoder() {

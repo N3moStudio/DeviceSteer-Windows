@@ -15,7 +15,21 @@ fn private_host(ip: Ipv4Addr) -> bool {
 
 // A standard DLGTEMPLATE followed by DLGITEMTEMPLATEs. Coordinates are dialog
 // units, so Windows scales the controls and the Segoe UI font together at high DPI.
-fn template(lang: &Catalog) -> Vec<u32> {
+fn template(lang: &Catalog, hotspot: bool, suggestion: Option<Ipv4Addr>) -> Vec<u32> {
+    let initial = suggestion.map(|ip| ip.to_string()).unwrap_or_default();
+    let (title, help) = if !hotspot {
+        (lang.t("p4.address"), lang.t("p4.addressHelp"))
+    } else if suggestion.is_some() {
+        (
+            "Review Wi-Fi gateway",
+            "Only connect if you joined your own iPhone hotspot. This could be a router. Check the address first.",
+        )
+    } else {
+        (
+            "Check your iPhone hotspot",
+            "No single Wi-Fi gateway found. Join your iPhone hotspot or enter its private address.",
+        )
+    };
     // Predefined system classes in the Win32 dialog resource format.
     const BUTTON: u16 = 0x80;
     const EDIT: u16 = 0x81;
@@ -23,19 +37,13 @@ fn template(lang: &Catalog) -> Vec<u32> {
     let visible = WS_CHILD | WS_VISIBLE;
     let tab = visible | WS_TABSTOP;
     let controls = [
-        (
-            STATIC,
-            -1,
-            visible.0,
-            [12, 10, 244, 27],
-            lang.t("p4.addressHelp"),
-        ),
+        (STATIC, -1, visible.0, [12, 10, 244, 27], help),
         (
             EDIT,
             FIELD,
             (tab | WS_BORDER).0 | ES_AUTOHSCROLL as u32,
             [12, 39, 244, 16],
-            "",
+            initial.as_str(),
         ),
         (
             STATIC,
@@ -74,7 +82,7 @@ fn template(lang: &Catalog) -> Vec<u32> {
         0,
         0, // no menu, default dialog class
     ];
-    words.extend(lang.t("p4.address").encode_utf16().chain([0, 10]));
+    words.extend(title.encode_utf16().chain([0, 10]));
     words.extend("Segoe UI".encode_utf16().chain([0]));
     for (class, id, style, bounds, label) in controls {
         // Each item must begin on a DWORD boundary, including after translated text.
@@ -144,8 +152,15 @@ unsafe extern "system" fn dialog(hwnd: HWND, msg: u32, wp: WPARAM, _: LPARAM) ->
     }
 }
 
-pub(super) fn ask(hwnd: HWND, lang: &Catalog) -> Option<Ipv4Addr> {
-    let data = template(lang);
+pub(super) fn ask(hwnd: HWND, lang: &Catalog, hotspot: bool) -> Option<Ipv4Addr> {
+    // Only an explicit Review gateway command reads local adapter data.
+    // This is an editable suggestion. Discovery starts only after Connect.
+    let suggestion = if hotspot {
+        super::hotspot::suggestion()
+    } else {
+        None
+    };
+    let data = template(lang, hotspot, suggestion);
     // The modal call keeps the template alive. No application borrow, IP
     // history or pointer to caller-owned state crosses the message loop.
     let result = unsafe {
@@ -166,6 +181,27 @@ pub(super) fn ask(hwnd: HWND, lang: &Catalog) -> Option<Ipv4Addr> {
 mod tests {
     use super::*;
 
+    #[test]
+    fn only_the_hotspot_review_prompt_offers_a_gateway() {
+        let lang = Catalog::load("en");
+        let dialog = |auto, ip| {
+            let bytes: Vec<_> = template(&lang, auto, ip)
+                .iter()
+                .flat_map(|v| v.to_le_bytes())
+                .collect();
+            let words: Vec<_> = bytes
+                .as_chunks::<2>()
+                .0
+                .iter()
+                .map(|v| u16::from_le_bytes([v[0], v[1]]))
+                .collect();
+            String::from_utf16_lossy(&words)
+        };
+        let ip = "172.20.10.1";
+        assert!(dialog(true, Some(ip.parse().unwrap())).contains(ip));
+        assert!(dialog(true, None).contains("No single Wi-Fi gateway"));
+        assert!(!dialog(false, None).contains(ip));
+    }
     #[test]
     fn only_private_and_shared_unicast_hosts() {
         for s in [

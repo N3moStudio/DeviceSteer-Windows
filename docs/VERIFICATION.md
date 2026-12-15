@@ -6,8 +6,9 @@ Local testing used Linux x86-64, a Windows x64 build under Wine, and Windows cro
 
 - Pointer tests cover the main actions, expanded controls, side and bottom positions, portrait and landscape screens, and 100%, 125%, 150% and 200% scaling. They check both hit areas and button positions before and after expanding the controls.
 - Tests cover the phone-only toolbar on a 90-unit-high landscape window through 300% scaling. The window stays non-activating. The tray and Settings tests check that an outdated choice cannot switch the layout after it changes.
+- A Windows message-only window exercises the actual **More → Keyboard** clicks and verifies that opening the controls preserves the current typing state so one click on **Keyboard** releases it.
 - Lock and recovery tests check that the viewer disables phone actions and new captures, while allowing an existing recording to finish. A stale record button cannot invert the new recording state.
-- A separate stress run used the unchanged x64 software decoder under Wine. It cycled a synthetic 1320 × 2868 frame through Full, 1440, 960 and 720 for 600 rounds. Output checksums stayed consistent for each size and the buffer guards held. Sampled resident memory for the test process had the same median of 48.74 MiB in the first seven post-warmup samples and the last seven. This excludes the viewer, GPU and a real phone connection. It does not establish a RAM limit for DeviceSteer.
+- A separate stress run used the unchanged x64 software decoder under Wine. It cycled a synthetic 1320 × 2868 frame through Full, 1440, 960 and 720 for 600 rounds. Output checksums stayed consistent for each size and the buffer guards held. Sampled resident memory for the test process had the same median of 48.74 MiB in the first seven post-warmup samples and the last seven. A second run using the Preview 15 package measured 48.89 MiB for both medians. These tests exclude the viewer, GPU and a real phone connection. It does not establish a RAM limit for DeviceSteer.
 
 ## Preview 14 changes
 
@@ -78,7 +79,7 @@ Motion time runs from the first movement to the last scheduled movement. It excl
 | Check | Result |
 | --- | --- |
 | Linux Rust tests | 146 core and 125 viewer tests passed |
-| Windows x64 under Wine | 146 core and 148 viewer tests passed |
+| Windows x64 under Wine | 146 core and 149 viewer tests passed |
 | ARM64 Windows Clippy | Passed for all targets with warnings denied |
 | Synthetic HEVC | 60 frames passed with 8-bit and 10-bit input, cropping, scaling, flush and buffer guards |
 | Windows x64 decoder DLL under Wine | With software decoding, Direct GPU display returned unavailable. The same 1320 × 2868 visible frame rendered successfully into memory. |

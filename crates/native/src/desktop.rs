@@ -1326,7 +1326,9 @@ impl App {
                         }
                     }
                 }
-                if !self.finger && action != Some(Action::Keyboard) {
+                // Opening More to reach Keyboard must preserve its current state.
+                // Otherwise an attempt to stop typing would re-arm the phone.
+                if !self.finger && !matches!(action, Some(Action::Keyboard | Action::More)) {
                     self.disarm();
                 }
                 if action.is_some() || self.finger {
@@ -2242,6 +2244,54 @@ mod tests {
             assert!(!IsWindow(Some(hwnd)).as_bool());
         }
     }
+    #[test]
+    fn opening_more_then_clicking_keyboard_releases_the_current_focus() {
+        // Exercise the real hit targets and both mouse messages without a phone.
+        unsafe {
+            let hwnd = CreateWindowExW(
+                WINDOW_EX_STYLE::default(),
+                w!("STATIC"),
+                None,
+                WINDOW_STYLE::default(),
+                0,
+                0,
+                1,
+                1,
+                Some(HWND_MESSAGE),
+                None,
+                None,
+                None,
+            )
+            .unwrap();
+            let mut app = App::new(hwnd, Preferences::read(&serde_json::Value::Null), 1.);
+            app.ui.mode = Mode::Live;
+            app.ui.aspect = 0.46;
+            app.arm();
+            let original = app.focus.clone().unwrap();
+            let click = |app: &mut App, action| {
+                app.view = app.ui.render(&mut Canvas::new(365, 595, 1.), &app.lang);
+                let &(Box2(x, y, w, h), _) =
+                    app.view.targets.iter().find(|(_, a)| *a == action).unwrap();
+                let pt = LPARAM((x + w / 2.) as isize | (((y + h / 2.) as isize) << 16));
+                app.pointer(WM_LBUTTONDOWN, pt);
+                app.pointer(WM_LBUTTONUP, pt);
+                assert!(app.pressed.is_none() && !app.finger);
+            };
+            click(&mut app, Action::More);
+            assert!(app.ui.expanded && app.ui.keyboard && original.active());
+            click(&mut app, Action::Keyboard);
+            assert!(!app.ui.keyboard && !original.active() && app.focus.is_none());
+            click(&mut app, Action::More);
+            assert!(!app.ui.expanded && !app.ui.keyboard);
+            click(&mut app, Action::More);
+            click(&mut app, Action::Keyboard);
+            assert!(app.ui.keyboard);
+            click(&mut app, Action::Controls);
+            assert!(!app.ui.keyboard);
+            DestroyWindow(hwnd).unwrap();
+        }
+    }
+
     #[test]
     fn switching_during_a_drag_returns_capture_and_disarms_typing() {
         // A message-only test window exercises USER32 capture without a phone or UI.

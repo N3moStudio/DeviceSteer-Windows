@@ -595,16 +595,26 @@ pub async fn pair(wait: Duration, events: impl Fn(PairEvent) + Send) -> Result<S
     let service = mdns_sd::ServiceInfo::new(PAIRABLE_HOST_SERVICE_TYPE, &sid, &host, "", port, &props[..])
         .context(Diagnostic::PairingUnavailable)?
         .enable_addr_auto();
-    let (stream, _) = offer::wait(service, accept, wait, &events).await?;
-    events(PairEvent::Connected);
-    let mut host = PairableHost::new(RpPairingSocket::new_device(stream), info);
-    let peer = tokio::time::timeout(wait, host.accept(&mut file, |code| async { events(PairEvent::Code(code)) }))
-        .await
-        .map_err(|_| Diagnostic::PairingFailed)?
-        .map_err(|_| Diagnostic::PairingFailed)?;
-    let about = About { name: Some(peer.name.clone()), product_type: Some(peer.model.clone()), ..About::default() };
-    save_in(&store_dir(), &peer.remotepairing_udid, &file, &about)?;
-    Ok(peer.remotepairing_udid)
+    offer::serve(service, accept, wait, &events, async |(stream, _)| {
+        events(PairEvent::Connected);
+        let mut host = PairableHost::new(RpPairingSocket::new_device(stream), info);
+        let mut issued = false;
+        let setup = host.accept(&mut file, |code| {
+            issued = true;
+            events(PairEvent::Code(code));
+            std::future::ready(())
+        });
+        let result = tokio::time::timeout(wait, setup).await;
+        let peer = match result {
+            Ok(Ok(peer)) => peer,
+            _ if !issued => return Err(Diagnostic::PairingFailed.into()),
+            Err(_) => return Err(Diagnostic::PairingCodeExpired.into()),
+            Ok(Err(_)) => return Err(Diagnostic::PairingCodeInterrupted.into()),
+        };
+        let about = About { name: Some(peer.name.clone()), product_type: Some(peer.model.clone()), ..About::default() };
+        save_in(&store_dir(), &peer.remotepairing_udid, &file, &about)?;
+        Ok(peer.remotepairing_udid)
+    }).await
 }
 
 /// What the device is told this computer is. iOS shows computers by a Mac model; on other

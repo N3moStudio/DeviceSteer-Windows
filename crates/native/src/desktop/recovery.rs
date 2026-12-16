@@ -68,6 +68,8 @@ fn label(value: &str) -> Option<&'static str> {
             PairingNoReply,
             PairingIncomplete,
             PairingFailed,
+            PairingCodeInterrupted,
+            PairingCodeExpired,
             PairingRejected,
             IdentityMismatch,
             AddressFailed,

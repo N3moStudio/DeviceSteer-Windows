@@ -434,7 +434,7 @@
   "pair.step3.text": "Then it asks for the 6-digit code shown on DeviceSteer.",
   "pair.code": "Pairing code",
   "pair.codeAria": "Pairing code {digits}",
-  "pair.typeCode": "Type this on the device, where it asks for the code shown on DeviceSteer. It is not the device’s passcode.",
+  "pair.typeCode": "Enter your passcode on your iPhone first. When it asks for the DeviceSteer code, enter these six digits there.",
   "pair.shownAs": "This computer shows up on the device as DeviceSteer while this card is open.",
   "pair.paired": "Paired. Opening the device…",
   "pair.stopped": "Pairing stopped.",

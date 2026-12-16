@@ -2,7 +2,7 @@
 
 Mirror a paired iPhone in a resizable Windows window and control it with a mouse, trackpad or keyboard. The viewer is written in Rust and uses Win32. Native builds are available for Windows 11 on Arm and for Intel or AMD PCs.
 
-**Preview 19** is an independent, community-maintained adaptation of [DeviceSteer by Sunghyun Kim](https://github.com/sunghyun-k/devicesteer/tree/5faf52bcc319f999dbe7baa90d6944480d476c94). The Windows viewer, installer and release process in this repository are separate from the original project. This preview is unaffiliated with Apple and the upstream project.
+**Preview 20** is an independent, community-maintained adaptation of [DeviceSteer by Sunghyun Kim](https://github.com/sunghyun-k/devicesteer/tree/5faf52bcc319f999dbe7baa90d6944480d476c94). The Windows viewer, installer and release process in this repository are separate from the original project. This preview is unaffiliated with Apple and the upstream project.
 
 <p>
   <img src="docs/images/viewer.png" width="265" alt="Compact viewer with a synthetic Calculator screen and phone controls">
@@ -12,7 +12,13 @@ Mirror a paired iPhone in a resizable Windows window and control it with a mouse
 
 *These examples use the viewer's offline renderer and sample data.*
 
-## Preview 19
+## Preview 20
+
+The PC now stays visible to your iPhone throughout Wi-Fi pairing. Preview 19 withdrew its network announcement as soon as the phone connected, even while the PC was showing the six-digit code. DeviceSteer now distinguishes a failure before the code, an interruption at the code step and a timeout.
+
+[If your iPhone says Connection Interrupted while the PC shows a code](crates/native/CONNECTIVITY.md#if-your-iphone-says-connection-interrupted)
+
+## Manage pairings
 
 Choose **Settings → Connection → Manage pairings** or **Manage pairings** below Reconnect. Stop viewing or cancel any pending connection first.
 
@@ -52,7 +58,7 @@ Click **Settings → Quick → Customize** to choose your five toolbar favorites
   <img src="docs/images/search.png" width="355" alt="Searching for audio settings">
 </p>
 
-See [the guide](crates/native/README.md#whats-new-in-preview-19) for the controls, supported file types and connection limits. The [verification notes](docs/VERIFICATION.md) separate automated checks from physical hardware testing.
+See [the guide](crates/native/README.md#whats-new-in-preview-20) for the controls, supported file types and connection limits. The [verification notes](docs/VERIFICATION.md) separate automated checks from physical hardware testing.
 
 ## Quick settings and privacy
 

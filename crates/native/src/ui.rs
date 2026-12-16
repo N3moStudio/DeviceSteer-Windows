@@ -1407,7 +1407,7 @@ impl Ui {
                 }
                 c.wrap(
                     Box2(cx, y + 301., max, 46.),
-                    "Enter the code only on your own iPhone. Keep this screen private.",
+                    "Keep this code private. If pairing stops on your iPhone, cancel and try again.",
                     13.,
                     DIM,
                 );
@@ -1522,6 +1522,8 @@ impl Ui {
                                 | PairingNoReply
                                 | PairingRejected
                                 | PairingFailed
+                                | PairingCodeInterrupted
+                                | PairingCodeExpired
                                 | PairingIncomplete
                                 | PairingWriteFailed
                         )
@@ -1596,7 +1598,16 @@ impl Ui {
                 c.discovery(cx, cy - 139., self.phase);
             } else {
                 c.circle(cx, cy - 139., 40., 0x183438, 0.);
-                c.icon(cx, cy - 139., if saved { "wifi" } else { "usb" }, MINT);
+                c.icon(
+                    cx,
+                    cy - 139.,
+                    if saved || action == Action::Pair {
+                        "wifi"
+                    } else {
+                        "usb"
+                    },
+                    MINT,
+                );
             }
             c.center(
                 cx,

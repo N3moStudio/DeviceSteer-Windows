@@ -148,6 +148,7 @@ pub fn run() {
         "light",
         "pair",
         "pair-wait",
+        "pair-interrupted",
         "compact",
         "more",
         "custom",
@@ -178,6 +179,14 @@ pub fn run() {
                 ui.devices.clear();
                 ui.wifi_saved.clear();
                 ui.wifi_unreadable = true;
+                (365, 595)
+            }
+            "pair-interrupted" => {
+                ui.mode = Mode::Error;
+                ui.devices.clear();
+                ui.wifi_saved.clear();
+                ui.last_failure =
+                    Some(devicesteer_core::ConnectionDiagnostic::PairingCodeInterrupted);
                 (365, 595)
             }
             "pair-wait" => {

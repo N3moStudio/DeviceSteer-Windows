@@ -1,6 +1,14 @@
-# Preview 19 verification
+# Preview 20 verification
 
 Local testing used Linux x86-64, a Windows x64 build under Wine, and Windows cross-compilers. No physical iPhone or Windows laptop was attached. See [GitHub Actions](https://github.com/N3moStudio/DeviceSteer-Windows/actions) for the native Windows jobs for each commit.
+
+## Preview 20 checks
+
+With an isolated loopback observer and a synthetic TCP client, Preview 19 sent an mDNS goodbye while the test client waited at the code step. In the same test Preview 20 kept the service visible for the duration of the simulated verification delay and withdrew it on completion. This reproduces the premature withdrawal on the PC. Only a physical iPhone can confirm whether it caused a particular interruption.
+
+To repeat the regression test on a host with IPv4 multicast on loopback, run `cargo test -p devicesteer-core --locked stays_visible_during_code_entry -- --ignored`. It uses a test service on UDP port 56884, simulates a connection and checks withdrawal after success, failure and cancellation. The Linux workflow runs it separately. The renderer tests also check that **Try Again** starts pairing after an interruption or timeout even when another saved phone exists.
+
+For a hardware check, use a phone that needs a new pairing. Follow [the pairing steps](../crates/native/CONNECTIVITY.md#if-your-iphone-says-connection-interrupted). Leave the code screen open briefly and check that the phone still accepts the code. Confirm that **Reconnect** works after closing the viewer. Report only the stage and error title. No pairing secrets or screenshots of the code are needed.
 
 ## Preview 19 checks
 

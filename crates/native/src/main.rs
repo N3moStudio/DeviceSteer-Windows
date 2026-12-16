@@ -220,8 +220,16 @@ mod tests {
         assert!(!has(&ui, Action::WifiSettings) && has(&ui, Action::Cancel));
         ui.pin.clear();
         ui.mode = Mode::Error;
-        ui.last_failure = Some(devicesteer_core::ConnectionDiagnostic::PairingNoReply);
-        assert_eq!(paint(&ui).hit(182., 480.), Some(Action::Pair));
+        use devicesteer_core::ConnectionDiagnostic as D;
+        for reason in [
+            D::PairingNoReply,
+            D::PairingFailed,
+            D::PairingCodeInterrupted,
+            D::PairingCodeExpired,
+        ] {
+            ui.last_failure = Some(reason);
+            assert_eq!(paint(&ui).hit(182., 480.), Some(Action::Pair));
+        }
         ui.last_failure = Some(devicesteer_core::ConnectionDiagnostic::WifiUnanswered);
         assert_eq!(paint(&ui).hit(182., 480.), Some(Action::View));
     }

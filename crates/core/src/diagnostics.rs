@@ -89,6 +89,8 @@ pub enum ConnectionDiagnostic {
     PairingNoReply,
     PairingIncomplete,
     PairingFailed,
+    PairingCodeInterrupted,
+    PairingCodeExpired,
     PairingRejected,
     IdentityMismatch,
     AddressFailed,
@@ -215,8 +217,16 @@ impl ConnectionDiagnostic {
                 "The iPhone sent incomplete pairing data. Unlock it and retry. Your saved files are unchanged.",
             ),
             PairingFailed => (
-                "Wi-Fi pairing failed",
-                "Keep the iPhone unlocked on this network and enter the code shown by DeviceSteer.",
+                "Pairing stopped before the code",
+                "Keep the iPhone unlocked. Try again and select DeviceSteer in Developer Mode.",
+            ),
+            PairingCodeInterrupted => (
+                "Pairing interrupted at code step",
+                "Dismiss the prompt on your iPhone. Try again, select DeviceSteer and use the new code.",
+            ),
+            PairingCodeExpired => (
+                "Pairing code expired",
+                "Try again and select DeviceSteer on your iPhone. Use the new code while it’s on screen.",
             ),
             PairingRejected => (
                 "iPhone rejected pairing",

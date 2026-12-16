@@ -2,6 +2,15 @@
 
 **Settings → Quick → Customize → Open last iPhone on startup** can wait up to ten seconds in the foreground for the last viewed device. Choose Reconnect to use an existing pairing. **Quick → Workspace → Connection history** shows recent connection events. Export diagnostics there for a local text report. If the app offers recovery after an interruption, confirm only when you want to reopen the same phone.
 
+## If your iPhone says Connection Interrupted
+
+If the PC shows a six-digit code, the phone has already reached DeviceSteer. Dismiss the message on the iPhone and click **Cancel** on the PC if the code is still visible. Leave your saved pairings and network settings alone.
+
+1. Close older copies of DeviceSteer and open Preview 20. Keep both devices on the same trusted Wi-Fi.
+2. Choose **Pair over Wi-Fi** on the PC, or **Try Again** on the pairing error screen. On the iPhone, open **Settings → Privacy & Security → Developer Mode → Other Devices**, select **DeviceSteer** and tap **Pair**.
+3. Enter your iPhone passcode only on the iPhone. Wait for the separate pairing prompt there, then enter the new six digits shown on the PC. A previous code will no longer work.
+4. If interrupted again, note the Windows error title or whether the PC still displays the code. Keep both codes private. Once pairing succeeds, use **Reconnect** for later sessions.
+
 ## If the laptop is missing on the iPhone
 
 1. Join the same trusted, non-guest home Wi-Fi and unlock the iPhone. On the laptop, choose **Pair over Wi-Fi** and leave that screen open.

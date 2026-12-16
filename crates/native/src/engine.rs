@@ -136,6 +136,8 @@ fn requires_action(reason: ds::ConnectionDiagnostic) -> bool {
             | D::PairingIncomplete
             | D::PairingRejected
             | D::PairingFailed
+            | D::PairingCodeInterrupted
+            | D::PairingCodeExpired
             | D::PairingNoReply
             | D::PairingUnavailable
             | D::PairingUnreadable

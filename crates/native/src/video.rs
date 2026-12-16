@@ -4,7 +4,8 @@ use crate::{
     engine::{Event, Notify},
     layout::{Box2, placement},
 };
-use devicesteer_core::{Display, Frame};
+use devicesteer_core::{Display, Frame, Rotation};
+use std::cell::Cell;
 use tokio::sync::{broadcast, mpsc};
 use windows::{
     Foundation::{TimeSpan, TypedEventHandler},
@@ -80,7 +81,19 @@ pub struct Attach {
     pub result: std::sync::mpsc::Sender<bool>,
 }
 
+// The compositor retains its geometry. Avoid repeat WinRT calls for
+// hover/status repaints. Each new surface starts with an empty cache.
+#[derive(Clone, Copy, PartialEq)]
+struct Bounds {
+    rect: Box2,
+    rotation: Rotation,
+    scale: f32,
+    floating: bool,
+    crop: Option<(f64, f64)>,
+}
+
 pub struct Direct {
+    applied: Cell<Option<Bounds>>,
     target: DesktopWindowTarget,
     sprite: SpriteVisual,
     corners: CompositionRoundedRectangleGeometry,
@@ -90,6 +103,17 @@ impl Direct {
         self.sprite.SetIsVisible(on)
     }
     pub fn place(&self, rect: Box2, display: &Display, scale: f32, floating: bool) -> Result<()> {
+        let key = Bounds {
+            rect,
+            rotation: display.rotation,
+            scale,
+            floating,
+            crop: None,
+        };
+        if self.applied.get() == Some(key) {
+            return Ok(());
+        }
+        self.applied.set(None);
         let (x, y, w, h, angle) = placement(rect, display.rotation);
         let size = Vector2 {
             X: w * scale,
@@ -108,7 +132,9 @@ impl Direct {
             X: x * scale,
             Y: y * scale,
             Z: 0.,
-        })
+        })?;
+        self.applied.set(Some(key));
+        Ok(())
     }
 }
 impl Drop for Direct {
@@ -142,6 +168,7 @@ impl Layer {
         sprite.SetIsVisible(visible)?;
         self.target.SetRoot(&sprite)?;
         Ok(Direct {
+            applied: Cell::default(),
             target: self.target.clone(),
             sprite,
             corners,
@@ -212,6 +239,7 @@ impl Layer {
         sprite.SetClip(&clip)?;
         let source = MediaSource::CreateFromMediaStreamSource(&stream)?;
         let video = Video {
+            applied: Cell::default(),
             target: self.target.clone(),
             sprite,
             surface,
@@ -228,6 +256,7 @@ impl Layer {
     }
 }
 pub struct Video {
+    applied: Cell<Option<Bounds>>,
     target: DesktopWindowTarget,
     sprite: SpriteVisual,
     surface: MediaPlayerSurface,
@@ -241,8 +270,19 @@ impl Video {
         self.sprite.SetIsVisible(on)
     }
     pub fn place(&self, rect: Box2, display: &Display, scale: f32) -> Result<()> {
-        let (x, y, w, h, angle) = placement(rect, display.rotation);
         let (pw, ph) = display.picture_px(self.coded);
+        let key = Bounds {
+            rect,
+            rotation: display.rotation,
+            scale,
+            floating: false,
+            crop: Some((pw, ph)),
+        };
+        if self.applied.get() == Some(key) {
+            return Ok(());
+        }
+        self.applied.set(None);
+        let (x, y, w, h, angle) = placement(rect, display.rotation);
         let width = w * scale * self.coded.0 as f32 / pw as f32;
         let height = h * scale * self.coded.1 as f32 / ph as f32;
         self.sprite.SetSize(Vector2 {
@@ -257,6 +297,7 @@ impl Video {
             Y: y * scale,
             Z: 0.,
         })?;
+        self.applied.set(Some(key));
         Ok(())
     }
 }

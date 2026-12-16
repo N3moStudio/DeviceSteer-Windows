@@ -142,6 +142,8 @@ pub fn run() {
     for kind in [
         "ready",
         "live",
+        "oled",
+        "audio-only",
         "light",
         "pair",
         "compact",
@@ -233,10 +235,19 @@ pub fn run() {
                 }
             }
         };
+        if ui.live() {
+            ui.battery = Some(devicesteer_core::PhoneBattery {
+                percent: 78,
+                charging: Some(true),
+            });
+        }
+        ui.audio_only = kind == "audio-only";
+        set_accent(if kind == "oled" { 2 } else { 0 }, kind == "oled");
         set_light(kind == "light");
         let mut c = Canvas::new(w, h, 1.);
         let v = ui.render(&mut c, &lang);
         set_light(false);
+        set_accent(0, false);
         if let Some(r) = v.screen {
             let backing = c.p.clone();
             calculator(&mut c, r);
@@ -291,6 +302,8 @@ fn settings_panels(root: &str) {
     chart.cap = Some(60);
     for (name, page) in [
         ("quick", Page::Quick),
+        ("workspace", Page::Workspace),
+        ("advice", Page::Performance),
         ("customize", Page::Everyday),
         ("guide", Page::Guide(0)),
         ("guide2", Page::Guide(1)),
@@ -330,6 +343,22 @@ fn settings_panels(root: &str) {
                 ui.recording_time = std::time::Duration::from_secs(87);
             }
         }
+        if name == "workspace" {
+            ui.battery = Some(devicesteer_core::PhoneBattery {
+                percent: 78,
+                charging: Some(true),
+            });
+            prefs.theme = crate::preferences::Theme::Black;
+            prefs.accent = 2;
+            prefs.corners = 2;
+        }
+        if name == "advice" {
+            ui.can_apply = true;
+            ui.recommendation = Some("Try Auto size with a 960 px ceiling.");
+            ui.benchmark = "30 s  ·  56 fps  ·  4% CPU  ·  146 MiB".into();
+            prefs.adaptive_size = true;
+        }
+        set_accent(prefs.accent, name == "workspace");
         set_light(name == "light");
         let mut c = Canvas::new((W * 1.5) as u32, (H * 1.5) as u32, 1.5);
         Panel {
@@ -352,6 +381,7 @@ fn settings_panels(root: &str) {
         );
         c.p.save_png(format!("{root}/Settings-{name}.png")).unwrap();
         set_light(false);
+        set_accent(0, false);
     }
 }
 

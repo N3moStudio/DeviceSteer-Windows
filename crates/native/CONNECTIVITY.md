@@ -1,5 +1,7 @@
 # Connect your iPhone near you or away from home
 
+**Settings → Quick → Customize → Open last iPhone on startup** can wait up to ten seconds in the foreground for the last viewed device. Choose Reconnect to use an existing pairing. **Quick → Workspace → Connection history** shows recent connection events. Export diagnostics there for a local text report. If the app offers recovery after an interruption, confirm only when you want to reopen the same phone.
+
 For the first test, keep your iPhone and PC together. Pair over Wi-Fi in DeviceSteer, choose **View Screen**, open Calculator and click a digit. Verify it appears on the phone. This confirms picture and input independently. A previous USB trust prompt alone does not create the wireless pairing used by the private IP option.
 
 | Where the phone is | What to try | What can prevent it |

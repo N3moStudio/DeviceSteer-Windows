@@ -1,27 +1,40 @@
-# DeviceSteer Native · Preview 17 · Windows 11 ARM64 and x64
+# DeviceSteer Native · Preview 18 · Windows 11 ARM64 and x64
 
 ## Install or update
 
 Close all copies of DeviceSteer. Choose one package. The viewer can reuse your existing DeviceSteer Wi-Fi pairing on the same Windows account.
 
-- **ARM64 setup for Windows on Arm** — Run `DeviceSteer-Preview17-Setup-ARM64.exe`, then open DeviceSteer from Start.
-- **x64 setup for Intel and AMD** — Run `DeviceSteer-Preview17-Setup-x64.exe`.
+- **ARM64 setup for Windows on Arm** — Run `DeviceSteer-Preview18-Setup-ARM64.exe`, then open DeviceSteer from Start.
+- **x64 setup for Intel and AMD** — Run `DeviceSteer-Preview18-Setup-x64.exe`.
 
   Both installers update the app for your Windows account in
   `%LOCALAPPDATA%\Programs\DeviceSteer`. For future updates, close the app and run the new Setup.
-- **Portable ZIP** — Use Extract All on `DeviceSteer-Preview17-ARM64.zip` in a new folder on ARM64.
-  Use `DeviceSteer-Preview17-x64.zip` on an Intel or AMD PC.
+- **Portable ZIP** — Use Extract All on `DeviceSteer-Preview18-ARM64.zip` in a new folder on ARM64.
+  Use `DeviceSteer-Preview18-x64.zip` on an Intel or AMD PC.
   Run `devicesteer-native.exe` with its matching `DeviceSteerHEVC.dll` beside it.
 
-Check that the title says Preview 17. This prototype is unsigned. Keep Windows protections enabled.
+Check that the title says Preview 18. This prototype is unsigned. Keep Windows protections enabled.
 
 **Settings → Quick → Updates** checks GitHub for a newer public release with the matching
 Windows installer. **Check for updates on startup** is off by default. The automatic prompt
-waits for the idle viewer. Choose **Get installer** or confirm the prompt to open a browser
-download. Close DeviceSteer before running Setup yourself. Downloads never run automatically.
+waits for the idle viewer. Choose **Get installer** and confirm the download. DeviceSteer checks the GitHub SHA-256 digest, size and installer metadata, then saves the file in `Downloads\DeviceSteer`. Close DeviceSteer and run Setup yourself. Downloads never run automatically.
 Source commits, draft releases and prereleases do not trigger notifications.
 
-## What's new in Preview 17
+## What's new in Preview 18
+
+Open **Settings → Quick → Workspace**. Pick one of five accents, choose OLED for a black background, or change the corners of the phone-only window. The iPhone battery appears when the active phone supplies a valid reading. Charging status may be unavailable.
+
+- **Full screen** fills the monitor. Use **Exit full screen**, double-click empty space in the viewer header, or press Escape to return. Double-clicking the phone still sends taps to iOS.
+- **Mouse & keys** assigns the two side buttons and viewer shortcuts such as Ctrl+Shift+S. Mouse 4 starts as Back. Mouse 5 and the letter and digit shortcuts start unassigned.
+- **Audio only** hides video and disables phone input while keeping the session connected. Select it from Workspace or Audio. Choose **Show screen** to return. Stop recording and exit phone-only mode first. The phone still sends video and some decoding continues. This mode does not force a Bluetooth route. For laptop sound, select Laptop in Audio, connect the receiver and select the PC in iPhone Control Center.
+- **Connection history** shows the latest eight local events. **Export diagnostics** writes a text report with up to 24 events and technical settings in Downloads. It excludes phone identifiers, network addresses, screenshots, pairing data and clipboard contents. Review the file before sharing it.
+- If a session ends unexpectedly, DeviceSteer can offer to reconnect to the same available phone and restore the saved window. It asks first. Recording and clipboard sync stay off.
+
+Open **Quick → Preview size → Auto** to adjust the native preview for the window and sustained CPU or conversion load. It respects a previous smaller size limit. Select Full first to clear that limit. **Frame limit → Auto** is independent. Full remains the initial size for new users. An inactive viewer completely covered by ordinary opaque windows can skip preview work until visible again. Recordings retain source resolution.
+
+Use **Performance → Run 30 s benchmark** while scrolling or playing video. When an adjustment is available, **Apply now** saves it to the current iPhone profile. The benchmark alone never changes your settings. Direct GPU presentation remains optional while driver compatibility is under evaluation.
+
+## Getting started
 
 The three-page tour opens the first time you use this version. Choose **Skip tour** to close it or **Settings → Quick → Customize → First steps** to see it again. Click **Find a setting** and type, for example, "audio" or "swipe". Select a result to open its page or menu. Searching is local and does not change settings.
 
@@ -35,7 +48,7 @@ The three-page tour opens the first time you use this version. Choose **Skip tou
 
 ### Reconnect and switch cables
 
-- **Open last iPhone on startup** makes one attempt on launch with the last phone you actually viewed. View that phone once and exit normally to remember it. A missing, locked or unprepared phone may require manual action. Automatic launch skips record-on-connection. No new pairing is created and the app does not launch at Windows sign-in.
+- **Open last iPhone on startup** allows up to ten seconds for the last phone you viewed to appear. Switching away or starting another action cancels the wait. View that phone once and exit normally to remember it. A missing, locked or unprepared phone may require manual action. Automatic launch skips record-on-connection. No new pairing is created and the app does not launch at Windows sign-in.
 - With viewing stopped, enable **Prefer a connected USB cable** to prioritize a trusted cable over Wi-Fi and enable recovery. It overrides **Prefer Wi-Fi** and **Switch on disconnect** until turned off. Connect the cable during an idle Wi-Fi session to switch. Expect a short interruption. The viewer avoids voluntary switches during recording, clipboard activity, dimming, lock or active input. Unplugging can still interrupt those activities. A return to Wi-Fi requires a separate saved wireless pairing and a reachable iPhone. Restart recording and sync after recovery.
 - Manually entered network addresses are excluded from both features. Use only trusted local networks.
 
@@ -408,5 +421,5 @@ Settings are in `%LOCALAPPDATA%\local.devicesteer.viewer\preview-settings.json`.
 folder private because it also holds pairing data. Uninstalling via Windows Settings →
 Apps → Installed apps leaves settings, pairings and captures in place.
 
-See `DeviceSteer-Preview17-Source.zip` for source and build scripts and `Licenses\FFmpeg.txt`
+See `DeviceSteer-Preview18-Source.zip` for source and build scripts and `Licenses\FFmpeg.txt`
 for library licensing and rebuild instructions.

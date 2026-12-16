@@ -40,6 +40,7 @@ pub(super) enum Tool {
     Edge(usize),
     Rate(u32),
     Adaptive,
+    AutoSize,
     CheckUpdates,
     AutoUpdates,
     Releases,
@@ -188,7 +189,7 @@ impl App {
             } else {
                 "native.phoneOnly"
             };
-            add(m, Float, t(label), false, true)?;
+            add(m, Float, t(label), false, !u.audio_only)?;
         }
         add(m, Pin, t("p4.pin"), floating::pinned(self.hwnd), true)?;
         add(m, Settings, t("bar.settings"), false, true)?;
@@ -204,7 +205,7 @@ impl App {
         root.separator()?;
         let access = !u.locked && !u.paused;
         if u.live() {
-            let input = access && !u.view_only;
+            let input = access && !u.view_only && !u.audio_only;
             let controls = root.sub(t("p4.control"))?;
             link(controls, Section::Controls);
             add(controls, ControlCenter, t("p4.cc"), false, input)?;
@@ -235,7 +236,7 @@ impl App {
                 Capture(Command::Export),
                 t("p5.export"),
                 false,
-                access,
+                access && !u.audio_only,
             )?;
             add(
                 clipboard,
@@ -249,7 +250,7 @@ impl App {
                 Capture(Command::Receive),
                 t("p4.receive"),
                 false,
-                access,
+                access && !u.audio_only,
             )?;
             add(
                 clipboard,
@@ -259,14 +260,20 @@ impl App {
                 input || self.sync,
             )?;
             root.separator()?;
-            add(m, Capture(Command::Screenshot), t("p4.shot"), false, access)?;
+            add(
+                m,
+                Capture(Command::Screenshot),
+                t("p4.shot"),
+                false,
+                access && !u.audio_only,
+            )?;
             let label = if u.recording { "p4.end" } else { "p4.record" };
             add(
                 m,
                 Capture(Command::Record(!u.recording)),
                 t(label),
                 u.recording,
-                access || u.recording,
+                (access && !u.audio_only) || u.recording,
             )?;
         }
         let check = root.sub(t("p5.audioCheck"))?;
@@ -355,7 +362,20 @@ impl App {
             p.processor || p.direct,
             automatic && !p.direct,
         )?;
-        add(perf, Fit, "Preview size   ·   Fit window", p.fit, can_set)?;
+        add(
+            perf,
+            AutoSize,
+            "Preview size   ·   Auto",
+            p.adaptive_size,
+            can_set,
+        )?;
+        add(
+            perf,
+            Fit,
+            "Preview size   ·   Fit window",
+            p.fit && !p.adaptive_size,
+            can_set,
+        )?;
         for edge in [0, 1440, 960, 720] {
             let option = if edge == 0 {
                 t("p4.native").to_owned()
@@ -366,7 +386,7 @@ impl App {
                 perf,
                 Edge(edge),
                 &format!("{}   ·   {option}", t("p4.resolution")),
-                !p.fit && p.edge == edge,
+                !p.adaptive_size && !p.fit && p.edge == edge,
                 can_set,
             )?;
         }
@@ -571,7 +591,11 @@ impl App {
             }
             DirectGpu => self.prefs.direct = !self.prefs.direct,
             Gpu => self.prefs.processor = !self.prefs.processor,
+            AutoSize => {
+                self.prefs.adaptive_size = true;
+            }
             Edge(n) => {
+                self.prefs.adaptive_size = false;
                 self.prefs.fit = false;
                 self.prefs.edge = n;
             }
@@ -595,8 +619,13 @@ impl App {
                 }
             }
             BatteryCap => self.prefs.battery_cap = !self.prefs.battery_cap,
-            Apply(preset) => preset.apply(&mut self.prefs),
-            Fit => self.prefs.fit = true,
+            Apply(preset) => {
+                preset.apply(&mut self.prefs);
+            }
+            Fit => {
+                self.prefs.adaptive_size = false;
+                self.prefs.fit = true;
+            }
             Failover => self.prefs.failover = !self.prefs.failover,
             Tray => self.prefs.tray = !self.prefs.tray,
             Swap(command, vk) => {

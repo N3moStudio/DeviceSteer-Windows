@@ -27,7 +27,42 @@ pub fn set_light(on: bool) {
 pub fn light() -> bool {
     LIGHT.get()
 }
+thread_local! {static STYLE:std::cell::Cell<(u8,bool)>=const {std::cell::Cell::new((0,false))};}
+pub fn set_accent(index: u8, black: bool) {
+    STYLE.set((index.min(4), black));
+}
+pub fn swatch(index: u8) -> u32 {
+    // Separate these values from semantic UI colors so swatches keep their own hue.
+    let colors = if light() {
+        [0x006b60, 0x145f95, 0x6140ad, 0x9e335d, 0x875100]
+    } else {
+        [0x73ead2, 0x82caff, 0xc1a4ff, 0xff9fc4, 0xffcf78]
+    };
+    colors[index.min(4) as usize]
+}
 fn palette(c: u32) -> u32 {
+    let (index, black) = STYLE.get();
+    if black && !light() {
+        match c {
+            BASE => return 0,
+            SIDE | 0x17171b => return 0x0c0c0f,
+            _ => {}
+        }
+    }
+    if index != 0 {
+        let accent = swatch(index);
+        let base = if light() { 0xffffff } else { BASE };
+        match c {
+            MINT => return accent,
+            0x9ff5de | 0x89f3df => return mix(accent, if light() { 0 } else { 0xffffff }, 0.16),
+            0x193c37 | 0x163b39 | 0x183438 | 0x1a3c36 | 0x172f32 | 0x203634 | 0x203d38
+            | 0x203d39 | 0x20403f | 0x24433e | 0x233f3c | 0x152e2c => {
+                return mix(base, accent, 0.17);
+            }
+            0x265249 | 0x254a45 | 0x2d615e | 0x466d65 => return mix(base, accent, 0.3),
+            _ => {}
+        }
+    }
     if !light() {
         return c;
     }

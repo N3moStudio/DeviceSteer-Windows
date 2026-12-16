@@ -8,8 +8,10 @@ use windows::Win32::{
     Graphics::Gdi::*,
     UI::{HiDpi::GetDpiForWindow, Input::KeyboardAndMouse::*, WindowsAndMessaging::*},
 };
+mod fullscreen;
 mod history;
 mod study;
+pub use fullscreen::{enter_fullscreen, exit_fullscreen};
 pub use history::select_phone;
 pub use study::{begin_study, end_study, snap};
 
@@ -22,6 +24,7 @@ struct Floating {
 }
 
 thread_local! {
+    static CORNERS: Cell<u8> = const { Cell::new(1) };
     static FLOAT: Cell<Option<Floating>> = const { Cell::new(None) };
     static COMPACT: Cell<Option<RECT>> = const { Cell::new(None) };
     static MAXIMIZED: Cell<bool> = const { Cell::new(false) };
@@ -129,7 +132,9 @@ fn maximized(p: WINDOWPLACEMENT) -> bool {
 
 pub fn save(hwnd: HWND) -> Value {
     history::remember(hwnd);
-    let normal = FLOAT.get().map(|f| f.placement).or_else(|| placement(hwnd));
+    let normal = fullscreen::original()
+        .or_else(|| FLOAT.get().map(|f| f.placement))
+        .or_else(|| placement(hwnd));
     let coords = |r: RECT| [r.left, r.top, r.right, r.bottom];
     json!({
         "normal": normal.map(|p| coords(p.rcNormalPosition)),
@@ -246,6 +251,9 @@ fn place(hwnd: HWND, ratio: f32, reference: RECT, entering: bool, scale: f32) ->
 }
 
 pub fn toggle(hwnd: HWND, aspect: f32) {
+    if fullscreen::original().is_some() {
+        return;
+    }
     if active() {
         restore(hwnd);
         return;
@@ -339,13 +347,42 @@ pub fn aspect(hwnd: HWND, ratio: f32) {
     }
 }
 
+/// Corner shape belongs to the display window only. Never crop the encoder
+/// or rescale touch coordinates to compensate for its outline.
+pub fn set_corners(hwnd: HWND, style: u8) {
+    if CORNERS.replace(style) == style {
+        return;
+    }
+    let Some(mut f) = FLOAT.get() else {
+        return;
+    };
+    f.region_size = (0, 0);
+    FLOAT.set(Some(f));
+    let mut r = RECT::default();
+    if unsafe { !IsIconic(hwnd).as_bool() && GetClientRect(hwnd, &mut r).is_ok() } {
+        corners(hwnd, f, r.right, r.bottom);
+    }
+}
+
+fn diameter(style: u8, w: i32, h: i32) -> i32 {
+    match style {
+        0 => 0,
+        2 => (w.min(h) / 3).max(2),
+        _ => (w.min(h) / 5).max(2),
+    }
+}
+
 fn corners(hwnd: HWND, mut f: Floating, w: i32, h: i32) {
     if w <= 0 || h <= 0 || f.region_size == (w, h) {
         return;
     }
-    let diameter = (w.min(h) / 5).max(2);
+    let diameter = diameter(CORNERS.get(), w, h);
     unsafe {
-        let region = CreateRoundRectRgn(0, 0, w + 1, h + 1, diameter, diameter);
+        let region = if diameter == 0 {
+            CreateRectRgn(0, 0, w, h)
+        } else {
+            CreateRoundRectRgn(0, 0, w + 1, h + 1, diameter, diameter)
+        };
         if region.is_invalid() {
             return;
         }
@@ -353,6 +390,8 @@ fn corners(hwnd: HWND, mut f: Floating, w: i32, h: i32) {
         f.region_size = (w, h);
         FLOAT.set(Some(f));
         if SetWindowRgn(hwnd, Some(region), true) == 0 {
+            f.region_size = (0, 0);
+            FLOAT.set(Some(f));
             // Windows owns the region only after a successful call.
             let _ = DeleteObject(region.into());
         }
@@ -426,6 +465,9 @@ fn resize(r: &mut RECT, side: u32, ratio: f32, scale: f32) {
 /// Called before the main procedure borrows App. The lParam pointers are
 /// provided by Windows for the matching message only.
 pub fn message(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> Option<LRESULT> {
+    if fullscreen::original().is_some() {
+        return fullscreen::message(hwnd, msg, wp, lp);
+    }
     if matches!(msg, WM_ENTERSIZEMOVE | WM_DPICHANGED | WM_EXITSIZEMOVE) {
         study::reset_frame();
     }
@@ -512,6 +554,14 @@ pub fn message(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> Option<LRESULT> 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn floating_corners_follow_the_short_edge_across_rotation() {
+        for (style, want) in [(0, 0), (1, 60), (2, 100), (255, 60)] {
+            assert_eq!(diameter(style, 300, 660), want);
+            assert_eq!(diameter(style, 660, 300), want);
+        }
+    }
 
     fn rect(left: i32, top: i32, right: i32, bottom: i32) -> RECT {
         RECT {

@@ -35,6 +35,7 @@ pub enum Event {
     Transport(ds::Transport),
     Quality(ds::StreamQuality),
     Capture(capture::Update),
+    Battery(Option<ds::PhoneBattery>),
     Dim(bool),
     Audio(Option<Arc<audio::Meter>>),
     Lock(Option<bool>, usize),
@@ -701,6 +702,34 @@ async fn spotlight(c: &mut Controller) -> Result<()> {
     press
 }
 
+// Start only after the first picture. A low-priority, independent request
+// must never stall the HID / video loop. Dropping Abort cancels sleep or I/O.
+fn phone_battery(session: &Session, notify: Notify) -> Abort<()> {
+    let probe = ds::BatteryProbe::new(session);
+    Abort(tokio::task::spawn_local(async move {
+        let Some(mut probe) = probe else { return };
+        let mut last = None;
+        let mut misses = 0;
+        tokio::time::sleep(Duration::from_millis(1500)).await;
+        loop {
+            let current = probe.ask().await;
+            if current != last {
+                notify(Event::Battery(current));
+                last = current;
+            }
+            if current.is_some() {
+                misses = 0;
+            } else {
+                misses += 1;
+                if misses >= 3 {
+                    return;
+                }
+            }
+            tokio::time::sleep(Duration::from_secs(45)).await;
+        }
+    }))
+}
+
 fn start_audio(
     media: &mut ds::MediaSession,
     on: bool,
@@ -1066,6 +1095,7 @@ async fn watch(
     }
     let (_monitor, mut changes) = observe(&stream, notify.clone());
     let mut audio = start_audio(media, options.audio, &notify);
+    let mut battery = None;
     let backend = options.backend;
     let render = codec::Options {
         edge: options.edge,
@@ -1142,6 +1172,7 @@ async fn watch(
                         None => bail!("Video connection closed"),
                         Some(VideoChange::Lost) => {
                             if recovery.lost() {
+                                battery.take();
                                 cable.0.take();
                                 state.epoch += 1;
                                 notify(Event::Paused(true));
@@ -1169,6 +1200,7 @@ async fn watch(
                     locked = next;
                     notify(Event::Lock(status, revision));
                     if locked {
+                        battery.take();
                         cable.0.take();
                         suspend(c, &mut gesture, &mut cap).await?;
                     }
@@ -1229,6 +1261,8 @@ async fn watch(
                         }
                     } else if matches!(cmd, Input::Resume) {
                         cable.0.take();
+                        battery.take();
+                        notify(Event::Battery(None));
                         if options.failover && state.presented.is_some() && recovery.deadline.is_none() {
                             check_after_wake(c, &stream).await?;
                         }
@@ -1357,6 +1391,9 @@ async fn watch(
             }
             if recovery.resume() {
                 notify(Event::Paused(false));
+            }
+            if startup.is_none() && recovery.deadline.is_none() && !locked {
+                battery.get_or_insert_with(|| phone_battery(&c.session, notify.clone()));
             }
         }
     };

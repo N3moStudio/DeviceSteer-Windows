@@ -8,10 +8,7 @@ use std::{
     sync::Mutex,
     time::{Duration, Instant},
 };
-use tokio::{
-    sync::{broadcast, mpsc},
-    task::JoinHandle,
-};
+use tokio::{sync::broadcast, task::JoinHandle};
 
 // A snapshot when Tools opens avoids per-packet messages and idle UI timers.
 // Retain timestamps and queue state, never sample data.
@@ -22,12 +19,71 @@ struct Signal {
     queued: Option<Instant>,
     retrying: bool,
 }
+// Only the optional PC copy passes through this playout queue. The iOS
+// Bluetooth route and the recording codec own their own clocks.
 #[derive(Default)]
-pub struct Meter(Mutex<Signal>);
+struct PreviewTiming {
+    frames: [u32; 5],
+    count: usize,
+    latest: Option<Instant>,
+}
+
+impl PreviewTiming {
+    const MAX_GAP: Duration = Duration::from_millis(250);
+
+    fn fresh(&self, now: Instant) -> bool {
+        self.latest
+            .is_some_and(|at| now.saturating_duration_since(at) < Self::MAX_GAP)
+    }
+
+    fn observe(&mut self, arrived: Instant, now: Instant) {
+        let Some(delay) = now.checked_duration_since(arrived) else {
+            return;
+        };
+        if !self.fresh(now) {
+            self.count = 0;
+        }
+        if delay >= Self::MAX_GAP {
+            return;
+        }
+        self.latest = Some(now);
+        self.frames.rotate_left(1);
+        self.frames[4] = delay.as_micros() as u32;
+        self.count = (self.count + 1).min(self.frames.len());
+    }
+
+    // A solitary slow keyframe or sporadic update on a static screen should
+    // never increase audio latency. Expire samples without an idle timer.
+    fn median_us(&self, now: Instant) -> u32 {
+        if self.count < self.frames.len() || !self.fresh(now) {
+            return 0;
+        }
+        let mut samples = self.frames;
+        samples.sort_unstable();
+        samples[2]
+    }
+}
+
+#[derive(Default)]
+pub struct Meter {
+    signal: Mutex<Signal>,
+    preview: Mutex<PreviewTiming>,
+}
 
 impl Meter {
+    pub fn video_frame(&self, arrived: Instant) {
+        // Neither side waits on the other. A missed sample is harmless.
+        if let Ok(mut preview) = self.preview.try_lock() {
+            preview.observe(arrived, Instant::now());
+        }
+    }
+
+    fn video_delay_us(&self, now: Instant) -> u32 {
+        self.preview.try_lock().map_or(0, |p| p.median_us(now))
+    }
+
     fn record(&self, signal: i32, now: Instant) {
-        let mut s = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        let mut s = self.signal.lock().unwrap_or_else(|e| e.into_inner());
         s.latest = Some(now);
         if signal >= 0 {
             s.queued = Some(now);
@@ -39,14 +95,14 @@ impl Meter {
     }
     fn retrying(&self, now: Instant) {
         // The old device's queued and audible timestamps are no longer valid.
-        *self.0.lock().unwrap_or_else(|e| e.into_inner()) = Signal {
+        *self.signal.lock().unwrap_or_else(|e| e.into_inner()) = Signal {
             latest: Some(now),
             retrying: true,
             ..Signal::default()
         };
     }
     pub fn key(&self, now: Instant) -> &'static str {
-        let s = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        let s = self.signal.lock().unwrap_or_else(|e| e.into_inner());
         let recent = |t: Option<Instant>, ms| {
             t.is_some_and(|at| now.saturating_duration_since(at) < Duration::from_millis(ms))
         };
@@ -123,20 +179,39 @@ pub fn spawn(
     forward(rx, move |rx| winmm::play(rx, &meter))
 }
 
+// Keep the newest 40 ms if the driver or DLL loader stalls. A full FIFO
+// that discards new arrivals would replay the oldest audio on recovery.
+const AUDIO_SLOTS: usize = 4;
+
+struct AudioInbox(broadcast::Receiver<MediaPacket>);
+
+impl AudioInbox {
+    fn blocking_recv(&mut self) -> Option<MediaPacket> {
+        loop {
+            match self.0.blocking_recv() {
+                Ok(_) if self.0.is_closed() => return None,
+                Ok(packet) => return Some(packet),
+                Err(broadcast::error::RecvError::Lagged(_)) => continue,
+                Err(broadcast::error::RecvError::Closed) => return None,
+            }
+        }
+    }
+}
+
 fn forward(
     mut rx: broadcast::Receiver<MediaPacket>,
-    play: impl FnOnce(mpsc::Receiver<MediaPacket>) -> Result<()> + Send + 'static,
+    play: impl FnOnce(AudioInbox) -> Result<()> + Send + 'static,
 ) -> JoinHandle<Result<()>> {
     tokio::spawn(async move {
-        let (tx, audio) = mpsc::channel(6);
-        let mut worker = tokio::task::spawn_blocking(move || play(audio));
+        let (tx, audio) = broadcast::channel(AUDIO_SLOTS);
+        let mut worker = tokio::task::spawn_blocking(move || play(AudioInbox(audio)));
         loop {
             tokio::select! {
                 result = &mut worker => return result?,
                 packet = rx.recv() => match packet {
-                    Ok(p) if p.kind == StreamKind::Audio => {
+                    Ok(p) if p.kind == StreamKind::Audio && p.audio_frame().is_some() => {
                         // Never block the device runtime on the audio driver.
-                        let _ = tx.try_send(p);
+                        let _ = tx.send(p);
                     }
                     Ok(_) => {}
                     Err(broadcast::error::RecvError::Lagged(_)) => rx = rx.resubscribe(),
@@ -161,9 +236,9 @@ struct Stream {
 }
 
 impl Stream {
-    fn next<'a>(&mut self, packet: &'a MediaPacket) -> Option<&'a [u8]> {
+    fn next<'a>(&mut self, packet: &'a MediaPacket, now: Instant) -> Option<&'a [u8]> {
         // Device and audio driver stalls must not build up a delayed soundtrack.
-        if packet.at.elapsed() > Duration::from_millis(60) {
+        if now.saturating_duration_since(packet.at) > Duration::from_millis(40) {
             self.last = None;
             return None;
         }
@@ -196,7 +271,7 @@ impl Stream {
 
     /// Target queue lead, in 10 ms PCM packets. Six hardware buffers
     /// remain the hard limit even after a large burst.
-    fn lead(&self) -> u32 {
+    fn lead(&self, now: Instant, video_delay_us: u32) -> u32 {
         let blocks = match self.jitter {
             0..=2_500 => 1,
             2_501..=8_500 => 2,
@@ -205,7 +280,15 @@ impl Stream {
         // Leave space for the remaining packets in the burst. Adding a full
         // 30 ms of silence to a packet already 30 ms late can fill all six
         // driver buffers before those packets have caught up.
-        blocks.min((45_000 - self.late) / 10_000)
+        let age = self.last.map_or(0, |(_, at)| {
+            now.saturating_duration_since(at).as_micros().min(45_000) as u32
+        });
+        // Use local video delay only as a small bias. The OS audio device
+        // and display have additional, unmeasured latency. Never stack a
+        // longer lead on already-late audio, nor delay frames for audio.
+        let target = video_delay_us.saturating_sub(age + 5_000) / 10_000;
+        let room = (45_000 - self.late).saturating_sub(age) / 10_000;
+        blocks.max(target.min(3)).min(room.max(1))
     }
 }
 
@@ -316,22 +399,20 @@ mod winmm {
         }
     }
 
-    pub(super) fn play(mut rx: mpsc::Receiver<MediaPacket>, meter: &Meter) -> Result<()> {
+    pub(super) fn play(mut rx: AudioInbox, meter: &Meter) -> Result<()> {
         let mut player = Player::new()?;
         let mut stream = Stream::default();
         let mut errors = 0;
         let mut recovery = Recovery::default();
         while let Some(packet) = rx.blocking_recv() {
-            if rx.is_closed() {
-                break;
-            }
-            let Some(data) = stream.next(&packet) else {
+            let before = Instant::now();
+            let Some(data) = stream.next(&packet, before) else {
                 continue;
             };
             if !recovery.ready(packet.at) {
                 continue;
             }
-            let lead = stream.lead();
+            let lead = stream.lead(before, meter.video_delay_us(before));
             if player.lead != lead
                 && let Some(delay) = player.delay
             {
@@ -468,14 +549,84 @@ mod tests {
     #[test]
     fn accepts_wraparound_and_skips_stale_packets_and_duplicates() {
         let mut stream = Stream::default();
-        assert!(stream.next(&packet(65535)).is_some());
-        assert!(stream.next(&packet(0)).is_some());
-        assert!(stream.next(&packet(65535)).is_none());
-        assert!(stream.next(&packet(0)).is_none());
+        assert!(stream.next(&packet(65535), Instant::now()).is_some());
+        assert!(stream.next(&packet(0), Instant::now()).is_some());
+        assert!(stream.next(&packet(65535), Instant::now()).is_none());
+        assert!(stream.next(&packet(0), Instant::now()).is_none());
         let mut stale = packet(1);
         stale.at -= Duration::from_secs(1);
-        assert!(stream.next(&stale).is_none());
-        assert!(stream.next(&packet(2)).is_some());
+        assert!(stream.next(&stale, Instant::now()).is_none());
+        assert!(stream.next(&packet(2), Instant::now()).is_some());
+    }
+
+    #[test]
+    fn stalls_keep_only_the_latest_audio_and_abort_discards_the_tail() {
+        let (tx, rx) = broadcast::channel(AUDIO_SLOTS);
+        let mut inbox = AudioInbox(rx);
+        for seq in 0..20 {
+            tx.send(packet(seq)).unwrap();
+        }
+        for seq in 16..19 {
+            assert_eq!(inbox.blocking_recv().unwrap().audio_frame().unwrap().0, seq);
+        }
+        drop(tx);
+        assert!(inbox.blocking_recv().is_none());
+    }
+
+    #[test]
+    fn matching_video_delay_is_bounded_and_expires_on_idle() {
+        let meter = Meter::default();
+        let now = Instant::now();
+        meter.video_frame(now);
+        assert_eq!(meter.video_delay_us(now), 0);
+        let mut timing = PreviewTiming::default();
+        for ms in [5, 6, 120, 5, 4] {
+            timing.observe(now - Duration::from_millis(ms), now);
+        }
+        let mut stream = Stream::default();
+        assert_eq!(stream.lead(now, timing.median_us(now)), 1);
+        for ms in [32, 40, 110, 35, 33] {
+            timing.observe(now - Duration::from_millis(ms), now);
+        }
+        assert_eq!(timing.median_us(now), 35_000);
+        assert_eq!(stream.lead(now, timing.median_us(now)), 3);
+        assert_eq!(stream.lead(now, 27_000), 2);
+        assert_eq!(stream.lead(now, 200_000), 3);
+        let quiet = now + Duration::from_millis(250);
+        assert_eq!(timing.median_us(quiet), 0);
+        timing.observe(quiet - Duration::from_millis(40), quiet);
+        assert_eq!(timing.median_us(quiet), 0);
+        let mut p = packet(19);
+        p.at = now;
+        assert!(stream.next(&p, now).is_some());
+        assert_eq!(stream.lead(now + Duration::from_millis(25), 35_000), 1);
+        assert!(stream.next(&p, now + Duration::from_millis(41)).is_none());
+        assert!(stream.last.is_none());
+    }
+
+    #[test]
+    fn four_hours_of_simulated_audio_never_accumulate_preview_delay() {
+        let mut stream = Stream::default();
+        let mut p = packet(0);
+        let start = p.at;
+        for seq in 0..1_440_000_u64 {
+            // Repeated sequence rollovers, brief packet bursts and driver stalls.
+            Arc::get_mut(&mut p.data).unwrap()[2..4].copy_from_slice(&(seq as u16).to_be_bytes());
+            let ms = seq * 10;
+            let burst = (seq % 311) < 4;
+            p.at =
+                start + Duration::from_millis(if burst { ms + (3 - seq % 311) * 10 } else { ms });
+            let age = if seq % 2_001 == 0 { 70 } else { seq % 10 };
+            let now = p.at + Duration::from_millis(age);
+            assert_eq!(stream.next(&p, now).is_some(), age <= 40);
+            let preview = if seq % 1_000 < 100 { 130_000 } else { 5_000 };
+            let lead = stream.lead(now, preview);
+            assert!((1..=3).contains(&lead));
+            // Once jitter has decayed and video is fast, every burst recovers.
+            if seq % 311 > 200 && preview == 5_000 {
+                assert_eq!(lead, 1);
+            }
+        }
     }
 
     #[test]
@@ -485,8 +636,8 @@ mod tests {
         let receive = |s: &mut Stream, seq, ms| {
             let mut p = packet(seq);
             p.at = start + Duration::from_millis(ms);
-            assert!(s.next(&p).is_some());
-            s.lead()
+            assert!(s.next(&p, p.at).is_some());
+            s.lead(p.at, 0)
         };
         assert_eq!(receive(&mut stream, 0, 0), 1);
         for seq in 1..100 {
@@ -499,7 +650,7 @@ mod tests {
         for seq in 105..300 {
             receive(&mut stream, seq, 10 * u64::from(seq));
         }
-        assert_eq!(stream.lead(), 1);
+        assert_eq!(stream.lead(stream.last.unwrap().1, 0), 1);
         assert_eq!(receive(&mut stream, 300, 3200), 1);
         // After a real pause the sender can resume with another sequence.
         assert_eq!(receive(&mut stream, 7, 3900), 1);

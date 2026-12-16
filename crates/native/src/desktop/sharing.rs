@@ -295,6 +295,7 @@ impl App {
     fn may_share(&self) -> bool {
         self.ui.live()
             && !self.covered()
+            && !self.ui.audio_only
             && !self.ui.locked
             && !self.ui.paused
             && !self.exiting

@@ -350,8 +350,43 @@ fn execute(hwnd: HWND, id: Choice) {
         let tool = match id {
             Close | ClearSearch | Match(_) | MoreResults(_) | Tab(_) | ShowQuick | ShowAudio
             | ShowConnection => return,
-            Launch | Cable | Snap | Profiles => {
+            AudioOnly | Fullscreen | Bindings | History | ExportReport => {
                 match id {
+                    AudioOnly => a.activate(Action::AudioOnly),
+                    Fullscreen => a.activate(Action::Fullscreen),
+                    Bindings => a.edit_bindings(),
+                    History | ExportReport => unsafe {
+                        let _ = PostMessageW(
+                            Some(a.hwnd),
+                            if id == History {
+                                recovery::HISTORY
+                            } else {
+                                recovery::EXPORT
+                            },
+                            WPARAM(0),
+                            LPARAM(0),
+                        );
+                    },
+                    _ => unreachable!(),
+                }
+                close = true;
+                return;
+            }
+            ApplyAdvice => {
+                a.apply_calibration();
+                return;
+            }
+            AdaptiveSize => Tool::AutoSize,
+            Accent(_) | Corners(_) | Launch | Cable | Snap | Profiles => {
+                match id {
+                    Accent(n) => {
+                        a.prefs.accent = n;
+                        a.follow_theme();
+                    }
+                    Corners(n) => {
+                        a.prefs.corners = n;
+                        floating::set_corners(a.hwnd, n);
+                    }
                     Launch => a.prefs.launch = !a.prefs.launch,
                     Cable => a.prefs.cable = !a.prefs.cable,
                     Snap => a.prefs.snap = !a.prefs.snap,

@@ -4,6 +4,8 @@ use serde_json::Value;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Action {
+    AudioOnly,
+    Fullscreen,
     Quick,
     AudioPanel,
     LinkPanel,
@@ -162,6 +164,11 @@ impl Playback {
 }
 #[derive(Default)]
 pub struct Ui {
+    pub fullscreen: bool,
+    pub audio_only: bool,
+    pub recommendation: Option<&'static str>,
+    pub can_apply: bool,
+    pub battery: Option<devicesteer_core::PhoneBattery>,
     pub toolbar: Toolbar,
     pub pressed: Option<Action>,
     pub view_only: bool,
@@ -306,8 +313,33 @@ impl Ui {
     }
     pub fn can_activate(&self, action: Action) -> bool {
         use Action::*;
+        if self.audio_only
+            && matches!(
+                action,
+                Float
+                    | Study
+                    | Share
+                    | KeyTarget
+                    | Keyboard
+                    | Home
+                    | Back
+                    | Switcher
+                    | Controls
+                    | Alerts
+                    | Lock
+                    | Shot
+                    | ViewOnly
+                    | Record(true)
+            )
+        {
+            return false;
+        }
         let access = self.live() && !self.paused && !self.locked;
         match action {
+            AudioOnly => {
+                self.live() && (self.audio_only || (access && !self.recording && !self.floating))
+            }
+            Fullscreen => self.live() && !self.floating,
             Shot | Share | KeyTarget => access,
             Home | Back | Switcher | Controls | Alerts | Up | Down | Keyboard => {
                 access && !self.view_only
@@ -644,6 +676,16 @@ impl Ui {
                     "bar.recording"
                 })
                 .into()
+            } else if let Some(b) = self.battery {
+                if tight {
+                    format!(
+                        "{link} · {}%{}",
+                        b.percent,
+                        if b.charging == Some(true) { " +" } else { "" }
+                    )
+                } else {
+                    format!("{link} · {b}")
+                }
             } else if self.reversed {
                 format!("{link}  ·  ↕")
             } else if tight {
@@ -1048,6 +1090,59 @@ impl Ui {
                 }
             }
             c.rect(Box2(sw, 93., width, 1.), 0., LINE);
+            if self.audio_only {
+                let cx = sw + width * 0.5;
+                let cy = 94. + (h - 94.) * 0.5;
+                c.circle(cx, cy - 76., 40., 0x203634, 0.);
+                for (n, length) in [9., 24., 14., 41., 26., 16., 7.].into_iter().enumerate() {
+                    c.rect(
+                        Box2(
+                            cx - 23. + 7. * n as f32,
+                            cy - 76. - length * 0.5,
+                            4.,
+                            length,
+                        ),
+                        2.,
+                        MINT,
+                    );
+                }
+                c.center(cx, cy - 6., "Audio only", 23., WHITE, true);
+                c.center(
+                    cx,
+                    cy + 24.,
+                    "Video hidden · Connection active",
+                    13.,
+                    DIM,
+                    false,
+                );
+                view.button(
+                    c,
+                    Box2(cx - 88., cy + 55., 176., 42.),
+                    Action::AudioOnly,
+                    "Show screen",
+                    "pane",
+                    true,
+                );
+                view.button(
+                    c,
+                    Box2(cx - 88., cy + 107., 176., 36.),
+                    Action::AudioPanel,
+                    "Audio settings",
+                    "",
+                    false,
+                );
+                if self.fullscreen {
+                    view.button(
+                        c,
+                        Box2(cx - 88., 104., 176., 32.),
+                        Action::Fullscreen,
+                        "Exit full screen",
+                        "",
+                        false,
+                    );
+                }
+                return view;
+            }
             let mut extra = bar
                 + if self.details && w < 760. {
                     let os = d.and_then(|d| d.os_version.as_deref()).unwrap_or("—");
@@ -1069,6 +1164,17 @@ impl Ui {
                 } else {
                     0.
                 };
+            if self.fullscreen {
+                view.button(
+                    c,
+                    Box2(sw + (width - 166.) / 2., 66. + extra, 166., 30.),
+                    Action::Fullscreen,
+                    "Exit full screen",
+                    "",
+                    false,
+                );
+                extra += 38.;
+            }
             if !self.stats.is_empty() {
                 c.rect(Box2(sw, 62. + extra, width, 26.), 0., SIDE);
                 c.fit(
@@ -1567,6 +1673,35 @@ mod toolbar_tests {
                 assert_eq!(Toolbar::read(&json!(bar.write())), bar);
             }
         }
+    }
+
+    #[test]
+    fn audio_only_hides_phone_and_keeps_visible_controls_for_restoring() {
+        let mut u = Ui {
+            mode: Mode::Live,
+            audio_only: true,
+            fullscreen: true,
+            ..Default::default()
+        };
+        let lang = Catalog::load("en");
+        for (w, h, scale) in [(365, 595, 1.), (550, 895, 1.5), (1536, 960, 1.)] {
+            let mut c = Canvas::new(w, h, scale);
+            let v = u.render(&mut c, &lang);
+            assert!(v.screen.is_none());
+            for id in [Action::AudioOnly, Action::AudioPanel, Action::Fullscreen] {
+                let (r, _) = v.targets.iter().find(|(_, a)| *a == id).unwrap();
+                assert_eq!(v.hit(r.0 + r.2 / 2., r.1 + r.3 / 2.), Some(id));
+            }
+        }
+        assert!(
+            !u.can_activate(Action::Shot)
+                && !u.can_activate(Action::Record(true))
+                && !u.can_activate(Action::Float)
+        );
+        u.locked = true;
+        assert!(u.can_activate(Action::AudioOnly));
+        u.audio_only = false;
+        assert!(!u.can_activate(Action::AudioOnly));
     }
 
     #[test]

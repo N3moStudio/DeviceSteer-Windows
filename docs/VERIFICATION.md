@@ -1,6 +1,14 @@
-# Preview 17 verification
+# Preview 18 verification
 
 Local testing used Linux x86-64, a Windows x64 build under Wine, and Windows cross-compilers. No physical iPhone or Windows laptop was attached. See [GitHub Actions](https://github.com/N3moStudio/DeviceSteer-Windows/actions) for the native Windows jobs for each commit.
+
+## Preview 18 checks
+
+- Tests cover display sizing under sustained load, benchmark recommendations, window coverage, full-screen placement, reconnect cancellation, recovery safeguards, audio-only transitions, mouse and keyboard assignments, audio queue bounds, diagnostic filtering and installer verification.
+- A synthetic stream of 1,296,000 frame transfers in an isolated Linux queue test included 2,160 hide and restore cycles. Median resident memory in the first and last 100 samples was about 37.3 MiB. This excludes Windows, the real decoder and the iPhone. It does not measure total viewer memory or predict savings on a laptop.
+- Four hours of simulated audio covered jitter, driver stalls and sequence rollovers. Battery tests used a mock iPhone battery service. Offline screens contain example readings. The local certificate comparison used generated keys.
+- With a real phone, test foreground startup, a disconnected phone and a second trusted phone. Confirm that backgrounding the app cancels startup. Hide the video during Wi-Fi recovery and check that **Show screen** restores input. Compare battery status with the iPhone.
+- On a physical Windows laptop, check speaker routing and lip sync, high-DPI and mixed-monitor placement, mouse side buttons, and the direct GPU path with rotation. Compare Task Manager under the same workload at Full and Auto sizes. Verify a real published installer download separately.
 
 ## Preview 17 changes
 

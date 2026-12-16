@@ -19,6 +19,7 @@ const SAMPLES: usize = 46;
 
 #[derive(Clone, Copy, Default, PartialEq, Eq, Debug)]
 pub enum Page {
+    Workspace,
     Everyday,
     Search,
     Guide(usize),
@@ -51,6 +52,7 @@ fn tabs() -> impl Iterator<Item = (Page, &'static str, f32, f32)> {
 impl Page {
     fn tab(self) -> Self {
         match self {
+            Page::Workspace => Page::Quick,
             Page::Updates => Page::General,
             Page::Hotspot => Page::Connection,
             other => other,
@@ -87,6 +89,15 @@ impl Page {
 }
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Choice {
+    Accent(u8),
+    Corners(u8),
+    AdaptiveSize,
+    Bindings,
+    History,
+    ExportReport,
+    Fullscreen,
+    AudioOnly,
+    ApplyAdvice,
     Launch,
     Cable,
     Snap,
@@ -261,7 +272,30 @@ impl Panel<'_> {
         let p = self.prefs;
         let access = u.live() && !u.locked && !u.paused;
         let video = (u.idle() || u.live()) && u.backend != Playback::Windows;
+        if u.audio_only
+            && matches!(
+                choice,
+                Study
+                    | Share
+                    | ViewOnly
+                    | Benchmark
+                    | PhoneOnly(_)
+                    | Screenshot
+                    | Record(true)
+                    | RestartAndRecord
+                    | ApplyAdvice
+            )
+        {
+            return false;
+        }
         match choice {
+            Accent(n) => n < 5 && u.tools_available(),
+            Corners(n) => n < 3 && u.tools_available(),
+            Bindings | History | ExportReport => u.tools_available(),
+            Fullscreen => u.can_activate(crate::ui::Action::Fullscreen),
+            AudioOnly => u.can_activate(crate::ui::Action::AudioOnly),
+            ApplyAdvice => access && !u.benchmarking && u.can_apply && u.recommendation.is_some(),
+            AdaptiveSize => video,
             Close | ClearSearch | MoreResults(_) | Match(_) => true,
             Launch | Snap | Profiles | Customize => u.tools_available(),
             Study | ViewOnly => u.live(),
@@ -724,6 +758,7 @@ impl Panel<'_> {
                 let sizes = [
                     ("Full", Edge(0)),
                     ("Fit", Fit),
+                    ("Auto", AdaptiveSize),
                     ("1440", Edge(1440)),
                     ("960", Edge(960)),
                     ("720", Edge(720)),
@@ -740,6 +775,7 @@ impl Panel<'_> {
                     ("Windows", Appearance(Theme::System)),
                     ("Light", Appearance(Theme::Light)),
                     ("Dark", Appearance(Theme::Dark)),
+                    ("OLED", Appearance(Theme::Black)),
                 ];
                 for (i, (name, items)) in [
                     ("Play audio on", &outputs[..]),
@@ -759,8 +795,9 @@ impl Panel<'_> {
                         let b = Box2(x, y - 16., step, 32.);
                         let ok = target(b, id);
                         let selected = match id {
-                            Edge(n) => !p.fit && p.edge == n,
-                            Fit => p.fit,
+                            Edge(n) => !p.adaptive_size && !p.fit && p.edge == n,
+                            Fit => p.fit && !p.adaptive_size,
+                            AdaptiveSize => p.adaptive_size,
                             Rate(n) => n == (!p.adaptive).then_some(p.fps),
                             Route(mode) => mode == p.output(),
                             Appearance(theme) => p.theme == theme,
@@ -805,9 +842,10 @@ impl Panel<'_> {
                 );
                 for (x, label, id) in [
                     (24., "Audio setup  ›", ShowAudio),
-                    (189., "Customize  ›", Tab(Page::Everyday)),
+                    (148., "Customize  ›", Tab(Page::Everyday)),
+                    (272., "Workspace  ›", Tab(Page::Workspace)),
                     (
-                        354.,
+                        396.,
                         if u.next_version.is_some() {
                             "Get update  ›"
                         } else {
@@ -816,7 +854,7 @@ impl Panel<'_> {
                         Tab(Page::Updates),
                     ),
                 ] {
-                    let b = Box2(x, 476., 158., 35.);
+                    let b = Box2(x, 476., 116., 35.);
                     button(c, b, label, false, target(b, id));
                 }
                 if p.privacy {
@@ -824,6 +862,110 @@ impl Panel<'_> {
                 } else {
                     "Laptop uses Bluetooth. Open Audio setup to choose your iPhone."
                 }
+            }
+            Page::Workspace => {
+                c.text(25., 141., "Workspace", 18., WHITE, true);
+                if let Some(battery) = u.battery {
+                    let label = format!("iPhone  ·  {battery}");
+                    c.text(
+                        510. - c.width(&label, 12., true),
+                        141.,
+                        &label,
+                        12.,
+                        MINT,
+                        true,
+                    );
+                }
+                c.rect(Box2(24., 164., 488., 166.), 14., SIDE);
+                c.text(40., 192., "Accent", 13., WHITE, true);
+                for (i, label) in ["Mint", "Sky", "Lilac", "Rose", "Gold"]
+                    .into_iter()
+                    .enumerate()
+                {
+                    let x = 159. + i as f32 * 68.;
+                    let b = Box2(x, 171., 65., 42.);
+                    target(b, Accent(i as u8));
+                    if i as u8 == p.accent {
+                        c.rect(b, 9., 0x203634);
+                    }
+                    c.circle(x + 12., 192., 5., swatch(i as u8), 0.);
+                    c.text(x + 22., 192., label, 12., WHITE, true);
+                }
+                for (y, title, items) in [
+                    (
+                        247.,
+                        "Appearance",
+                        vec![
+                            ("System", Appearance(Theme::System)),
+                            ("Light", Appearance(Theme::Light)),
+                            ("Dark", Appearance(Theme::Dark)),
+                            ("OLED", Appearance(Theme::Black)),
+                        ],
+                    ),
+                    (
+                        301.,
+                        "Mini corners",
+                        vec![
+                            ("Square", Corners(0)),
+                            ("Classic", Corners(1)),
+                            ("Round", Corners(2)),
+                        ],
+                    ),
+                ] {
+                    c.text(40., y, title, 13., WHITE, true);
+                    c.rect(Box2(158., y - 19., 340., 38.), 10., BASE);
+                    let step = 336. / items.len() as f32;
+                    for (j, (label, id)) in items.into_iter().enumerate() {
+                        let b = Box2(160. + j as f32 * step, y - 16., step, 32.);
+                        target(b, id);
+                        let selected = id == Appearance(p.theme) || id == Corners(p.corners);
+                        if selected {
+                            c.rect(b, 8., 0x203634);
+                        }
+                        c.center(
+                            b.0 + step / 2.,
+                            y,
+                            label,
+                            12.,
+                            if selected { MINT } else { DIM },
+                            true,
+                        );
+                    }
+                }
+                for (i, (label, id)) in [
+                    (
+                        if u.fullscreen {
+                            "Exit full screen"
+                        } else {
+                            "Full screen"
+                        },
+                        Fullscreen,
+                    ),
+                    (
+                        if u.audio_only {
+                            "Show screen"
+                        } else {
+                            "Audio only"
+                        },
+                        AudioOnly,
+                    ),
+                    ("Mouse & keys  ›", Bindings),
+                    ("Edit toolbar  ›", Customize),
+                    ("Connection history  ›", History),
+                    ("Export diagnostics", ExportReport),
+                ]
+                .into_iter()
+                .enumerate()
+                {
+                    let b = Box2(
+                        24. + 248. * (i % 2) as f32,
+                        345. + (i / 2) as f32 * 58.,
+                        240.,
+                        47.,
+                    );
+                    button(c, b, label, i == 0, target(b, id));
+                }
+                "Double-click the viewer header to enter or leave full screen."
             }
             Page::Updates => {
                 c.rect(Box2(24., 130., 488., 134.), 14., SIDE);
@@ -854,7 +996,7 @@ impl Panel<'_> {
                     p.updates,
                     target(Box2(24., 278., 488., 70.), AutoUpdates),
                 );
-                c.wrap(Box2(268.,380.,460.,55.),"Review the installer in your browser. Close DeviceSteer before running Setup. Saved pairing and preferences stay on this PC.",13.,DIM);
+                c.wrap(Box2(268.,380.,460.,55.),"After you confirm, the app checks the installer against GitHub’s SHA-256 and saves it in Downloads. Close DeviceSteer and run Setup yourself.",13.,DIM);
                 let b = Box2(24., 454., 234., 44.);
                 button(
                     c,
@@ -884,20 +1026,34 @@ impl Panel<'_> {
                     Some(n) => format!("45 s   ·   Limit {n} fps"),
                     None => "DeviceSteer   ·   Last 45 seconds".into(),
                 };
-                c.text(25., 288., &cap, 12., DIM, false);
-                let path = u.live_codec.unwrap_or(u.backend.label());
-                let status = match self.chart.fps.filter(|_| u.live() && !u.paused) {
-                    Some(fps) => format!("{path}   ·   {fps:.0} fps"),
-                    None => path.into(),
-                };
-                c.text(
-                    510. - c.width(&status, 12., true),
-                    288.,
-                    &status,
-                    12.,
-                    WHITE,
-                    true,
-                );
+                if let Some(advice) = u.recommendation {
+                    c.fit(
+                        Box2(25., 288., if u.can_apply { 372. } else { 485. }, 0.),
+                        advice,
+                        12.,
+                        MINT,
+                        true,
+                    );
+                    if u.can_apply {
+                        let b = Box2(402., 274., 110., 29.);
+                        button(c, b, "Apply now", true, target(b, ApplyAdvice));
+                    }
+                } else {
+                    c.text(25., 288., &cap, 12., DIM, false);
+                    let path = u.live_codec.unwrap_or(u.backend.label());
+                    let status = match self.chart.fps.filter(|_| u.live() && !u.paused) {
+                        Some(fps) => format!("{path}   ·   {fps:.0} fps"),
+                        None => path.into(),
+                    };
+                    c.text(
+                        510. - c.width(&status, 12., true),
+                        288.,
+                        &status,
+                        12.,
+                        WHITE,
+                        true,
+                    );
+                }
                 c.rect(Box2(24., 309., 488., 199.), 14., SIDE);
                 for (i, preset) in Preset::ALL.into_iter().enumerate() {
                     let b = Box2(34. + 117. * i as f32, 321., 113., 37.);
@@ -927,6 +1083,7 @@ impl Panel<'_> {
                         vec![
                             ("Full", Edge(0)),
                             ("Fit", Fit),
+                            ("Auto", AdaptiveSize),
                             ("1440", Edge(1440)),
                             ("960", Edge(960)),
                             ("720", Edge(720)),
@@ -953,8 +1110,9 @@ impl Panel<'_> {
                         let b = Box2(x, y - 14., width, 28.);
                         let ok = target(b, id);
                         let selected = match id {
-                            Edge(n) => !p.fit && n == p.edge,
-                            Fit => p.fit,
+                            Edge(n) => !p.adaptive_size && !p.fit && n == p.edge,
+                            Fit => p.fit && !p.adaptive_size,
+                            AdaptiveSize => p.adaptive_size,
                             Rate(n) => n == (!p.adaptive).then_some(p.fps),
                             _ => false,
                         };
@@ -1216,6 +1374,18 @@ impl Panel<'_> {
             }
             Page::Audio => {
                 c.text(25., 141., "Media output", 15., WHITE, true);
+                let b = Box2(354., 122., 158., 34.);
+                button(
+                    c,
+                    b,
+                    if u.audio_only {
+                        "Show screen"
+                    } else {
+                        "Audio only"
+                    },
+                    u.audio_only,
+                    target(b, AudioOnly),
+                );
                 let mode = p.output();
                 let speaker = &self.speaker;
                 let live = u.live();
@@ -1637,6 +1807,7 @@ mod tests {
                 Page::Guide(1),
                 Page::Guide(2),
                 Page::Everyday,
+                Page::Workspace,
                 Page::Search,
                 Page::Quick,
                 Page::Updates,

@@ -4,6 +4,10 @@ use serde_json::{Value, json};
 
 #[derive(Clone, Copy)]
 pub struct Preferences {
+    pub adaptive_size: bool,
+    pub bindings: crate::shortcuts::Bindings,
+    pub corners: u8,
+    pub accent: u8,
     pub launch: bool,
     pub cable: bool,
     pub profiles: bool,
@@ -43,12 +47,13 @@ pub enum Theme {
     System,
     Light,
     Dark,
+    Black,
 }
 impl Theme {
     pub fn light(self, system: bool) -> bool {
         match self {
             Self::System => system,
-            Self::Dark => false,
+            Self::Dark | Self::Black => false,
             Self::Light => true,
         }
     }
@@ -57,6 +62,7 @@ impl Theme {
             Self::System => "system",
             Self::Light => "light",
             Self::Dark => "dark",
+            Self::Black => "black",
         }
     }
 }
@@ -93,6 +99,10 @@ impl Preferences {
     pub fn read(v: &Value) -> Self {
         let flag = |k: &str| v[k].as_bool().unwrap_or(false);
         Self {
+            adaptive_size: flag("adaptive_size"),
+            bindings: crate::shortcuts::Bindings::read(&v["bindings"]),
+            corners: v["corners"].as_u64().filter(|i| *i <= 2).unwrap_or(1) as u8,
+            accent: v["accent"].as_u64().filter(|i| *i <= 4).unwrap_or(0) as u8,
             launch: flag("launch_saved_phone"),
             cable: flag("prefer_cable"),
             profiles: flag("power_profiles"),
@@ -103,6 +113,7 @@ impl Preferences {
             theme: match v["theme"].as_str() {
                 Some("light") => Theme::Light,
                 Some("dark") => Theme::Dark,
+                Some("black") => Theme::Black,
                 _ => Theme::System,
             },
             wifi: v["wifi"].as_bool().unwrap_or(true),
@@ -155,7 +166,8 @@ impl Preferences {
         }
     }
     pub fn write(&self, window: Value) -> Value {
-        json!({"window":window,"toolbar":self.toolbar.write(),"tour_seen":self.tour_seen,
+        json!({"window":window,"adaptive_size":self.adaptive_size,"bindings":self.bindings.write(),
+            "accent":self.accent,"corners":self.corners,"toolbar":self.toolbar.write(),"tour_seen":self.tour_seen,
             "launch_saved_phone":self.launch,"prefer_cable":self.cable,"power_profiles":self.profiles,"snap_edges":self.snap,"privacy":self.privacy,"theme":self.theme.name(), "stop_minimized":self.stop_minimized, "wifi":self.wifi, "auto_record":self.auto, "speaker_mode":self.output().name(),
             "fit_window":self.fit,"smooth":self.smooth,"battery_cap":self.battery_cap,"failover":self.failover,
             "tray":self.tray,"shortcuts":self.shortcuts.write(),"record_audio":self.record_audio,"tune_gpu":self.tune_gpu,
@@ -177,6 +189,22 @@ mod tests {
         let restored = Preferences::read(&p.write(Value::Null));
         assert!(restored.privacy && restored.theme.light(false));
         assert!(!Theme::Dark.light(true));
+    }
+    #[test]
+    fn workspace_choices_roundtrip_and_manual_presets_leave_auto_size() {
+        let old = Preferences::read(&json!({"corners":123,"accent":999}));
+        assert_eq!((old.corners, old.accent, old.adaptive_size), (1, 0, false));
+        let mut p = Preferences::read(
+            &json!({"theme":"black","corners":2,"accent":4,"adaptive_size":true}),
+        );
+        p = Preferences::read(&p.write(Value::Null));
+        assert_eq!(
+            (p.theme, p.corners, p.accent, p.adaptive_size),
+            (Theme::Black, 2, 4, true)
+        );
+        assert!(Preset::ALL.into_iter().all(|s| !s.selected(&p)));
+        Preset::Quality.apply(&mut p);
+        assert!(!p.adaptive_size && Preset::Quality.selected(&p));
     }
     #[test]
     fn direct_display_is_separate_from_older_scaling_preference() {
@@ -300,9 +328,12 @@ impl Preset {
         }
     }
     pub fn selected(self, p: &Preferences) -> bool {
-        !p.fit && self.settings() == (p.edge, p.fps, p.adaptive, p.adaptive && p.smooth)
+        !p.adaptive_size
+            && !p.fit
+            && self.settings() == (p.edge, p.fps, p.adaptive, p.adaptive && p.smooth)
     }
     pub fn apply(self, p: &mut Preferences) {
+        p.adaptive_size = false;
         p.fit = false;
         (p.edge, p.fps, p.adaptive, p.smooth) = self.settings();
     }
@@ -330,6 +361,7 @@ impl Preferences {
 // (recording and clipboard), updates, window layout and shortcuts never
 // change silently as discovery changes the selected iPhone.
 const PHONE_KEYS: &[&str] = &[
+    "adaptive_size",
     "wifi",
     "speaker_mode",
     "failover",

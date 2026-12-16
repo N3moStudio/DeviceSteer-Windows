@@ -330,8 +330,10 @@ impl Scroll {
         let dt = elapsed.as_secs_f64().clamp(0.008, 0.048);
         let remaining = self.pending.abs();
         // Rates in sqrt(points) per second. With no acceleration limit,
-        // 100 points take about 114 ms by wheel or 68 ms by precision pan.
-        let rate = if self.fine { 146. } else { 88. };
+        // 100 points take about 114 ms by wheel or 53 ms by precision pan.
+        // Windows supplies inertia for touchpad deltas. Spend less time
+        // replaying them without speeding up a notch or sending more reports.
+        let rate = if self.fine { 190. } else { 88. };
         let rest = (remaining.sqrt() - dt * rate).max(0.).powi(2);
         // Merge the last sub-point correction into this move where possible.
         let desired = if rest < 1. {
@@ -456,19 +458,30 @@ impl Pan {
             // Windows reports each axis separately. Keep both until the intended
             // motion clears startup noise, then replay all of the winning delta.
             let axis = usize::from(horizontal);
-            let continuing = self.net[axis] * delta.signum() > 0;
+            let direction = self.net[axis] * delta.signum();
+            // An unfinished navigation motion can leave almost a full notch
+            // banked. A deliberate turn back should start a fresh scroll.
+            // Small corrections and opposing-axis evidence still count when
+            // deciding whether a gesture is safe to navigate.
+            let can_navigate = !shift
+                && ((horizontal && options.back && delta > 0)
+                    || (!horizontal && options.switcher && self.on_bar && delta < 0));
+            if direction < 0 && delta.abs() >= 18 && !can_navigate {
+                self.net[axis] = 0;
+            }
             self.net[axis] = (self.net[axis] + delta).clamp(-720, 720);
             delta = self.net[axis];
             let other = self.net[1 - axis].abs();
             // A near-diagonal pan can stay ambiguous. After a full notch, let
             // the larger component scroll, but never navigate on a close call.
             let dominant = delta.abs() * 2 >= other * 3;
-            // Pure vertical travel is the common case. Keep extra hysteresis
-            // for diagonal motion, sideways drift and navigation commands.
-            let threshold = if !horizontal && continuing && other == 0 {
-                18
-            } else {
-                32
+            // A lone sideways sample often arrives just before a vertical
+            // pan. Require a stronger first horizontal reading and ignore a
+            // few units of jitter when recognizing steady vertical motion.
+            let threshold = match (horizontal, direction > 0) {
+                (false, true) if other <= 6 => 18,
+                (true, false) if !shift => 48,
+                _ => 32,
             };
             if delta.abs() < threshold || (!dominant && delta.abs() < 120.max(other)) {
                 return Route::Ignore;
@@ -633,6 +646,73 @@ mod tests {
                     delta: -120.
                 }
             );
+        }
+    }
+    #[test]
+    fn initial_sideways_drift_does_not_lock_a_vertical_scroll() {
+        let opts = WheelOptions::default();
+        let t = Instant::now();
+        let mut pan = Pan::default();
+        assert_eq!(pan.feed(t, true, false, 35, false, opts), Route::Ignore);
+        assert_eq!(
+            pan.feed(t, false, false, -60, false, opts),
+            Route::Scroll {
+                horizontal: false,
+                delta: -60.
+            }
+        );
+        let mut pan = Pan::default();
+        assert_eq!(pan.feed(t, true, false, 3, false, opts), Route::Ignore);
+        assert_eq!(pan.feed(t, false, false, -9, false, opts), Route::Ignore);
+        assert_eq!(
+            pan.feed(t, false, false, -9, false, opts),
+            Route::Scroll {
+                horizontal: false,
+                delta: -18.
+            }
+        );
+    }
+
+    #[test]
+    fn aborting_a_navigation_swipe_does_not_bank_motion_in_the_old_direction() {
+        let opts = WheelOptions {
+            back: true,
+            switcher: true,
+            ..Default::default()
+        };
+        let t = Instant::now();
+        for horizontal in [true, false] {
+            let mut pan = Pan::default();
+            assert_eq!(
+                pan.feed(t, horizontal, true, -108, false, opts),
+                Route::Ignore
+            );
+            assert_eq!(
+                pan.feed(t, horizontal, true, 64, false, opts),
+                Route::Scroll {
+                    horizontal,
+                    delta: if horizontal { -64. } else { 64. }
+                }
+            );
+            let mut jitter = Pan::default();
+            assert_eq!(
+                jitter.feed(t, horizontal, true, -108, false, opts),
+                Route::Ignore
+            );
+            assert_eq!(
+                jitter.feed(t, horizontal, true, 1, false, opts),
+                Route::Ignore
+            );
+            assert_eq!(
+                jitter.feed(t, horizontal, true, -12, false, opts),
+                Route::Ignore
+            );
+            let intended = if horizontal {
+                Route::Back
+            } else {
+                Route::Switcher
+            };
+            assert_eq!(jitter.feed(t, horizontal, true, -1, false, opts), intended);
         }
     }
     #[test]
@@ -898,7 +978,10 @@ mod tests {
         };
         let notch = motion(1, 6);
         assert!((90..=120).contains(&notch));
-        assert!(motion(15, 6) < notch);
+        // A coalesced 15-pulse pan finishes in five 12-ms intervals
+        // over a fast link or four 22-ms intervals over a slower one.
+        assert_eq!(motion(15, 6), 60);
+        assert_eq!(motion(15, 20), 88);
         assert!(motion(1, 20) <= 154);
         assert!(motion(1, 95) <= 485);
     }

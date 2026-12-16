@@ -3,6 +3,10 @@
 DeviceSteer adapts code from the projects below. Files that copy or closely follow their code say
 so at the top, with the source path.
 
+## idevice
+
+The local [idevice 0.1.68](vendor/idevice/DEVICESTEER.md) includes the DeviceSteer pairing patch. Copyright 2026 Jackson Coxson. The [MIT license](vendor/idevice/LICENSE.txt) is included here and in Library notices.txt in the Windows packages.
+
 ## iphone-cli
 
 <https://github.com/HyunSeob/iphone-cli>

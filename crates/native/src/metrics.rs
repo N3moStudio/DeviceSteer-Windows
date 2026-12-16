@@ -8,6 +8,46 @@ use windows::Win32::{
     System::{ProcessStatus::*, Threading::*},
 };
 
+/// GetSystemTimes reports kernel ticks including idle time for all processors.
+#[derive(Clone, Copy)]
+pub struct CpuTimes {
+    idle: u64,
+    total: u64,
+}
+impl CpuTimes {
+    #[cfg(windows)]
+    pub fn read() -> Option<Self> {
+        let mut idle = FILETIME::default();
+        let mut kernel = FILETIME::default();
+        let mut user = FILETIME::default();
+        unsafe {
+            GetSystemTimes(Some(&mut idle), Some(&mut kernel), Some(&mut user)).ok()?;
+        }
+        Some(Self {
+            idle: ticks(idle),
+            total: ticks(kernel).checked_add(ticks(user))?,
+        })
+    }
+    pub fn busy_since(self, old: Self) -> Option<u64> {
+        let total = self.total.checked_sub(old.total)?;
+        let idle = self.idle.checked_sub(old.idle)?;
+        total
+            .checked_sub(idle)?
+            .checked_mul(100)?
+            .checked_div(total)
+    }
+
+    #[cfg(test)]
+    pub fn sample(idle: u64, total: u64) -> Self {
+        Self { idle, total }
+    }
+}
+
+#[cfg(windows)]
+fn ticks(t: FILETIME) -> u64 {
+    (u64::from(t.dwHighDateTime) << 32) | u64::from(t.dwLowDateTime)
+}
+
 #[cfg(windows)]
 #[derive(Default, Clone, Copy)]
 pub struct Usage {
@@ -111,6 +151,24 @@ impl FrameRun {
         }
     }
 
+    // A static phone or a missing metric cannot calibrate a live workload.
+    fn recommendation(&self, elapsed: Duration, cpu: Option<f32>, peak: Option<f32>) -> Advice {
+        if self.timed < 120 || (self.timed as f64) < elapsed.as_secs_f64() * 5. {
+            return Advice::Retry;
+        }
+        let Some(cpu) = cpu else { return Advice::Retry };
+        let delay_ms = self.sum.as_secs_f64() * 1000. / self.timed as f64;
+        // A high average delay can also come from the network. Never reduce
+        // quality based on delay alone when viewer resource use is light.
+        if cpu >= 8. || (cpu >= 5. && delay_ms >= 33.) {
+            Advice::Economy
+        } else if cpu >= 3.5 || peak.is_some_and(|n| n >= 290.) {
+            Advice::Adaptive
+        } else {
+            Advice::Keep
+        }
+    }
+
     pub fn summary(&self, elapsed: Duration, cpu: Option<f32>, peak: Option<f32>) -> String {
         let cpu = cpu.map_or_else(|| "—".into(), |n| format!("{n:.1}%"));
         let memory = peak.map_or_else(|| "—".into(), |n| format!("{n:.0} MiB"));
@@ -124,6 +182,14 @@ impl FrameRun {
         };
         format!("{seconds:.0}s · CPU {cpu} · Peak {memory} · {rate:.1} fps · Local {delay}")
     }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Advice {
+    Retry,
+    Keep,
+    Adaptive,
+    Economy,
 }
 
 /// Use the whole interval for CPU load. Timer delays on a busy machine must
@@ -150,10 +216,13 @@ impl Benchmark {
         }
     }
 
-    pub fn finish(self, frames: FrameRun) -> String {
+    pub fn finish(self, frames: FrameRun) -> (String, Advice) {
         let elapsed = self.start.elapsed();
         let cpu = cpu_since(self.cpu, process_ticks(), elapsed);
-        frames.summary(elapsed, cpu, self.peak)
+        (
+            frames.summary(elapsed, cpu, self.peak),
+            frames.recommendation(elapsed, cpu, self.peak),
+        )
     }
 }
 
@@ -171,7 +240,6 @@ fn process_ticks() -> Option<u64> {
         )
         .ok()?;
     }
-    let ticks = |t: FILETIME| (u64::from(t.dwHighDateTime) << 32) | u64::from(t.dwLowDateTime);
     Some(ticks(kernel) + ticks(user))
 }
 
@@ -185,6 +253,66 @@ fn cpu_percent(ticks: u64, elapsed: Duration, processors: u32) -> Option<f32> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn cpu_samples_reject_counter_rollbacks_and_missing_time() {
+        let start = CpuTimes::sample(200, 1000);
+        assert_eq!(CpuTimes::sample(218, 1100).busy_since(start), Some(82));
+        assert_eq!(CpuTimes::sample(200, 1100).busy_since(start), Some(100));
+        assert_eq!(CpuTimes::sample(300, 1100).busy_since(start), Some(0));
+        for sample in [
+            start,
+            CpuTimes::sample(199, 1000),
+            CpuTimes::sample(201, 104),
+            CpuTimes::sample(302, 1100),
+        ] {
+            assert_eq!(sample.busy_since(start), None);
+        }
+    }
+
+    #[test]
+    fn recommendations_use_the_test_workload_and_avoid_unmeasured_load() {
+        let elapsed = Duration::from_secs(30);
+        let mut frames = FrameRun::default();
+        for _ in 0..150 {
+            frames.frame(None);
+        }
+        assert_eq!(
+            frames.recommendation(elapsed, Some(9.), Some(154.)),
+            Advice::Retry
+        );
+        for _ in 0..300 {
+            frames.frame(Some(Duration::from_millis(4)));
+        }
+        assert_eq!(frames.recommendation(elapsed, None, None), Advice::Retry);
+        assert_eq!(
+            frames.recommendation(elapsed, Some(2.5), Some(182.)),
+            Advice::Keep
+        );
+        assert_eq!(
+            frames.recommendation(elapsed, Some(4.), Some(175.)),
+            Advice::Adaptive
+        );
+        assert_eq!(
+            frames.recommendation(elapsed, Some(2.), Some(300.)),
+            Advice::Adaptive
+        );
+        assert_eq!(
+            frames.recommendation(elapsed, Some(8.), Some(160.)),
+            Advice::Economy
+        );
+        for _ in 0..300 {
+            frames.frame(Some(Duration::from_millis(70)));
+        }
+        assert_eq!(
+            frames.recommendation(elapsed, Some(5.), Some(166.)),
+            Advice::Economy
+        );
+        assert_eq!(
+            frames.recommendation(elapsed, Some(1.), Some(166.)),
+            Advice::Keep
+        );
+    }
 
     #[test]
     fn latency_uses_a_bounded_recent_window_and_resets_when_idle() {

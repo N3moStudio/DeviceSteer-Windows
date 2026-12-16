@@ -16,7 +16,9 @@ The optional update check contacts the GitHub Releases API over HTTPS. Like any 
 
 Window positions use a composite digest of the phone and monitor identifiers. Up to 64 layouts are stored locally. Privacy mode covers the visible mirror on application switch. It does not secure recordings, disable sharing, block other capture software or mute the speakers.
 
-Optional update checks validate a public release, a newer version number and the expected GitHub installer asset for this CPU architecture. After confirmation the app hands the download to the browser. It never executes a downloaded installer. Check publisher trust and review the [signing and packaging notes](installer/README.md).
+Optional update checks use GitHub Releases. After you confirm, DeviceSteer downloads the matching newer Windows installer to a temporary file, checks its size, SHA-256 digest and installer metadata, and saves it in Downloads under DeviceSteer. It never executes the download. The checksum is from the release publisher. It protects against corruption but cannot authenticate a publisher whose account has been compromised. Keep Windows protections enabled.
+
+The local history keeps up to 24 connection events with times and fixed descriptions. The recovery marker uses a hashed phone identifier to restrict reconnection. A diagnostics export contains technical details and local times. It excludes identifiers, addresses, raw errors, clipboard data and images. Review it before sharing. Recovery requires confirmation and leaves recording and clipboard sync off.
 
 ## Preview 17 controls
 
@@ -24,10 +26,10 @@ Startup connection and automatic USB preference are off initially. Startup store
 
 View only blocks new phone input and clipboard writes to the phone. It does not censor the displayed screen, stop recording or prevent screenshots. Turning off sync does not undo transfers already in progress. Screenshots are saved to disk even after the preview disappears. Windows clipboard history and sync can retain copies. Use non-sensitive data when testing.
 
-## Dependency review for Preview 16 and 17
+## Dependency review
 
 The [pinned idevice update](https://github.com/jkcoxson/idevice/commit/49e95846aede47a819177fcd51fcfbf92f1087a1) brings in curve25519-dalek 5.1.0. This resolves [RUSTSEC-2026-0620](https://rustsec.org/advisories/RUSTSEC-2026-0620.html). A locally generated Preview 8 pairing record loaded in the updated library with the same identity and matching keys. Physical pairing and reconnect tests remain necessary.
 
-[RUSTSEC-2023-0071](https://rustsec.org/advisories/RUSTSEC-2023-0071.html) remains open for rsa 0.9.10, including in the ARM64 dependency check. The advisory describes timing leakage in RSA operations. Both pairing features in the pinned device library still require the 0.9 series. The advisory lists the 0.10 series as patched. The pinned library uses RSA during USB certificate generation. The viewer's Wi-Fi verification path uses Ed25519 and X25519. Cargo rejected the 0.10 upgrade with the current dependency requirements. The review did not establish exploitability in this viewer.
+Preview 18 uses the [local idevice patch](vendor/idevice/DEVICESTEER.md) and rsa 0.10.0, addressing [RUSTSEC-2023-0071](https://rustsec.org/advisories/RUSTSEC-2023-0071.html). With the same generated test keys and validity times, the old and new paths produced identical DER host and device certificates. Both signatures verified. This comparison does not test an iPhone.
 
-RustSec also lists chrono and ttf-parser as unmaintained. No advisories are suppressed. Repeat the lockfile check with `cargo audit` after installing cargo-audit. A dependency check does not certify the app, Windows drivers or the multimedia library.
+The Preview 18 lockfile audit found zero known vulnerabilities. RustSec still lists ttf-parser as unmaintained. The viewer parses the bundled font. No advisories are suppressed. Repeat the lockfile check with `cargo audit` after installing cargo-audit. This check cannot certify the viewer, Windows drivers or the multimedia library.

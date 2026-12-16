@@ -1,6 +1,6 @@
 # Building and testing DeviceSteer for Windows
 
-Use the checked-in Cargo.lock. The pinned idevice git dependency requires Git and internet access for the first build. The app does not need a cloud service or an AI account.
+Use the checked-in Cargo.lock. The [patched idevice source](vendor/idevice/DEVICESTEER.md) is included in this checkout. The initial build downloads the remaining dependencies from crates.io. The app does not need a cloud service or an AI account.
 
 ## Run the Rust tests
 
@@ -30,9 +30,9 @@ Use Linux x86-64, Bash, stable Rust with Clippy, [LLVM-MinGW UCRT](https://githu
 rustup target add aarch64-pc-windows-gnullvm x86_64-pc-windows-gnullvm
 rustup component add clippy
 bash scripts/build-native-arm64.sh
-python3 scripts/build-installer.py target/DeviceSteer-Preview17-ARM64.zip
+python3 scripts/build-installer.py target/DeviceSteer-Preview18-ARM64.zip
 bash scripts/build-native-x64.sh
-python3 scripts/build-installer.py target/DeviceSteer-Preview17-x64.zip
+python3 scripts/build-installer.py target/DeviceSteer-Preview18-x64.zip
 ```
 
 Each script builds the native EXE and a separate DLL, checks the architecture and collects license texts. The installer builder extracts the finished installer and compares the payload with the original ZIP. See [installer checks](installer/README.md).

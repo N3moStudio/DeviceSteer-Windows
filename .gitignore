@@ -1,5 +1,6 @@
 /target/
-/vendor/
+/vendor/*
+!/vendor/idevice/
 **/__pycache__/
 *.zip
 *.exe
@@ -26,6 +27,8 @@
 !docs/images/connection.png
 !docs/images/customize.png
 !docs/images/search.png
+!docs/images/workspace.png
+!docs/images/audio-only.png
 remote-pairing/
 preview-settings.json
 .env

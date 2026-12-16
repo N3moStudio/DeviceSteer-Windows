@@ -2,7 +2,7 @@
 
 Mirror a paired iPhone in a resizable Windows window and control it with a mouse, trackpad or keyboard. The viewer is written in Rust and uses Win32. Native builds are available for Windows 11 on Arm and for Intel or AMD PCs.
 
-**Preview 17** is an independent, community-maintained adaptation of [DeviceSteer by Sunghyun Kim](https://github.com/sunghyun-k/devicesteer/tree/5faf52bcc319f999dbe7baa90d6944480d476c94). The Windows viewer, installer and release process in this repository are separate from the original project. This preview is unaffiliated with Apple and the upstream project.
+**Preview 18** is an independent, community-maintained adaptation of [DeviceSteer by Sunghyun Kim](https://github.com/sunghyun-k/devicesteer/tree/5faf52bcc319f999dbe7baa90d6944480d476c94). The Windows viewer, installer and release process in this repository are separate from the original project. This preview is unaffiliated with Apple and the upstream project.
 
 <p>
   <img src="docs/images/viewer.png" width="265" alt="Compact viewer with a synthetic Calculator screen and phone controls">
@@ -12,7 +12,18 @@ Mirror a paired iPhone in a resizable Windows window and control it with a mouse
 
 *These examples use the viewer's offline renderer and sample data.*
 
-## Preview 17
+## Preview 18
+
+Open **Settings → Quick → Workspace** for full screen, audio only, mouse and keyboard assignments, five accents, OLED black and corner options. This page also shows the iPhone battery when available and offers local connection history and a privacy-filtered diagnostic export.
+
+<p>
+  <img src="docs/images/workspace.png" width="365" alt="Workspace with a lilac accent and OLED appearance">
+  <img src="docs/images/audio-only.png" width="180" alt="Audio-only view with Show screen and Audio settings">
+</p>
+
+- **Preview size → Auto** adapts the native preview to the visible window and sustained load. Run a benchmark for a recommendation and click **Apply now** to use it. Full remains the initial size.
+- Startup can wait briefly for the last phone. If a previous session ended unexpectedly, recovery asks before reconnecting. A covered window can skip presentation work.
+- **Audio only** hides the screen and disables input. The stream stays connected. iOS still selects the final audio route.
 
 Click **Settings → Quick → Customize** to choose your five toolbar favorites, turn on edge snapping or try Study mode. Hover at the top of the small window to restore the full viewer. **View only** lets you watch without sending taps or keys to the iPhone. The keyboard label shows where keystrokes go.
 
@@ -26,14 +37,14 @@ Click **Settings → Quick → Customize** to choose your five toolbar favorites
   <img src="docs/images/search.png" width="355" alt="Searching for audio settings">
 </p>
 
-See [the guide](crates/native/README.md#whats-new-in-preview-17) for the controls, supported file types and connection limits. The [verification notes](docs/VERIFICATION.md) separate automated checks from physical hardware testing.
+See [the guide](crates/native/README.md#whats-new-in-preview-18) for the controls, supported file types and connection limits. The [verification notes](docs/VERIFICATION.md) separate automated checks from physical hardware testing.
 
 ## Quick settings and privacy
 
 - Click **Quick settings** below the viewer title to change speaker preference, preview size, frame limit, appearance, pinning or privacy mode. Click the signal or audio label to see details.
 - **Privacy mode** covers the mirror when you switch apps. Audio, clipboard sync and recording can continue. The viewer remembers full and phone-only layouts per phone and monitor.
 - A live view can recheck its stream after sleep and recover the same trusted connection. **Receiver open** describes the PC Bluetooth receiver. Check the iPhone media output to confirm where audio plays.
-- **Settings → Quick → Updates** offers optional startup checks and asks before opening an architecture-specific installer download. It requires a public GitHub Release. Preview builds remain unsigned unless a maintainer signs them.
+- **Settings → Quick → Updates** offers optional startup checks and asks before downloading the matching installer. DeviceSteer verifies the file against the release digest and saves it for manual installation. It requires a public GitHub Release. Preview builds remain unsigned unless a maintainer signs them.
 - Auto can skip identical quiet frames. A smaller preview now discards oversized spare image storage sooner. [Test scope and hardware checklist](docs/VERIFICATION.md).
 
 <p>

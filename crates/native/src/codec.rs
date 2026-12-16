@@ -3,8 +3,8 @@
 use crate::{
     engine::{Event, Notify},
     picture::{
-        Adaptive, Continuity, ConversionTrial, Decode, Mailbox, Pacing, Picture, TrialStep,
-        output_size,
+        Adaptive, Continuity, ConversionTrial, Decode, Mailbox, Pacing, Picture, Resolution,
+        TrialStep, output_size,
     },
 };
 use anyhow::{Context, Result, bail, ensure};
@@ -261,6 +261,25 @@ impl Decoder {
         Ok(picture)
     }
 }
+/// Once ds_send has copied a packet, the preview needs its arrival time
+/// but no compressed data. Keep only hardware keyframes eligible for retry.
+struct Pending {
+    mode: i32,
+    arrived: std::time::Instant,
+    keyframe: bool,
+    retry: Option<Frame>,
+}
+impl Pending {
+    fn new(mode: i32, f: Frame) -> Self {
+        Self {
+            mode,
+            arrived: f.arrived,
+            keyframe: f.keyframe,
+            retry: (mode == 2 && f.keyframe).then_some(f),
+        }
+    }
+}
+
 pub fn pump(
     mut frames: Receiver<Frame>,
     display: Display,
@@ -279,6 +298,7 @@ pub fn pump(
     let runtime = tokio::runtime::Handle::current();
     let mut continuity = Continuity::default();
     let mut adaptive = Adaptive::default();
+    let mut resolution = Resolution::default();
     let mut last = None;
     let mut pending = None;
     let mut submitted = 0_u64;
@@ -330,7 +350,7 @@ pub fn pump(
             };
             submitted += 1;
             adaptive.decoded(f.annexb.len(), f.keyframe);
-            if mode > 0 && pending.replace((mode, f)).is_some() {
+            if mode > 0 && pending.replace(Pending::new(mode, f)).is_some() {
                 dropped += 1;
             }
             ensure!(
@@ -339,31 +359,73 @@ pub fn pump(
             );
             continue;
         }
-        let (mut mode, f) = pending.take().context("HEVC pending picture")?;
+        let Pending {
+            mut mode,
+            arrived,
+            keyframe,
+            retry,
+        } = pending.take().context("HEVC pending picture")?;
         // Start the next interval before scaling to include the transfer cost.
         let start = Instant::now();
         let first = last.replace(start).is_none();
         let previous = decoder.bound.as_ref().map(Interface::as_raw);
         let tuning = decoder.trial.is_some();
-        let edge = mailbox.edge();
+        let edge = mailbox.render_edge(&mut resolution, start, adaptive);
         let mut picture = match decoder.render(&display, edge, mode == 2, &mailbox, &notify) {
-            Err(_) if mode == 2 && f.keyframe => {
+            Err(_) if retry.is_some() => {
                 decoder = Decoder::new(false, options)?;
-                mode = decoder.decode(&f)?;
+                mode = decoder.decode(&retry.context("HEVC fallback frame")?)?;
                 ensure!(mode > 0, "HEVC software fallback");
                 decoder.render(&display, edge, false, &mailbox, &notify)?
             }
             result => result?,
         };
         picture.gpu = mode == 2;
-        picture.arrived = Some(f.arrived);
+        picture.arrived = Some(arrived);
         picture.dropped = dropped;
         let rebound = previous != decoder.bound.as_ref().map(Interface::as_raw);
         if !first && !rebound && !tuning {
             adaptive.converted(start.elapsed());
         }
-        if mailbox.publish(picture, first || rebound || f.keyframe) {
+        if mailbox.publish(picture, first || rebound || keyframe) {
             notify(Event::Picture(mailbox.clone()));
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::Arc;
+
+    #[test]
+    fn pending_frames_hold_only_hardware_keyframe_retry_data() {
+        for (mode, keyframe, retained) in [
+            (1, false, false),
+            (1, true, false),
+            (2, false, false),
+            (2, true, true),
+        ] {
+            let packet = Arc::new(vec![0; 1024]);
+            let arrived = std::time::Instant::now();
+            let frame = Frame {
+                rtp_ts: 0,
+                pts_us: 0,
+                keyframe,
+                annexb: packet.clone(),
+                sample: Arc::default(),
+                params: None,
+                arrived,
+                lost: 0,
+            };
+            let pending = Pending::new(mode, frame);
+            assert_eq!(pending.keyframe, keyframe);
+            assert_eq!(pending.mode, mode);
+            assert_eq!(pending.arrived, arrived);
+            assert_eq!(pending.retry.is_some(), retained);
+            assert_eq!(Arc::strong_count(&packet), 1 + usize::from(retained));
+            drop(pending);
+            assert_eq!(Arc::strong_count(&packet), 1);
         }
     }
 }

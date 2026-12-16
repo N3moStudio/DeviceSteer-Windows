@@ -19,7 +19,7 @@ parser = argparse.ArgumentParser(description=__doc__)
 parser.add_argument('arch', nargs='?', choices=architectures, default='arm64')
 arch = parser.parse_args().arch
 triple, label, machine = architectures[arch]
-name = f'DeviceSteer-Preview17-{label}'
+name = f'DeviceSteer-Preview18-{label}'
 
 
 def windows_binary(path):
@@ -63,7 +63,7 @@ meta = json.loads(subprocess.check_output(['cargo', 'metadata', '--locked',
 inventory = ['The Inter font is covered by OFL.txt. Rust dependencies and build tools follow.']
 texts = {}
 for p in meta['packages']:
-    if not p['source'] or (p['name'], 'v'+p['version']) not in wanted:
+    if (not p['source'] and p['name'] != 'idevice') or (p['name'], 'v'+p['version']) not in wanted:
         continue
     ids = []
     for item in sorted(Path(p['manifest_path']).parent.iterdir()):

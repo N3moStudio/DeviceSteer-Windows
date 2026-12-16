@@ -238,7 +238,10 @@ pub(super) fn save() -> Value {
 }
 
 pub(super) fn remember(hwnd: HWND) {
-    if study::temporary() || HISTORY.with_borrow(|h| h.phone.is_none()) {
+    if fullscreen::original().is_some()
+        || study::temporary()
+        || HISTORY.with_borrow(|h| h.phone.is_none())
+    {
         return;
     }
     let (r, full) = if active() {

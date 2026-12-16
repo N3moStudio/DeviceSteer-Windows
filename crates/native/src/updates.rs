@@ -2,6 +2,19 @@
 //! recognized literals and a bounded version. Never run downloaded code.
 pub const RELEASES: &str = "https://github.com/N3moStudio/DeviceSteer-Windows/releases";
 const LIMIT: usize = 256 * 1024;
+const MAX_INSTALLER: u64 = 128 * 1024 * 1024;
+
+fn sha256(value: &str) -> Option<[u8; 32]> {
+    let hex = value.strip_prefix("sha256:")?;
+    if hex.len() != 64 || !hex.bytes().all(|c| c.is_ascii_hexdigit()) {
+        return None;
+    }
+    let mut digest = [0; 32];
+    for (i, item) in digest.iter_mut().enumerate() {
+        *item = u8::from_str_radix(&hex[i * 2..i * 2 + 2], 16).ok()?;
+    }
+    Some(digest)
+}
 
 fn preview(tag: &str) -> Option<u32> {
     let n = tag
@@ -18,11 +31,13 @@ fn preview(tag: &str) -> Option<u32> {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Release {
     pub version: u32,
+    pub size: u64,
+    digest: [u8; 32],
     prefix: &'static str,
     arch: &'static str,
 }
 impl Release {
-    fn name(self) -> String {
+    pub fn name(self) -> String {
         format!(
             "DeviceSteer-Preview{}-Setup-{}.exe",
             self.version, self.arch
@@ -62,21 +77,35 @@ fn available(status: u32, bytes: &[u8], current: u32, arch: &str) -> Result<Opti
         .into_iter()
         .find(|s| tag.starts_with(s))
         .ok_or(())?;
-    let release_info = Release {
+    let mut release_info = Release {
         version,
         prefix,
         arch,
+        size: 0,
+        digest: [0; 32],
     };
     let name = release_info.name();
-    let url = release_info.installer();
     let assets = release["assets"].as_array().ok_or(())?;
-    let found = assets.iter().any(|a| {
-        a["name"] == name
-            && a["state"] == "uploaded"
-            && a["size"].as_u64().is_some_and(|n| n > 0)
-            && a["browser_download_url"] == url
-    });
-    Ok(found.then_some(release_info))
+    let mut matching = assets.iter().filter(|a| a["name"] == name);
+    let Some(asset) = matching.next() else {
+        return Ok(None);
+    };
+    if matching.next().is_some() {
+        return Err(());
+    }
+    if asset["state"] != "uploaded" || asset["browser_download_url"] != release_info.installer() {
+        return Ok(None);
+    }
+    let size = asset["size"].as_u64().ok_or(())?;
+    if size == 0 {
+        return Ok(None);
+    }
+    if !(512..=MAX_INSTALLER).contains(&size) {
+        return Err(());
+    }
+    release_info.size = size;
+    release_info.digest = asset["digest"].as_str().and_then(sha256).ok_or(())?;
+    Ok(Some(release_info))
 }
 
 #[cfg(windows)]
@@ -92,104 +121,10 @@ pub fn check() -> Result<Option<Release>, ()> {
 }
 
 #[cfg(windows)]
-mod http {
-    use std::{
-        ffi::c_void,
-        ptr::{null, null_mut},
-        time::{Duration, Instant},
-    };
-    use windows::{
-        Win32::Networking::WinHttp::*,
-        core::{Error, PCWSTR, Result, w},
-    };
-
-    struct Handle(*mut c_void);
-    impl Handle {
-        fn new(raw: *mut c_void) -> Result<Self> {
-            if raw.is_null() {
-                Err(Error::from_thread())
-            } else {
-                Ok(Self(raw))
-            }
-        }
-    }
-    impl Drop for Handle {
-        fn drop(&mut self) {
-            // Each live handle is owned once and dropped after its children.
-            let _ = unsafe { WinHttpCloseHandle(self.0) };
-        }
-    }
-
-    pub(super) fn latest() -> Result<(u32, Vec<u8>)> {
-        let end = Instant::now() + Duration::from_secs(12);
-        // All calls are synchronous on a worker. Buffers stay live for the
-        // duration of each call, and WinHTTP validates the server certificate.
-        unsafe {
-            let session = Handle::new(WinHttpOpen(
-                w!("DeviceSteer-Windows"),
-                WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY,
-                PCWSTR::null(),
-                PCWSTR::null(),
-                0,
-            ))?;
-            WinHttpSetTimeouts(session.0, 2500, 3000, 3000, 3000)?;
-            let host = Handle::new(WinHttpConnect(session.0, w!("api.github.com"), 443, 0))?;
-            let request = Handle::new(WinHttpOpenRequest(
-                host.0,
-                w!("GET"),
-                w!("/repos/N3moStudio/DeviceSteer-Windows/releases/latest"),
-                PCWSTR::null(),
-                PCWSTR::null(),
-                null(),
-                WINHTTP_FLAG_SECURE | WINHTTP_FLAG_REFRESH,
-            ))?;
-            let disabled = WINHTTP_DISABLE_REDIRECTS
-                | WINHTTP_DISABLE_COOKIES
-                | WINHTTP_DISABLE_AUTHENTICATION;
-            WinHttpSetOption(
-                Some(request.0),
-                WINHTTP_OPTION_DISABLE_FEATURE,
-                Some(&disabled.to_ne_bytes()),
-            )?;
-            WinHttpSendRequest(request.0, None, None, 0, 0, 0)?;
-            WinHttpReceiveResponse(request.0, null_mut())?;
-            let mut status = 0u32;
-            let mut size = size_of::<u32>() as u32;
-            WinHttpQueryHeaders(
-                request.0,
-                WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER,
-                PCWSTR::null(),
-                Some((&raw mut status).cast()),
-                &mut size,
-                null_mut(),
-            )?;
-            let mut body = Vec::new();
-            if status == 200 {
-                let mut chunk = [0u8; 8192];
-                loop {
-                    if Instant::now() >= end {
-                        return Err(Error::empty());
-                    }
-                    let mut read = 0;
-                    WinHttpReadData(
-                        request.0,
-                        chunk.as_mut_ptr().cast(),
-                        chunk.len() as u32,
-                        &mut read,
-                    )?;
-                    if read == 0 {
-                        break;
-                    }
-                    if body.len() + read as usize > super::LIMIT {
-                        return Err(Error::empty());
-                    }
-                    body.extend_from_slice(&chunk[..read as usize]);
-                }
-            }
-            Ok((status, body))
-        }
-    }
-}
+mod http;
+mod install;
+#[cfg(windows)]
+pub use install::download;
 
 #[cfg(test)]
 mod tests {
@@ -200,7 +135,7 @@ mod tests {
         let name = "DeviceSteer-Preview11-Setup-ARM64.exe";
         json!({
             "draft":false,"prerelease":false,"tag_name":"v1.0.0-preview.11",
-            "assets":[{"name":name,"state":"uploaded","size":1234,
+            "assets":[{"name":name,"state":"uploaded","size":1234, "digest":format!("sha256:{}", "ab".repeat(32)),
                 "browser_download_url":format!("{RELEASES}/download/v1.0.0-preview.11/{name}")}]
         })
     }
@@ -260,6 +195,33 @@ mod tests {
         }
     }
 
+    #[test]
+    fn downloadable_release_needs_one_exact_bounded_digest() {
+        let check = |v: serde_json::Value| available(200, v.to_string().as_bytes(), 10, "ARM64");
+        let r = check(fixture()).unwrap().unwrap();
+        assert_eq!(r.size, 1234);
+        assert_eq!(r.digest, [0xab; 32]);
+        for digest in [
+            json!(null),
+            json!(""),
+            json!("md5:000000"),
+            json!("sha256:ab"),
+            json!(format!("sha256:{}", "æ".repeat(32))),
+            json!(format!("sha256:{}", "gg".repeat(32))),
+            json!(format!("sha256:{}", "ff".repeat(33))),
+        ] {
+            let mut v = fixture();
+            v["assets"][0]["digest"] = digest;
+            assert_eq!(check(v), Err(()));
+        }
+        let mut v = fixture();
+        v["assets"][0]["size"] = json!(MAX_INSTALLER + 1);
+        assert_eq!(check(v), Err(()));
+        let mut v = fixture();
+        let duplicate = v["assets"][0].clone();
+        v["assets"].as_array_mut().unwrap().push(duplicate);
+        assert_eq!(check(v), Err(()));
+    }
     #[test]
     fn strict_version_and_response_bounds() {
         assert!(preview(env!("CARGO_PKG_VERSION")).is_some());

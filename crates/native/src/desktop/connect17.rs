@@ -10,9 +10,16 @@ pub(super) struct State {
     last: Option<String>,
     cold_list: bool,
     launching: bool,
+    auto_handshake: bool,
+    wait: Option<Instant>,
+    // Do not confuse an explicit refresh with an in-progress startup check.
+    retries: u8,
 }
 
-fn digest(id: &str) -> String {
+pub(super) const STARTUP_TIMER: usize = 1811;
+const WINDOW: Duration = Duration::from_secs(10);
+
+pub(super) fn digest(id: &str) -> String {
     format!("{:x}", Sha256::digest(id.as_bytes()))
 }
 
@@ -48,6 +55,8 @@ impl App {
             .device()
             .filter(|d| self.ui.private.is_none() && !d.udid.is_empty())
             .map(|d| digest(&d.udid));
+        self.connect17.auto_handshake = false;
+        self.mark_session();
     }
 
     pub(super) fn prepare_connection(&mut self, job: &mut Job) {
@@ -59,6 +68,7 @@ impl App {
             // These flags are scoped to the worker. Keep the user's manual
             // recording, transport and reconnect preferences intact.
             options.launch = self.connect17.launching;
+            self.connect17.auto_handshake = options.launch;
             if options.launch {
                 options.auto = false;
             }
@@ -71,6 +81,8 @@ impl App {
         }
     }
 
+    // The cold-start decision is one-shot, even if Windows queues a second
+    // list completion or a DNS-SD answer arrives after a manual selection.
     fn launch_index(&mut self) -> Option<usize> {
         if !std::mem::take(&mut self.connect17.cold_list)
             || self.generation != 1
@@ -89,26 +101,231 @@ impl App {
             .devices
             .iter()
             .position(|d| !d.udid.is_empty() && digest(&d.udid) == *last)?;
-        // Keep an offline or untrusted target highlighted for the explicit
-        // Reconnect / setup action. Don't show a different phone by default.
         self.ui.selected = selected;
         self.apply_phone_profile();
-        let d = &self.ui.devices[selected];
+        self.ready_index()
+    }
+
+    fn ready_index(&self) -> Option<usize> {
+        let index = self.previous_index()?;
+        let d = &self.ui.devices[index];
         (!d.transports.is_empty()
             && d.setup.is_none()
             && d.unsupported.is_none()
             && d.error.is_none())
-        .then_some(selected)
+        .then_some(index)
     }
 
-    pub(super) fn launch_previous(&mut self) -> bool {
-        let Some(selected) = self.launch_index() else {
-            return false;
-        };
+    fn previous_index(&self) -> Option<usize> {
+        let last = self.connect17.last.as_ref()?;
+        self.ui
+            .devices
+            .iter()
+            .position(|d| !d.udid.is_empty() && digest(&d.udid) == *last)
+    }
+
+    fn may_wait(&self) -> bool {
+        self.previous_index().is_none_or(|i| {
+            let d = &self.ui.devices[i];
+            d.transports.is_empty()
+                && d.setup.is_none()
+                && d.unsupported.is_none()
+                && d.error.is_none()
+        })
+    }
+
+    fn foreground(&self) -> bool {
+        self.prefs.launch
+            && !self.exiting
+            && !self.inactive
+            && !self.minimized
+            && self.ui.private.is_none()
+            && unsafe { GetForegroundWindow() == self.hwnd }
+    }
+
+    fn start_selected(&mut self, selected: usize) {
+        self.cancel_startup();
+        self.ui.selected = selected;
+        self.apply_phone_profile();
         let id = self.ui.devices[selected].udid.clone();
         self.connect17.launching = true;
         self.begin(Job::Watch(id, self.preferences(), None));
         self.connect17.launching = false;
+    }
+
+    pub(super) fn launch_previous(&mut self) -> bool {
+        if self.generation == 1 && self.recover_previous() {
+            self.connect17.cold_list = false;
+            return false;
+        }
+        let eligible = self.connect17.cold_list
+            && self.generation == 1
+            && self.ui.mode == Mode::Idle
+            && self.foreground();
+        let selected = self.launch_index();
+        if !eligible {
+            return false;
+        }
+        if let Some(selected) = selected {
+            self.start_selected(selected);
+            return true;
+        }
+        if !self.may_wait() || unsafe { SetTimer(Some(self.hwnd), STARTUP_TIMER, 1000, None) == 0 }
+        {
+            return false;
+        }
+        self.connect17.wait = Some(Instant::now());
+        self.connect17.retries = 0;
+        self.wait_for_reply();
+        true
+    }
+
+    pub(super) fn waiting_for_last(&self) -> bool {
+        self.connect17.wait.is_some()
+    }
+
+    fn wait_for_reply(&mut self) {
+        self.ui.mode = Mode::Starting;
+        self.view = View::default();
+        if self.previous_index() == Some(self.ui.selected)
+            && self.ui.paired()
+            && self.ui.offline()
+            && let Some(phone) = self.ui.device()
+        {
+            self.wake_watch = crate::engine::listen(phone.udid.clone(), self.notify());
+        }
+        self.sync_animation();
+        self.startup_tick();
+    }
+
+    pub(super) fn cancel_startup(&mut self) {
+        // Deactivation during the initial list must invalidate its later answer.
+        if self.worker.is_some() || self.inactive || self.exiting || self.minimized {
+            self.connect17.cold_list = false;
+        }
+        // A late handshake after Alt-Tab must not display an unrequested
+        // mirror in the background. A session already presented stays live.
+        if std::mem::take(&mut self.connect17.auto_handshake)
+            && !self.ui.live()
+            && let Some(worker) = &mut self.worker
+        {
+            worker.stop();
+            self.ui.mode = Mode::Closing;
+            self.redraw();
+        }
+        if self.connect17.wait.take().is_none() {
+            return;
+        }
+        let _ = unsafe { KillTimer(Some(self.hwnd), STARTUP_TIMER) };
+        self.wake_watch.take();
+        self.ui.detail.clear();
+        self.view = View::default();
+        self.end_animation();
+        if let Some(worker) = &mut self.worker {
+            worker.stop();
+            self.ui.mode = Mode::Closing;
+        } else {
+            self.ui.mode = Mode::Idle;
+        }
+        self.redraw();
+    }
+
+    fn still_waiting(&self) -> bool {
+        self.connect17.wait.is_some_and(|t| t.elapsed() < WINDOW)
+            && self.foreground()
+            && self.ui.mode == Mode::Starting
+    }
+
+    fn finish_wait(&mut self) {
+        self.cancel_startup();
+        self.watch_saved();
+        panel::refresh();
+    }
+
+    // Only wake for the ten-second startup window. Ordinary saved Wi-Fi uses
+    // the existing DNS-SD listener. USB-only targets are rescanned at most twice.
+    pub(super) fn startup_tick(&mut self) {
+        let Some(since) = self.connect17.wait else {
+            return;
+        };
+        if !self.still_waiting() {
+            if since.elapsed() >= WINDOW {
+                self.log_startup_timeout();
+            }
+            self.finish_wait();
+            return;
+        }
+        let secs = since.elapsed().as_secs().min(WINDOW.as_secs());
+        self.ui.detail = format!(
+            "Waiting for your last iPhone · {} s left. Wake it nearby or choose Cancel.",
+            WINDOW.as_secs() - secs
+        );
+        if self.wake_watch.as_ref().is_none_or(|w| w.is_closed())
+            && (!self.ui.paired() || self.previous_index().is_none())
+            && [2, 6]
+                .get(self.connect17.retries as usize)
+                .is_some_and(|d| secs >= *d)
+        {
+            self.retry_startup_list();
+        }
+        self.redraw();
+    }
+
+    pub(super) fn retry_startup_list(&mut self) {
+        if self.worker.is_none() && self.still_waiting() && self.connect17.retries < 3 {
+            self.connect17.retries += 1;
+            let detail = self.ui.detail.clone();
+            self.begin(Job::List);
+            self.ui.mode = Mode::Starting;
+            self.ui.detail = detail;
+        }
+    }
+
+    pub(super) fn continue_startup(&mut self) -> bool {
+        if !self.waiting_for_last() {
+            return false;
+        }
+        if !self.still_waiting() {
+            self.finish_wait();
+            return true;
+        }
+        if let Some(i) = self.ready_index() {
+            self.start_selected(i);
+        } else if !self.may_wait() {
+            self.finish_wait();
+        } else {
+            if let Some(i) = self.previous_index() {
+                self.ui.selected = i;
+                self.apply_phone_profile();
+            }
+            self.wait_for_reply();
+        }
+        true
+    }
+
+    pub(super) fn startup_reply(&mut self, udid: &str) -> bool {
+        if !self.waiting_for_last() {
+            return false;
+        }
+        if !self.still_waiting() {
+            self.finish_wait();
+            return true;
+        }
+        if self.worker.is_none()
+            && self.connect17.last.as_ref() == Some(&digest(udid))
+            && self.ui.paired()
+            && self.ui.offline()
+            && self.ui.device().is_some_and(|d| d.udid == udid)
+        {
+            self.ui.mode = Mode::Idle;
+            if self.ui.nearby(udid)
+                && let Some(i) = self.ready_index()
+            {
+                self.start_selected(i);
+            } else {
+                self.finish_wait();
+            }
+        }
         true
     }
 
@@ -248,6 +465,55 @@ mod tests {
             assert_eq!(p.launch, launch);
             assert!(!p.wifi && p.failover);
             assert!(app.prefs.auto && app.prefs.wifi && !app.prefs.failover);
+        }
+    }
+
+    #[test]
+    fn startup_wait_is_bounded_and_cancel_invalidates_even_a_late_target_reply() {
+        let mut app = startup();
+        app.ui.devices[1].transports.clear();
+        assert!(app.may_wait());
+        app.ui.devices[1].setup = Some(SetupStep::Trust);
+        assert!(!app.may_wait());
+        app.ui.devices[1].setup = None;
+        app.ui.mode = Mode::Starting;
+        app.connect17.wait = Some(Instant::now() - WINDOW);
+        app.startup_tick();
+        assert!(app.ui.idle() && !app.waiting_for_last());
+        assert!(!app.startup_reply("wanted") && app.worker.is_none());
+        app.ui.mode = Mode::Starting;
+        app.connect17.wait = Some(Instant::now());
+        app.cancel_startup();
+        assert!(app.ui.idle() && !app.waiting_for_last());
+        assert!(!app.startup_reply("wanted") && app.worker.is_none());
+    }
+
+    #[test]
+    fn deactivation_during_initial_discovery_suppresses_cold_launch() {
+        let mut app = startup();
+        app.worker = Some(Worker::inert());
+        app.inactive = true;
+        app.cancel_startup();
+        app.inactive = false;
+        app.worker = None;
+        assert_eq!(app.launch_index(), None);
+    }
+
+    #[test]
+    fn losing_focus_only_cancels_pending_automatic_connections() {
+        for (mode, automatic, cancelled) in [
+            (Mode::Starting, true, true),
+            (Mode::Starting, false, false),
+            (Mode::Live, true, false),
+        ] {
+            let mut app = startup();
+            app.ui.mode = mode;
+            app.worker = Some(Worker::inert());
+            app.connect17.auto_handshake = automatic;
+            app.inactive = true;
+            app.cancel_startup();
+            assert_eq!(app.ui.mode == Mode::Closing, cancelled);
+            assert!(!app.connect17.auto_handshake);
         }
     }
 

@@ -1,17 +1,18 @@
 [workspace]
 resolver = "2"
+exclude = ["vendor/idevice"]
 members = ["crates/core", "crates/native"]
 
 [workspace.package]
-version = "1.0.0-preview.17"
+version = "1.0.0-preview.18"
 edition = "2024"
 license = "MIT"
 rust-version = "1.89"
 
 [workspace.dependencies]
-# Pinned to a commit, not crates.io: fixes to the tunnel, usbmuxd, RSD and TSS code landed after
-# 0.1.68 and are not released yet. Move the pin deliberately and re-run the device checks.
-idevice = { git = "https://github.com/jkcoxson/idevice", rev = "49e95846aede47a819177fcd51fcfbf92f1087a1", default-features = false, features = [
+# MIT source based on jkcoxson/idevice 49e95846aede47a819177fcd51fcfbf92f1087a1.
+# Keep the pairing compatibility changes in vendor/idevice/DEVICESTEER.md.
+idevice = { path = "vendor/idevice", default-features = false, features = [
   # `ring` instead of the default `aws-lc`: no CMake/NASM needed to build on Windows.
   "ring",
   "usbmuxd",
@@ -49,7 +50,7 @@ tracing = "0.1"
 # Pairing generates a 2048-bit RSA key; unoptimized, that takes many seconds in debug builds.
 [profile.dev.package.rsa]
 opt-level = 3
-[profile.dev.package.num-bigint-dig]
+[profile.dev.package.crypto-bigint]
 opt-level = 3
 # A screenshot is a 12 MB PNG to decode and re-encode, and over Wi-Fi it comes through the tunnel's
 # AES-CBC and HMAC: unoptimized, both cost seconds in debug builds (PITFALLS #63).

@@ -16,6 +16,7 @@
 
 mod apps;
 pub mod ax;
+mod battery;
 mod control;
 mod coredevice;
 mod devices;
@@ -43,6 +44,7 @@ pub mod setup;
 pub mod trace;
 mod typing;
 
+pub use battery::{BatteryProbe, PhoneBattery};
 pub use control::{Controller, Sent};
 pub use devices::{
     APPLE_DEVICES_STORE_URL, DeviceInfo, DeviceList, MIN_OS_MAJOR, Transport, UsbmuxdMissing, list_devices,

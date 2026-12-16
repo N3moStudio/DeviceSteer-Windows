@@ -228,6 +228,9 @@ impl ConversionTrial {
 pub struct Pacing {
     pub fps: u32,
     pub adaptive: bool,
+    /// Base edge reflects the measured window size. The decoder may use a
+    /// smaller bucket only while this independent option is enabled.
+    pub adaptive_size: bool,
     pub smooth: bool,
     /// True only when the user opted in and Windows reports low battery.
     pub low_power: bool,
@@ -235,6 +238,88 @@ pub struct Pacing {
     pub ceiling: u32,
     pub refresh: u32,
     pub edge: usize,
+}
+
+/// Scale only the preview, never the decoder input or recorder. Demand is
+/// sampled on presentation, so a hidden or static phone needs no extra timer.
+#[derive(Default)]
+pub struct Resolution {
+    previous: Option<(Instant, Option<crate::metrics::CpuTimes>)>,
+    busy: u8,
+    free: u8,
+    steps: u8,
+}
+
+impl Resolution {
+    fn edge(&self, base: usize) -> usize {
+        let mut edge = base;
+        for _ in 0..self.steps {
+            edge = match edge {
+                0 => 1440,
+                1440 => 960,
+                960 => 720,
+                n => n.min(720),
+            };
+        }
+        edge
+    }
+
+    fn observe(&mut self, cpu: Option<u64>, overloaded: bool) {
+        if overloaded || cpu.is_some_and(|p| p >= 82) {
+            self.busy += 1;
+            self.free = 0;
+            if self.busy == 2 {
+                self.steps = (self.steps + 1).min(3);
+                self.busy = 0;
+            }
+        } else if cpu.is_none_or(|p| p <= 58) {
+            // If Windows counters go away, eventually restore Fit. We can
+            // still detect pressure from sustained conversion costs.
+            self.busy = 0;
+            self.free += 1;
+            if self.free == 6 {
+                self.steps = self.steps.saturating_sub(1);
+                self.free = 0;
+            }
+        } else {
+            self.busy = 0;
+            self.free = 0;
+        }
+    }
+
+    fn choose(
+        &mut self,
+        base: usize,
+        enabled: bool,
+        hold: bool,
+        now: Instant,
+        overloaded: bool,
+        read: impl FnOnce() -> Option<crate::metrics::CpuTimes>,
+    ) -> usize {
+        if !enabled {
+            *self = Self::default();
+            return base;
+        }
+        if hold {
+            return self.edge(base);
+        }
+        let previous = self.previous;
+        if previous.is_some_and(|(at, _)| now.duration_since(at) < Duration::from_secs(1)) {
+            return self.edge(base);
+        }
+        let ticks = read();
+        if let Some((at, before)) = previous {
+            if now.duration_since(at) > Duration::from_secs(4) {
+                // Never carry a stale overload across a pause or sleep.
+                *self = Self::default();
+            } else {
+                let load = ticks.zip(before).and_then(|(new, old)| new.busy_since(old));
+                self.observe(load, overloaded);
+            }
+        }
+        self.previous = Some((now, ticks));
+        self.edge(base)
+    }
 }
 
 // A small encoded change is only a hint. A keyframe or a larger change
@@ -336,7 +421,6 @@ impl Queue {
             && self.adaptive.quiet >= 48
             && !self.hidden
             && !self.moving
-            && !self.force_repaint
             && !self.interacting(now)
             && self.compare_after.is_none_or(|after| now >= after)
     }
@@ -443,6 +527,11 @@ impl Mailbox {
     pub fn set_window_state(&self, minimized: bool, moving: bool) {
         let mut q = self.0.queue.lock().unwrap();
         if (q.hidden, q.moving) != (minimized, moving) {
+            if q.hidden && !minimized {
+                // A privacy cover or a different application could have
+                // replaced the client pixels while this stream was hidden.
+                q.force_repaint = true;
+            }
             q.hidden = minimized;
             q.moving = moving;
             q.target = None;
@@ -467,6 +556,27 @@ impl Mailbox {
 
     pub fn edge(&self) -> usize {
         self.0.queue.lock().unwrap().pacing.edge
+    }
+
+    #[cfg(windows)]
+    pub fn render_edge(
+        &self,
+        resolution: &mut Resolution,
+        now: Instant,
+        adaptive: Adaptive,
+    ) -> usize {
+        let (policy, hold) = {
+            let q = self.0.queue.lock().unwrap();
+            (q.pacing, q.moving || q.hidden)
+        };
+        resolution.choose(
+            policy.edge,
+            policy.adaptive_size,
+            hold,
+            now,
+            adaptive.overloaded,
+            crate::metrics::CpuTimes::read,
+        )
     }
 
     pub fn current_cap(&self) -> u32 {
@@ -526,7 +636,7 @@ impl Mailbox {
             q.displayed(&p);
             // Direct presentation needs a UI event only for the initial bind,
             // a new swap chain or recovery. Stats are sampled at the source.
-            if wake && !force {
+            if wake && !force && !q.force_repaint {
                 q.skipped = p.dropped + q.replaced;
                 return false;
             }
@@ -544,14 +654,18 @@ impl Mailbox {
         q.skipped = p.dropped;
         // The spare can come from an earlier, repeated image.
         p.unchanged = false;
-        q.force_repaint = force || (!wake && q.force_repaint);
+        q.force_repaint |= force;
         q.latest = Some(p);
         wake
     }
     pub fn take(&self, previous: Option<Picture>) -> Option<Picture> {
         let mut q = self.0.queue.lock().unwrap();
         if let Some(mut p) = q.latest.take() {
+            // Consume the flag before dropping the lock for comparison.
+            // A newer keyframe or restore can set its own repaint meanwhile.
+            let force = std::mem::take(&mut q.force_repaint);
             if !p.direct
+                && !force
                 && let Some(old) = &previous
                 && q.compare_quiet(Instant::now())
             {
@@ -800,6 +914,7 @@ mod tests {
 
     const AUTO: Pacing = Pacing {
         adaptive: true,
+        adaptive_size: false,
         fps: 0,
         edge: 0,
         refresh: 120,
@@ -807,6 +922,107 @@ mod tests {
         low_power: false,
         ceiling: 0,
     };
+
+    #[test]
+    fn system_load_downscales_only_after_consecutive_samples_and_restores_slowly() {
+        let mut size = Resolution::default();
+        let start = Instant::now();
+        let mut idle = 0;
+        let mut total = 0;
+        let mut t = 0;
+        let mut sample = |load: u64| {
+            let at = start + Duration::from_secs(t);
+            t += 1;
+            total += 100;
+            idle += 100 - load;
+            let edge = size.choose(0, true, false, at, false, || {
+                Some(crate::metrics::CpuTimes::sample(idle, total))
+            });
+            for n in 1..60 {
+                assert_eq!(
+                    size.choose(
+                        0,
+                        true,
+                        false,
+                        at + Duration::from_millis(n * 16),
+                        false,
+                        || unreachable!()
+                    ),
+                    edge
+                );
+            }
+            edge
+        };
+        assert_eq!(sample(100), 0); // initial baseline
+        assert_eq!(sample(82), 0);
+        assert_eq!(sample(78), 0); // brief spikes never lower resolution
+        assert_eq!(sample(90), 0);
+        assert_eq!(sample(82), 1440);
+        assert_eq!(sample(90), 1440);
+        assert_eq!(sample(90), 960);
+        for _ in 0..5 {
+            assert_eq!(sample(58), 960);
+        }
+        assert_eq!(sample(65), 960); // recovery also needs consecutive samples
+        for _ in 0..5 {
+            assert_eq!(sample(33), 960);
+        }
+        assert_eq!(sample(35), 1440);
+        for _ in 0..6 {
+            sample(30);
+        }
+        assert_eq!(size.edge(0), 0);
+    }
+
+    #[test]
+    fn adaptive_size_freezes_while_dragging_and_resets_on_resume_or_opt_out() {
+        let start = Instant::now();
+        let mut size = Resolution::default();
+        for t in 0..=6 {
+            let edge = size.choose(0, true, false, start + Duration::from_secs(t), true, || {
+                None
+            });
+            assert_eq!(edge, [0, 0, 1440, 1440, 960, 960, 720][t as usize]);
+        }
+        let now = start + Duration::from_secs(50);
+        assert_eq!(
+            size.choose(960, true, true, now, false, || unreachable!()),
+            720
+        );
+        assert_eq!(size.choose(960, true, false, now, false, || None), 960);
+        size.observe(Some(99), false);
+        size.observe(Some(99), false);
+        assert_eq!(size.edge(0), 1440);
+        assert_eq!(size.edge(720), 720);
+        assert_eq!(
+            size.choose(0, false, false, now, false, || unreachable!()),
+            0
+        );
+        assert_eq!(size.edge(0), 0);
+    }
+
+    #[test]
+    fn restored_viewer_forces_one_repaint_of_a_quiet_screen() {
+        let m = Mailbox::default();
+        m.set_pacing(AUTO);
+        m.0.queue.lock().unwrap().adaptive.quiet = 48;
+        m.set_window_state(true, false);
+        m.set_window_state(false, false);
+        assert!(m.publish(quiet_image(), false));
+        assert!(!m.take(Some(quiet_image())).unwrap().unchanged);
+        assert!(m.publish(quiet_image(), false));
+        assert!(m.take(Some(quiet_image())).unwrap().unchanged);
+
+        let direct = || Picture {
+            direct: true,
+            ..Default::default()
+        };
+        m.set_window_state(true, false);
+        m.set_window_state(false, false);
+        assert!(m.publish(direct(), false));
+        assert!(m.take(None).unwrap().direct);
+        assert!(!m.publish(direct(), false));
+    }
 
     #[test]
     fn adaptive_keeps_full_speed_for_video_and_backs_off_for_small_changes() {

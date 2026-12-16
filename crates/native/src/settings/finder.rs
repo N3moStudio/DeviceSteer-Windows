@@ -71,6 +71,60 @@ const ENTRIES: &[Entry] = &[
         Page::Guide(0),
         Tab(Page::Guide(1)),
     ),
+    Entry(
+        "Accent colors",
+        "theme mint sky lilac rose gold",
+        Page::Workspace,
+        Accent(0),
+    ),
+    Entry(
+        "OLED black",
+        "dark appearance theme",
+        Page::Workspace,
+        Appearance(Theme::Black),
+    ),
+    Entry(
+        "Mini corners",
+        "round square shape phone only",
+        Page::Workspace,
+        Corners(1),
+    ),
+    Entry(
+        "Custom mouse & keys",
+        "side buttons mouse4 mouse5 ctrl shift keyboard bindings shortcuts",
+        Page::Workspace,
+        Bindings,
+    ),
+    Entry(
+        "Full screen",
+        "fullscreen maximize restore double click",
+        Page::Workspace,
+        Fullscreen,
+    ),
+    Entry(
+        "Connection history",
+        "session reconnect recent errors log",
+        Page::Workspace,
+        History,
+    ),
+    Entry(
+        "Export diagnostics",
+        "report troubleshooting download",
+        Page::Workspace,
+        ExportReport,
+    ),
+    Entry(
+        "Audio only",
+        "hide video show screen music",
+        Audio,
+        AudioOnly,
+    ),
+    Entry(
+        "Automatic preview size",
+        "auto adaptive resolution fit cpu",
+        Performance,
+        AdaptiveSize,
+    ),
     Entry("Always on top", "pin unpin floating", Quick, Pin),
     Entry(
         "Privacy mode",
@@ -305,6 +359,7 @@ impl Entry {
             return "Open menu";
         }
         match self.2 {
+            Page::Workspace => "Workspace",
             Quick => "Quick",
             Everyday => "Customize",
             Audio => "Audio",

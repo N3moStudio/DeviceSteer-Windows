@@ -2,7 +2,7 @@
 
 Mirror a paired iPhone in a resizable Windows window and control it with a mouse, trackpad or keyboard. The viewer is written in Rust and uses Win32. Native builds are available for Windows 11 on Arm and for Intel or AMD PCs.
 
-**Preview 18** is an independent, community-maintained adaptation of [DeviceSteer by Sunghyun Kim](https://github.com/sunghyun-k/devicesteer/tree/5faf52bcc319f999dbe7baa90d6944480d476c94). The Windows viewer, installer and release process in this repository are separate from the original project. This preview is unaffiliated with Apple and the upstream project.
+**Preview 19** is an independent, community-maintained adaptation of [DeviceSteer by Sunghyun Kim](https://github.com/sunghyun-k/devicesteer/tree/5faf52bcc319f999dbe7baa90d6944480d476c94). The Windows viewer, installer and release process in this repository are separate from the original project. This preview is unaffiliated with Apple and the upstream project.
 
 <p>
   <img src="docs/images/viewer.png" width="265" alt="Compact viewer with a synthetic Calculator screen and phone controls">
@@ -12,7 +12,22 @@ Mirror a paired iPhone in a resizable Windows window and control it with a mouse
 
 *These examples use the viewer's offline renderer and sample data.*
 
-## Preview 18
+## Preview 19
+
+Choose **Settings → Connection → Manage pairings** or **Manage pairings** below Reconnect. Stop viewing or cancel any pending connection first.
+
+- **Forget this phone** removes the selected phone’s DeviceSteer Wi-Fi pairing from this Windows account. Use **Next phone** to select another device when several are listed.
+- **Reset all pairings** removes all local DeviceSteer Wi-Fi pairing records, including damaged records, and their matching name and model files. Both actions ask for confirmation. USB trust, Bluetooth, saved preferences, photos and recordings stay in place. Any iPhone-side entry remains on the phone.
+- **Pair over Wi-Fi** creates a fresh pairing. If you already forgot the computer on the iPhone, use this instead of waiting for Reconnect. You can pair again without deleting every other pairing.
+
+<p>
+  <img src="docs/images/pairings.png" width="365" alt="Wi-Fi settings with separate buttons to forget one phone or reset all saved pairings">
+  <img src="docs/images/pair-wait.png" width="228" alt="The PC has announced itself and is waiting for an iPhone">
+</p>
+
+[What to check if the PC doesn’t appear on the iPhone](crates/native/CONNECTIVITY.md#if-the-laptop-is-missing-on-the-iphone)
+
+## Workspace and performance
 
 Open **Settings → Quick → Workspace** for full screen, audio only, mouse and keyboard assignments, five accents, OLED black and corner options. This page also shows the iPhone battery when available and offers local connection history and a privacy-filtered diagnostic export.
 
@@ -37,7 +52,7 @@ Click **Settings → Quick → Customize** to choose your five toolbar favorites
   <img src="docs/images/search.png" width="355" alt="Searching for audio settings">
 </p>
 
-See [the guide](crates/native/README.md#whats-new-in-preview-18) for the controls, supported file types and connection limits. The [verification notes](docs/VERIFICATION.md) separate automated checks from physical hardware testing.
+See [the guide](crates/native/README.md#whats-new-in-preview-19) for the controls, supported file types and connection limits. The [verification notes](docs/VERIFICATION.md) separate automated checks from physical hardware testing.
 
 ## Quick settings and privacy
 

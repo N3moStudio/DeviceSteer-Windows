@@ -611,10 +611,12 @@ pub const WIFI_PAIR_STEPS: &str = "On the device (iOS 27 or later, on the same n
     Settings > Privacy & Security > Developer Mode, then under Other Devices tap Pair with \"DeviceSteer\" and tap Pair. \
     It asks for its own passcode first; after that it asks for a 6-digit code, which this computer shows";
 
+pub use crate::remote::{PairEvent, WifiRemoval, pair as pair_wifi_events};
+
 /// Forgets this computer's Wi-Fi pairing with `udid`. True when there was one. The device keeps
 /// its side until the person removes it there.
 pub fn forget_wifi(udid: &str) -> Result<bool> {
-    crate::remote::forget(udid)
+    Ok(WifiRemoval::one(udid)?.remove()? > 0)
 }
 
 /// Pairs a device over Wi-Fi without a cable (PITFALLS #56): this computer offers itself as
@@ -634,7 +636,9 @@ pub async fn pair_wifi_for_viewer(wait: Duration, progress: ProgressFn) -> Resul
     let s = SetupStep::Trust;
     let p = progress.clone();
     let udid = crate::remote::pair(wait, move |e| match e {
-        crate::remote::PairEvent::Advertising => report(&p, s, true, WIFI_PAIR_STEPS),
+        PairEvent::NoAnnouncement => report(&p, s, true, "No local announcement yet. Check this PC’s Wi-Fi connection."),
+        PairEvent::Connected => report(&p, s, true, "A device connected. Follow the prompts on your iPhone."),
+        PairEvent::Advertising => report(&p, s, true, WIFI_PAIR_STEPS),
         crate::remote::PairEvent::Code(code) => p(Progress {
             step: s,
             waiting_for_user: true,

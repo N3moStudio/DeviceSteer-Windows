@@ -4,6 +4,8 @@ use serde_json::Value;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Action {
+    ManagePairings,
+    WifiSettings,
     AudioOnly,
     Fullscreen,
     Quick,
@@ -339,6 +341,8 @@ impl Ui {
             AudioOnly => {
                 self.live() && (self.audio_only || (access && !self.recording && !self.floating))
             }
+            ManagePairings | Pair => self.idle(),
+            WifiSettings => self.mode == Mode::Pair && self.pin.is_empty(),
             Fullscreen => self.live() && !self.floating,
             Shot | Share | KeyTarget => access,
             Home | Back | Switcher | Controls | Alerts | Up | Down | Keyboard => {
@@ -1361,31 +1365,61 @@ impl Ui {
         }
         let max = width.min(540.) - 56.;
         if self.mode == Mode::Pair {
-            let y = cy - 180.;
-            c.circle(cx, y, 32., 0x163b39, 0.);
+            let y = cy - 196.;
+            c.circle(cx, y, 29., 0x163b39, 0.);
             c.icon(cx, y, "wifi", MINT);
-            c.center(cx, y + 66., t("pair.heading"), 23., WHITE, true);
-            c.wrap(Box2(cx, y + 108., max, 74.), t("pair.step1.text"), 14., DIM);
-            c.center(cx, y + 196., t("pair.code"), 13., MINT, true);
-            let pin = if self.pin.is_empty() {
-                "------"
+            if self.pin.is_empty() {
+                c.center(cx, y + 56., "Pair over Wi-Fi", 23., WHITE, true);
+                let status = if self.detail.is_empty() {
+                    "Starting local discovery…"
+                } else {
+                    &self.detail
+                };
+                c.center(cx, y + 88., status, 13., MINT, true);
+                c.wrap(Box2(cx,y+126.,max,79.),"On your unlocked iPhone, open Settings → Privacy & Security → Developer Mode. Under Other Devices, select DeviceSteer and tap Pair.",14.,WHITE);
+                let bw = max.min(396.);
+                c.rect(Box2(cx - bw / 2., y + 218., bw, 122.), 13., SIDE);
+                c.center(cx, y + 239., "DeviceSteer missing?", 14., WHITE, true);
+                c.wrap(Box2(cx,y+264.,bw-24.,64.),"Use the same home Wi-Fi. School and guest networks can block discovery. Check Windows Firewall access for DeviceSteer on private networks.",12.5,DIM);
+                view.button(
+                    c,
+                    Box2(cx - 150., y + 363., 194., 42.),
+                    Action::WifiSettings,
+                    "Wi-Fi settings",
+                    "wifi",
+                    false,
+                );
+                view.button(
+                    c,
+                    Box2(cx + 54., y + 363., 96., 42.),
+                    Action::Cancel,
+                    t("common.cancel"),
+                    "",
+                    false,
+                );
             } else {
-                &self.pin
-            };
-            for (i, digit) in pin.chars().take(6).enumerate() {
-                let x = cx + (i as f32 - 2.5) * 49.;
-                c.rect(Box2(x - 21., y + 221., 42., 54.), 10., 0x24313c);
-                c.center(x, y + 248., &digit.to_string(), 24., WHITE, true);
+                c.center(cx, y + 69., t("pair.code"), 23., WHITE, true);
+                c.wrap(Box2(cx, y + 113., max, 70.), t("pair.typeCode"), 14., DIM);
+                for (i, digit) in self.pin.chars().take(6).enumerate() {
+                    let x = cx + (i as f32 - 2.5) * 49.;
+                    c.rect(Box2(x - 21., y + 201., 42., 56.), 10., 0x203634);
+                    c.center(x, y + 229., &digit.to_string(), 24., MINT, true);
+                }
+                c.wrap(
+                    Box2(cx, y + 301., max, 46.),
+                    "Enter the code only on your own iPhone. Keep this screen private.",
+                    13.,
+                    DIM,
+                );
+                view.button(
+                    c,
+                    Box2(cx - 80., y + 363., 160., 42.),
+                    Action::Cancel,
+                    t("common.cancel"),
+                    "",
+                    false,
+                );
             }
-            c.wrap(Box2(cx, y + 298., max, 44.), t("pair.typeCode"), 13., DIM);
-            view.button(
-                c,
-                Box2(cx - 80., y + 356., 160., 42.),
-                Action::Cancel,
-                t("common.cancel"),
-                "",
-                false,
-            );
         } else if self.mode == Mode::Idle && saved && unsupported.is_none() {
             let y = cy - 135.;
             c.discovery(cx, y, 0.1);
@@ -1420,6 +1454,20 @@ impl Ui {
                 Action::View,
                 t("p7.reconnect"),
                 "start",
+                true,
+            );
+            let manage = Box2(cx - 104., cy + 176., 208., 32.);
+            view.targets.push((manage, Action::ManagePairings));
+            c.center(
+                cx,
+                cy + 192.,
+                "Manage pairings  ›",
+                13.,
+                if self.hover == Some(Action::ManagePairings) {
+                    WHITE
+                } else {
+                    MINT
+                },
                 true,
             );
         } else if self.mode == Mode::Idle && d.is_some() && setup.is_none() && unsupported.is_none()
@@ -1466,7 +1514,20 @@ impl Ui {
                     self.last_failure
                         .map_or(self.detail.as_str(), |r| r.advice()),
                     t("common.tryAgain"),
-                    if saved && unsupported.is_none() {
+                    if self.last_failure.is_some_and(|r| {
+                        use devicesteer_core::ConnectionDiagnostic::*;
+                        matches!(
+                            r,
+                            PairingUnavailable
+                                | PairingNoReply
+                                | PairingRejected
+                                | PairingFailed
+                                | PairingIncomplete
+                                | PairingWriteFailed
+                        )
+                    }) {
+                        Action::Pair
+                    } else if saved && unsupported.is_none() {
                         Action::View
                     } else {
                         Action::Refresh

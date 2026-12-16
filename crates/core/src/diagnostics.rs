@@ -86,6 +86,7 @@ pub enum ConnectionDiagnostic {
     PairingUnreadable,
     PairingWriteFailed,
     PairingUnavailable,
+    PairingNoReply,
     PairingIncomplete,
     PairingFailed,
     PairingRejected,
@@ -204,6 +205,10 @@ impl ConnectionDiagnostic {
             PairingUnavailable => (
                 "Pairing service unavailable",
                 "Use the same trusted Wi-Fi. Check that Windows allows DeviceSteer on private networks.",
+            ),
+            PairingNoReply => (
+                "No iPhone reached this PC",
+                "Pair again on trusted home Wi-Fi. School and guest networks can block device discovery.",
             ),
             PairingIncomplete => (
                 "Incomplete pairing data",

@@ -35,6 +35,12 @@ impl State {
         }
     }
 
+    pub(super) fn forget_wifi(&mut self, id: &str) {
+        if self.last.as_deref() == Some(digest(id).as_str()) {
+            self.last = None;
+        }
+    }
+
     pub(super) fn store(&self, settings: &mut Value, enabled: bool) {
         if let Some(fields) = settings.as_object_mut() {
             if let Some(digest) = self.last.as_ref().filter(|_| enabled) {

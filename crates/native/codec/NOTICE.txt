@@ -7,7 +7,7 @@ decoder.c, video_processor.h and audio.c are licensed under LGPL-2.1-or-later.
 The enabled codecs are the HEVC and AAC decoders and the AAC encoder used for
 recording. No GPL or nonfree options were enabled.
 
-The accompanying DeviceSteer-Preview18-Source.zip includes the unmodified FFmpeg
+The accompanying DeviceSteer-Preview19-Source.zip includes the unmodified FFmpeg
 source archive in vendor/, the adapters, build scripts, and the Rust viewer.
 To rebuild the DLL, on Linux with LLVM-MinGW UCRT in PATH, set HEVC_BUILD_DIR
 to the absolute path of vendor in the extracted source directory. Run

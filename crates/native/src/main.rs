@@ -199,6 +199,33 @@ mod tests {
     }
 
     #[test]
+    fn pairing_actions_follow_the_phone_handshake_in_a_small_window() {
+        let mut ui = demo();
+        ui.devices[0].transports.clear();
+        let lang = Catalog::load("en");
+        let paint = |ui: &Ui| ui.render(&mut Canvas::new(365, 595, 1.), &lang);
+        let has = |ui: &Ui, action| {
+            let view = paint(ui);
+            view.targets.iter().any(|(b, id)| {
+                *id == action && view.hit(b.0 + b.2 / 2., b.1 + b.3 / 2.) == Some(action)
+            })
+        };
+        assert!(
+            has(&ui, Action::ManagePairings) && has(&ui, Action::View) && has(&ui, Action::Pair)
+        );
+        ui.mode = Mode::Pair;
+        assert!(has(&ui, Action::WifiSettings) && has(&ui, Action::Cancel));
+        assert!(!ui.can_activate(Action::ManagePairings) && !ui.can_activate(Action::Pair));
+        ui.pin = "123456".to_owned();
+        assert!(!has(&ui, Action::WifiSettings) && has(&ui, Action::Cancel));
+        ui.pin.clear();
+        ui.mode = Mode::Error;
+        ui.last_failure = Some(devicesteer_core::ConnectionDiagnostic::PairingNoReply);
+        assert_eq!(paint(&ui).hit(182., 480.), Some(Action::Pair));
+        ui.last_failure = Some(devicesteer_core::ConnectionDiagnostic::WifiUnanswered);
+        assert_eq!(paint(&ui).hit(182., 480.), Some(Action::View));
+    }
+    #[test]
     fn saved_wait_offers_only_cancel_and_unreadable_offers_recovery() {
         let mut ui = demo();
         let mut c = Canvas::new(365, 595, 1.);

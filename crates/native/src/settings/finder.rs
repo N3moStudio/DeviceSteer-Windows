@@ -251,6 +251,24 @@ const ENTRIES: &[Entry] = &[
         Screenshot,
     ),
     Entry(
+        "Pair over Wi-Fi",
+        "wifi wireless new phone pair again developer mode",
+        Page::Pairings,
+        NewWifi,
+    ),
+    Entry(
+        "Forget this phone",
+        "delete remove unpair wifi wi-fi pairing saved device",
+        Page::Pairings,
+        ForgetPhone,
+    ),
+    Entry(
+        "Reset all Wi-Fi pairings",
+        "forget remove delete clear wifi unpair devices",
+        Page::Pairings,
+        ResetWifi,
+    ),
+    Entry(
         "Prefer Wi-Fi",
         "wifi wireless discovery pairing network",
         Connection,
@@ -367,6 +385,7 @@ impl Entry {
             General => "General",
             Performance => "Performance",
             Connection => "Connection",
+            Page::Pairings => "Wi-Fi pairings",
             Page::Hotspot => "Hotspot",
             Page::Updates => "Updates",
             Page::Guide(_) => "Guide",

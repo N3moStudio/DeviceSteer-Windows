@@ -1,6 +1,14 @@
-# Preview 18 verification
+# Preview 19 verification
 
 Local testing used Linux x86-64, a Windows x64 build under Wine, and Windows cross-compilers. No physical iPhone or Windows laptop was attached. See [GitHub Actions](https://github.com/N3moStudio/DeviceSteer-Windows/actions) for the native Windows jobs for each commit.
+
+## Preview 19 checks
+
+The pairing tests cover single and bulk removal, invalid names, unreadable files, unexpected directories, changed records and stale viewer sessions. The Linux suite also checks symlink handling. UI tests cover small windows and distinguish retrying a new pairing from reconnecting a saved one.
+
+A separate local test ran a publisher and a browser on IPv4 loopback using a synthetic service and a dedicated test port. Both offers were discovered, and the observer received withdrawal events after each cancellation. No physical iPhone or home or school network was involved.
+
+For a hardware test use a spare pairing. Confirm Cancel leaves the phone saved. Forget it on the phone and then choose Forget this phone on the PC. Start Pair over Wi-Fi on trusted home Wi-Fi. Note which stage appears before any failure. Never include the passcode or pairing code in reports. Check that a second phone remains saved after forgetting one, and that USB still works. Avoid resetting other pairings just to diagnose a discovery timeout.
 
 ## Preview 18 checks
 

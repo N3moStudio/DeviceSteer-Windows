@@ -136,6 +136,7 @@ fn requires_action(reason: ds::ConnectionDiagnostic) -> bool {
             | D::PairingIncomplete
             | D::PairingRejected
             | D::PairingFailed
+            | D::PairingNoReply
             | D::PairingUnavailable
             | D::PairingUnreadable
             | D::SetupRequired
@@ -628,7 +629,19 @@ async fn run(
                 return Ok(());
             }
             Job::Pair => {
-                let id = setup::pair_wifi_for_viewer(wait, progress).await?;
+                use setup::PairEvent;
+                let id = setup::pair_wifi_events(Duration::from_secs(180), |event| {
+                    let status = match event {
+                        PairEvent::Advertising => "PC announced · Waiting for iPhone",
+                        PairEvent::NoAnnouncement => "No announcement yet · Check Wi-Fi",
+                        PairEvent::Connected => "Device connected · Check your iPhone",
+                        PairEvent::Code(pin) => {
+                            return notify(Event::Progress(String::new(), Some(pin)));
+                        }
+                    };
+                    notify(Event::Progress(status.into(), None));
+                })
+                .await?;
                 notify(Event::Paired);
                 let devices = ds::viewer_devices_after_setup(&id).await?;
                 notify(Event::Found(devices, Some(id)));

@@ -335,6 +335,7 @@ fn execute(hwnd: HWND, id: Choice) {
         return;
     }
     let mut close = false;
+    let mut removal = None;
     APP.with(|slot| {
         let Ok(mut guard) = slot.try_borrow_mut() else {
             return;
@@ -374,6 +375,19 @@ fn execute(hwnd: HWND, id: Choice) {
             }
             ApplyAdvice => {
                 a.apply_calibration();
+                return;
+            }
+            NewWifi => {
+                a.activate(Action::Pair);
+                close = true;
+                return;
+            }
+            CyclePhone => {
+                a.activate(Action::Next);
+                return;
+            }
+            ForgetPhone | ResetWifi => {
+                removal = pairings::Request::new(a, id == ResetWifi);
                 return;
             }
             AdaptiveSize => Tool::AutoSize,
@@ -505,6 +519,9 @@ fn execute(hwnd: HWND, id: Choice) {
         };
         a.run_tool(tool);
     });
+    if let Some(request) = removal {
+        request.confirm(hwnd);
+    }
     if close {
         unsafe {
             let _ = DestroyWindow(hwnd);

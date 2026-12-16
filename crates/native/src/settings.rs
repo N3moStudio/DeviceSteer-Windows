@@ -19,6 +19,7 @@ const SAMPLES: usize = 46;
 
 #[derive(Clone, Copy, Default, PartialEq, Eq, Debug)]
 pub enum Page {
+    Pairings,
     Workspace,
     Everyday,
     Search,
@@ -54,7 +55,7 @@ impl Page {
         match self {
             Page::Workspace => Page::Quick,
             Page::Updates => Page::General,
-            Page::Hotspot => Page::Connection,
+            Page::Hotspot | Page::Pairings => Page::Connection,
             other => other,
         }
     }
@@ -89,6 +90,10 @@ impl Page {
 }
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Choice {
+    ForgetPhone,
+    ResetWifi,
+    NewWifi,
+    CyclePhone,
     Accent(u8),
     Corners(u8),
     AdaptiveSize,
@@ -296,6 +301,10 @@ impl Panel<'_> {
             AudioOnly => u.can_activate(crate::ui::Action::AudioOnly),
             ApplyAdvice => access && !u.benchmarking && u.can_apply && u.recommendation.is_some(),
             AdaptiveSize => video,
+            ForgetPhone => u.idle() && u.paired(),
+            ResetWifi => u.idle() && (!u.wifi_saved.is_empty() || u.wifi_unreadable),
+            NewWifi => u.idle(),
+            CyclePhone => u.idle() && u.devices.len() > 1,
             Close | ClearSearch | MoreResults(_) | Match(_) => true,
             Launch | Snap | Profiles | Customize => u.tools_available(),
             Study | ViewOnly => u.live(),
@@ -1582,6 +1591,108 @@ impl Panel<'_> {
                 c.center(268., 478., note, 12., DIM, false);
                 "This needs a nearby phone. It does not provide remote cellular access."
             }
+            Page::Pairings => {
+                c.text(25., 141., "Wi-Fi pairings", 18., WHITE, true);
+                let count = u.wifi_saved.len();
+                let status = if u.wifi_unreadable {
+                    format!("{count} saved  ·  Read error")
+                } else {
+                    format!("{count} saved on this PC")
+                };
+                c.text(
+                    510. - c.width(&status, 12., true),
+                    141.,
+                    &status,
+                    12.,
+                    if u.wifi_unreadable { 0xffca89 } else { DIM },
+                    true,
+                );
+                c.rect(Box2(24., 164., 488., 137.), 14., SIDE);
+                let selected = u.device();
+                let label = selected
+                    .and_then(|d| d.name.as_deref().or(d.model_name.as_deref()))
+                    .unwrap_or(if selected.is_some() {
+                        "iPhone"
+                    } else {
+                        "No phone selected"
+                    });
+                c.fit(Box2(42., 194., 314., 0.), label, 16., WHITE, true);
+                let hint = if u.paired() {
+                    "Saved Wi-Fi pairing"
+                } else if u.wifi_unreadable {
+                    "Unreadable records can be reset"
+                } else {
+                    "No saved pairing for this phone"
+                };
+                c.text(
+                    42.,
+                    219.,
+                    hint,
+                    12.,
+                    if u.paired() { MINT } else { DIM },
+                    false,
+                );
+                if u.devices.len() > 1 {
+                    let b = Box2(363., 181., 132., 39.);
+                    button(c, b, "Next phone", false, target(b, CyclePhone));
+                }
+                for (x, label, id) in [
+                    (40., "Forget this phone…", ForgetPhone),
+                    (272., "Reset all pairings…", ResetWifi),
+                ] {
+                    let b = Box2(x, 243., 224., 42.);
+                    let ok = target(b, id);
+                    c.rect(b, 10., if ok { 0x352129 } else { SUBTLE });
+                    c.center(
+                        x + 112.,
+                        264.,
+                        label,
+                        13.,
+                        if ok { 0xff969e } else { MUTED },
+                        true,
+                    );
+                }
+                c.text(
+                    25.,
+                    326.,
+                    "Pair again after forgetting this PC",
+                    15.,
+                    WHITE,
+                    true,
+                );
+                for (n, step) in [
+                    "Join the same trusted home Wi-Fi and unlock the iPhone.",
+                    "Choose Pair over Wi-Fi here. On the phone, open Settings.",
+                    "Privacy & Security → Developer Mode → Other Devices",
+                    "Select DeviceSteer. Enter the code on the iPhone when asked.",
+                ]
+                .into_iter()
+                .enumerate()
+                {
+                    let y = 356. + n as f32 * 25.;
+                    c.circle(35., y, 10., 0x203634, 0.);
+                    c.center(35., y, &(n + 1).to_string(), 11., MINT, true);
+                    c.fit(
+                        Box2(54., y, 457., 0.),
+                        step,
+                        13.,
+                        if n == 2 { WHITE } else { DIM },
+                        n == 2,
+                    );
+                }
+                for (x, label, id) in [
+                    (24., "Pair over Wi-Fi", NewWifi),
+                    (272., "Windows Wi-Fi settings", WifiSettings),
+                ] {
+                    let b = Box2(x, 458., 240., 44.);
+                    button(c, b, label, id == NewWifi, target(b, id));
+                }
+                if u.idle() {
+                    "Only DeviceSteer Wi-Fi records on this PC are removed."
+                } else {
+                    "Stop viewing or finish the current task to change pairings."
+                }
+            }
             Page::Connection => {
                 let reason = self.diagnostic();
                 let ok = u.connected.is_some();
@@ -1660,6 +1771,14 @@ impl Panel<'_> {
                 }
                 c.rect(Box2(24., 278., 488., 155.), 14., SIDE);
                 c.text(40., 301., "Wi-Fi pairing", 14., WHITE, true);
+                let manage = Box2(321., 284., 175., 33.);
+                button(
+                    c,
+                    manage,
+                    "Manage pairings  ›",
+                    false,
+                    target(manage, Tab(Page::Pairings)),
+                );
                 let saved = if u.paired() {
                     "Saved"
                 } else if u.wifi_unreadable {
@@ -1668,7 +1787,7 @@ impl Panel<'_> {
                     "None found"
                 };
                 c.text(
-                    496. - c.width(saved, 13., true),
+                    300. - c.width(saved, 13., true),
                     301.,
                     saved,
                     13.,
@@ -1796,6 +1915,40 @@ mod tests {
         assert!(chart.fps.is_none());
     }
     #[test]
+    fn wifi_removal_requires_an_idle_viewer_and_a_matching_record() {
+        use Choice::*;
+        let chart = Chart::default();
+        let mut u = Ui::default();
+        let allowed = |u: &Ui, id| {
+            Panel {
+                ui: u,
+                prefs: Preferences::read(&serde_json::Value::Null),
+                speaker: SpeakerState::default(),
+                page: Page::Pairings,
+                focus: None,
+                chart: &chart,
+            }
+            .enabled(id)
+        };
+        assert!(allowed(&u, NewWifi));
+        assert!(!allowed(&u, ForgetPhone) && !allowed(&u, ResetWifi));
+        u.wifi_unreadable = true;
+        assert!(allowed(&u, ResetWifi) && !allowed(&u, ForgetPhone));
+        u.wifi_saved = vec!["phone".into()];
+        u.wifi_unreadable = false;
+        assert!(allowed(&u, ResetWifi) && !allowed(&u, ForgetPhone));
+        for mode in [
+            Mode::Pair,
+            Mode::List,
+            Mode::Live,
+            Mode::Starting,
+            Mode::Closing,
+        ] {
+            u.mode = mode;
+            assert!(!allowed(&u, ResetWifi) && !allowed(&u, NewWifi) && !allowed(&u, ForgetPhone));
+        }
+    }
+    #[test]
     fn painted_targets_are_reachable_by_keyboard_and_pointer_at_each_scale() {
         let u = Ui::default();
         let p = Preferences::read(&serde_json::Value::Null);
@@ -1808,6 +1961,7 @@ mod tests {
                 Page::Guide(2),
                 Page::Everyday,
                 Page::Workspace,
+                Page::Pairings,
                 Page::Search,
                 Page::Quick,
                 Page::Updates,

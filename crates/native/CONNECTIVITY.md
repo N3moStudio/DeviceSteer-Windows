@@ -2,6 +2,16 @@
 
 **Settings → Quick → Customize → Open last iPhone on startup** can wait up to ten seconds in the foreground for the last viewed device. Choose Reconnect to use an existing pairing. **Quick → Workspace → Connection history** shows recent connection events. Export diagnostics there for a local text report. If the app offers recovery after an interruption, confirm only when you want to reopen the same phone.
 
+## If the laptop is missing on the iPhone
+
+1. Join the same trusted, non-guest home Wi-Fi and unlock the iPhone. On the laptop, choose **Pair over Wi-Fi** and leave that screen open.
+2. On the iPhone go to **Settings → Privacy & Security → Developer Mode → Other Devices**. Select **DeviceSteer** and tap **Pair**. Follow the iPhone prompts. Enter your phone passcode only on the iPhone. DeviceSteer shows a separate six-digit code when the iPhone asks for it. Keep both private.
+3. **PC announced** means the PC sent a local discovery announcement. Delivery to the phone is still unconfirmed. **Device connected** means a device reached the computer. If that never happens, check that both devices can communicate locally. School, guest and managed Wi-Fi may isolate devices or filter multicast discovery. Use a trusted home network or a USB data cable where allowed.
+4. If you see **No announcement yet**, check Windows Wi-Fi settings. On your own trusted home network, verify the Windows network profile and that Windows Security allows the installed DeviceSteer app on Private networks. Open **Windows Security → Firewall & network protection → Allow an app through firewall**. Leave the firewall enabled. Keep school and public networks classified as public. If you switch networks, cancel and start pairing again.
+5. **Reconnect** uses an existing trust relationship. It cannot replace a record removed from the iPhone. A timeout by itself is not a reason to erase pairings or reset network settings. USB trust and Windows Bluetooth pairing are separate.
+
+## Test the connection
+
 For the first test, keep your iPhone and PC together. Pair over Wi-Fi in DeviceSteer, choose **View Screen**, open Calculator and click a digit. Verify it appears on the phone. This confirms picture and input independently. A previous USB trust prompt alone does not create the wireless pairing used by the private IP option.
 
 | Where the phone is | What to try | What can prevent it |

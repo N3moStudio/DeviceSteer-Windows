@@ -14,6 +14,7 @@ mod study;
 mod taskbar;
 mod window18;
 use experience::{offer_update, title_theme};
+mod pairings;
 mod panel;
 mod power;
 mod sharing;
@@ -1460,6 +1461,10 @@ impl App {
                 self.ui.mode = Mode::Idle;
                 self.watch_saved();
             }
+            WifiSettings => self.run_tool(tools::Tool::WifiSettings),
+            ManagePairings => unsafe {
+                let _ = PostMessageW(Some(self.hwnd), SETTINGS, WPARAM(5), LPARAM(0));
+            },
             Pair => self.begin(Job::Pair),
             Refresh => self.begin(Job::List),
             View if self.ui.idle() => {
@@ -2076,6 +2081,7 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> 
                     2 => Some(Page::Audio),
                     3 => Some(Page::Connection),
                     4 => Some(Page::Guide(0)),
+                    5 => Some(Page::Pairings),
                     _ => None,
                 };
                 if panel::open(hwnd, page).is_err() {
@@ -2427,7 +2433,7 @@ pub fn run() -> Result<()> {
         let hwnd = CreateWindowExW(
             WINDOW_EX_STYLE::default(),
             class,
-            w!("DeviceSteer · Preview 18"),
+            w!("DeviceSteer · Preview 19"),
             WS_OVERLAPPEDWINDOW,
             CW_USEDEFAULT,
             CW_USEDEFAULT,

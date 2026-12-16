@@ -131,6 +131,7 @@ pub fn demo() -> Ui {
 }
 pub fn run() {
     let root = std::env::args().nth(1).unwrap_or_else(|| ".".to_string());
+    std::fs::create_dir_all(&root).expect("Create screenshot directory");
     let lang = Catalog::load("en");
     settings_panels(&root);
     let mut cover = Canvas::new(378, 792, 1.);
@@ -146,6 +147,7 @@ pub fn run() {
         "audio-only",
         "light",
         "pair",
+        "pair-wait",
         "compact",
         "more",
         "custom",
@@ -176,6 +178,12 @@ pub fn run() {
                 ui.devices.clear();
                 ui.wifi_saved.clear();
                 ui.wifi_unreadable = true;
+                (365, 595)
+            }
+            "pair-wait" => {
+                ui.mode = Mode::Pair;
+                ui.devices.clear();
+                ui.detail = "PC announced · Waiting for iPhone".into();
                 (365, 595)
             }
             "pair" => {
@@ -316,12 +324,13 @@ fn settings_panels(root: &str) {
         ("audio", Page::Audio),
         ("hotspot", Page::Hotspot),
         ("connection", Page::Connection),
+        ("pairings", Page::Pairings),
         ("offline", Page::Connection),
         ("general", Page::General),
     ] {
         let mut ui = demo();
         let mut prefs = Preferences::read(&serde_json::Value::Null);
-        if name == "offline" || name == "hotspot" {
+        if matches!(name, "offline" | "hotspot" | "pairings") {
             ui.devices[0].transports.clear();
         } else {
             ui.mode = Mode::Live;

@@ -31,6 +31,9 @@ use tokio::net::TcpStream;
 use crate::ConnectionDiagnostic as Diagnostic;
 
 mod directed;
+mod offer;
+mod removal;
+pub use removal::WifiRemoval;
 
 /// The service a device on the network answers pairing and tunnel requests on.
 const SERVICE: &str = "_remotepairing._tcp.local.";
@@ -350,18 +353,6 @@ fn remember_in(dir: &Path, udid: &str, fresh: About) {
     }
 }
 
-/// Forgets the pairing with `udid`. The device keeps its side until the user removes it there.
-pub(crate) fn forget(udid: &str) -> Result<bool> {
-    if !valid_udid(udid) {
-        bail!("not a UDID: {udid}");
-    }
-    let path = store_dir().join(format!("{udid}.plist"));
-    let existed = path.exists();
-    let _ = std::fs::remove_file(&path);
-    let _ = std::fs::remove_file(path.with_extension("json"));
-    Ok(existed)
-}
-
 /// The stored pairing each advert belongs to, as (advert, pairing). Adverts that match none are
 /// returned apart.
 pub(crate) fn match_adverts(adverts: Vec<Advert>, pairings: &[Pairing]) -> (Vec<(Advert, Pairing)>, Vec<Advert>) {
@@ -549,7 +540,9 @@ async fn connect_any(addrs: &[SocketAddr]) -> Result<(TcpStream, SocketAddr), Di
 
 /// How pairing is going, for the person doing it.
 #[derive(Debug, Clone)]
-pub(crate) enum PairEvent {
+pub enum PairEvent {
+    NoAnnouncement,
+    Connected,
     /// This computer is offered on the network; the user picks it on the device.
     Advertising,
     /// A device connected and asks for the code; show it to the user, who types it on the device.
@@ -563,7 +556,7 @@ pub(crate) enum PairEvent {
 /// The device connects to us, so this listens on every interface: the one place DeviceSteer
 /// accepts connections from the network. On Windows that makes the firewall ask, once per
 /// executable, whether to allow it; a per-user install can't add the rule beforehand (PITFALLS #68).
-pub(crate) async fn pair(wait: Duration, events: impl Fn(PairEvent) + Send) -> Result<String> {
+pub async fn pair(wait: Duration, events: impl Fn(PairEvent) + Send) -> Result<String> {
     // One listener per family on the same port: `::` takes IPv4 too on macOS, but is IPv6-only
     // on Windows, where IPv4 connections were refused (PITFALLS #59).
     let v4 = tokio::net::TcpListener::bind((std::net::Ipv4Addr::UNSPECIFIED, 0))
@@ -596,55 +589,23 @@ pub(crate) async fn pair(wait: Duration, events: impl Fn(PairEvent) + Send) -> R
     let info = PairableHostInfo::generate(HOST_NAME, host_model());
     let sid = file.identifier.clone();
 
-    let mdns = mdns_sd::ServiceDaemon::new().context(Diagnostic::PairingUnavailable)?;
-    // The service type's name, `remotepairing-pairable-host`, is past mdns-sd's limit of 15
-    // (RFC 6335's); with the default the daemon drops the registration and says nothing
-    // (PITFALLS #59). 30 is the most it takes.
-    mdns.set_service_name_len_max(30).context(Diagnostic::PairingUnavailable)?;
-    // Loopback addresses in the advert only send the device to itself.
-    let _ = mdns.disable_interface(vec![mdns_sd::IfKind::LoopbackV4, mdns_sd::IfKind::LoopbackV6]);
     let txt = info.mdns_txt_records(&sid);
     let props: Vec<(&str, &str)> = txt.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect();
     let host = format!("devicesteer-{}.local.", sid[..8].to_lowercase());
     let service = mdns_sd::ServiceInfo::new(PAIRABLE_HOST_SERVICE_TYPE, &sid, &host, "", port, &props[..])
         .context(Diagnostic::PairingUnavailable)?
         .enable_addr_auto();
-    mdns.register(service).context(Diagnostic::PairingUnavailable)?;
-    events(PairEvent::Advertising);
-
-    let result = async {
-        let (stream, _) = match tokio::time::timeout(wait, accept).await {
-            Ok(r) => r.context(Diagnostic::PairingUnavailable)?,
-            Err(_) => bail!(
-                "no device asked to pair within {}s. On the device, pick \"{HOST_NAME}\" where it lists computers \
-                 to pair with, then run `devicesteer setup wifi` again{FIREWALL_HINT}",
-                wait.as_secs()
-            ),
-        };
-        let mut host = PairableHost::new(RpPairingSocket::new_device(stream), info);
-        let peer = tokio::time::timeout(wait, host.accept(&mut file, |code| async { events(PairEvent::Code(code)) }))
-            .await
-            .map_err(|_| Diagnostic::PairingFailed)?
-            .map_err(|_| Diagnostic::PairingFailed)?;
-        let about = About { name: Some(peer.name.clone()), product_type: Some(peer.model.clone()), ..About::default() };
-        save_in(&store_dir(), &peer.remotepairing_udid, &file, &about)?;
-        Ok(peer.remotepairing_udid)
-    }
-    .await;
-    if let Ok(rx) = mdns.shutdown() {
-        let _ = rx.recv_timeout(Duration::from_secs(1));
-    }
-    result
+    let (stream, _) = offer::wait(service, accept, wait, &events).await?;
+    events(PairEvent::Connected);
+    let mut host = PairableHost::new(RpPairingSocket::new_device(stream), info);
+    let peer = tokio::time::timeout(wait, host.accept(&mut file, |code| async { events(PairEvent::Code(code)) }))
+        .await
+        .map_err(|_| Diagnostic::PairingFailed)?
+        .map_err(|_| Diagnostic::PairingFailed)?;
+    let about = About { name: Some(peer.name.clone()), product_type: Some(peer.model.clone()), ..About::default() };
+    save_in(&store_dir(), &peer.remotepairing_udid, &file, &about)?;
+    Ok(peer.remotepairing_udid)
 }
-
-/// Added to the timeout when no device connected: on Windows a refused firewall prompt blocks the
-/// device's connection without a word (PITFALLS #68).
-#[cfg(windows)]
-const FIREWALL_HINT: &str = ". If Windows asked whether to allow DeviceSteer on the network and it was not allowed, the \
-    device can't connect: ask the user to allow it on private networks in Windows Security > Firewall & network \
-    protection > Allow an app through firewall";
-#[cfg(not(windows))]
-const FIREWALL_HINT: &str = "";
 
 /// What the device is told this computer is. iOS shows computers by a Mac model; on other
 /// systems the generic Mac identifier stands in.

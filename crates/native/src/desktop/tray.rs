@@ -44,6 +44,7 @@ fn tooltip(u: &Ui) -> &'static str {
 
 pub(super) fn sync(a: &App) {
     if OWNER.get() == Some(a.hwnd) {
+        taskbar::sync(a);
         let tip = tooltip(&a.ui);
         if TIP.replace(tip) != tip {
             unsafe {
@@ -91,11 +92,12 @@ fn notify(hwnd: HWND, add: bool) -> bool {
 
 pub(super) fn install(hwnd: HWND) {
     OWNER.set(Some(hwnd));
+    taskbar::install();
     RESTART.set(unsafe { RegisterWindowMessageW(w!("TaskbarCreated")) });
     notify(hwnd, true);
 }
 
-fn show(hwnd: HWND) {
+pub(super) fn show(hwnd: HWND) {
     unsafe {
         HIDDEN.set(false);
         if IsIconic(hwnd).as_bool() || !IsWindowVisible(hwnd).as_bool() {
@@ -321,6 +323,9 @@ fn callback(hwnd: HWND, wp: WPARAM, lp: LPARAM) {
 pub(super) fn message(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> Option<LRESULT> {
     if OWNER.get() != Some(hwnd) {
         return None;
+    }
+    if taskbar::message(hwnd, msg, wp) || soundcheck::message(hwnd, msg, wp) {
+        return Some(LRESULT(0));
     }
     match msg {
         WM_SIZE if wp.0 == SIZE_MINIMIZED as usize => {

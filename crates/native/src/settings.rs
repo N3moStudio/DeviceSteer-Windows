@@ -1,5 +1,6 @@
 //! Settings layout shared by the native window and the offline renderer.
 //! Hit targets follow the painted controls, including disabled session options.
+pub mod finder;
 use crate::{
     draw::*,
     layout::Box2,
@@ -18,6 +19,9 @@ const SAMPLES: usize = 46;
 
 #[derive(Clone, Copy, Default, PartialEq, Eq, Debug)]
 pub enum Page {
+    Everyday,
+    Search,
+    Guide(usize),
     Quick,
     Updates,
     #[default]
@@ -28,8 +32,75 @@ pub enum Page {
     Connection,
     General,
 }
+fn tabs() -> impl Iterator<Item = (Page, &'static str, f32, f32)> {
+    [
+        (Page::Quick, "Quick", 58.),
+        (Page::Performance, "Performance", 103.),
+        (Page::Sound, "Recording", 86.),
+        (Page::Audio, "Audio", 61.),
+        (Page::Connection, "Connection", 99.),
+        (Page::General, "General", 73.),
+    ]
+    .into_iter()
+    .scan(28., |x, (page, name, width)| {
+        let pos = *x;
+        *x += width;
+        Some((page, name, pos, width))
+    })
+}
+impl Page {
+    fn tab(self) -> Self {
+        match self {
+            Page::Updates => Page::General,
+            Page::Hotspot => Page::Connection,
+            other => other,
+        }
+    }
+    pub fn indicator(self) -> Option<(f32, f32)> {
+        tabs()
+            .find(|(id, ..)| *id == self.tab())
+            .map(|(_, _, x, w)| (x, w))
+    }
+    pub fn draw_tabs(self, c: &mut Canvas, y: f32, motion: Option<(Page, f32)>) {
+        c.rect(Box2(24., y, 488., 42.), 12., SIDE);
+        if let Some((x, w)) = self.indicator() {
+            let (x, w) = match motion.and_then(|(old, t)| old.indicator().map(|old| (old, t))) {
+                Some(((left, size), t)) => {
+                    let weight = (1. - t.clamp(0., 1.)).powi(3);
+                    (x + (left - x) * weight, w + (size - w) * weight)
+                }
+                _ => (x, w),
+            };
+            c.rect(Box2(x, y + 4., w, 34.), 9., 0x203634);
+        }
+        for (page, label, x, width) in tabs() {
+            c.center(
+                x + width / 2.,
+                y + 21.,
+                label,
+                12.,
+                if page == self.tab() { MINT } else { DIM },
+                true,
+            );
+        }
+    }
+}
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Choice {
+    Launch,
+    Cable,
+    Snap,
+    Profiles,
+    Study,
+    Share,
+    Customize,
+    ViewOnly,
+    Benchmark,
+    CheckAudio,
+    Close,
+    ClearSearch,
+    MoreResults(bool),
+    Match(usize),
     Privacy,
     Pin,
     Appearance(Theme),
@@ -38,6 +109,7 @@ pub enum Choice {
     Download(u32),
     Tab(Page),
     Tools,
+    Submenu(finder::Section),
     Apply(Preset),
     Fit,
     BatteryCap,
@@ -190,6 +262,13 @@ impl Panel<'_> {
         let access = u.live() && !u.locked && !u.paused;
         let video = (u.idle() || u.live()) && u.backend != Playback::Windows;
         match choice {
+            Close | ClearSearch | MoreResults(_) | Match(_) => true,
+            Launch | Snap | Profiles | Customize => u.tools_available(),
+            Study | ViewOnly => u.live(),
+            Share => access,
+            Cable => u.idle(),
+            Benchmark => u.benchmarking || (access && video),
+            CheckAudio => u.tools_available() && !self.speaker.testing,
             Tab(_) | ShowQuick | ShowAudio | ShowConnection => true,
             Privacy | Pin | Appearance(_) | AutoUpdates => u.tools_available(),
             CheckUpdates => !u.checking_updates,
@@ -197,9 +276,10 @@ impl Panel<'_> {
             PhoneOnly(on) => u.live() && u.floating != on,
             ReleaseReceiver => u.live() && self.speaker.connected,
             RestartCopy => access && p.audio,
-            Tools | Wifi | Stats | Auto => u.tools_available(),
+            Tools | Submenu(_) | Stats | Auto => u.tools_available(),
+            Wifi => u.tools_available() && !p.cable,
             Edge(_) | Rate(_) | Apply(_) | Fit => video,
-            Failover => u.idle(),
+            Failover => u.idle() && !p.cable,
             Keys | Folder(_) | BatteryCap | Tray | StopMinimized => u.tools_available(),
             Tune => u.idle() && u.backend == Playback::Auto && !p.processor && !p.direct,
             Soundtrack => u.tools_available() && !u.recording,
@@ -234,7 +314,7 @@ impl Panel<'_> {
         u.discovery
             .diagnostic(u.device(), u.paired(), u.wifi_unreadable)
     }
-    pub fn paint(&self, c: &mut Canvas) -> Targets {
+    pub fn paint(&self, c: &mut Canvas, search: &finder::Finder) -> Targets {
         use Choice::*;
         let u = self.ui;
         let p = self.prefs;
@@ -259,33 +339,49 @@ impl Panel<'_> {
             if ok { WHITE } else { MUTED },
             true,
         );
-        c.rect(Box2(24., 68., 488., 42.), 12., SIDE);
-        let mut x = 28.;
-        for (page, label, width) in [
-            (Page::Quick, "Quick", 58.),
-            (Page::Performance, "Performance", 103.),
-            (Page::Sound, "Recording", 86.),
-            (Page::Audio, "Audio", 61.),
-            (Page::Connection, "Connection", 99.),
-            (Page::General, "General", 73.),
-        ] {
-            let b = Box2(x, 72., width, 34.);
-            target(b, Tab(page));
-            let selected = self.page == page
-                || (self.page == Page::Updates && page == Page::General)
-                || (self.page == Page::Hotspot && page == Page::Connection);
-            if selected {
-                c.rect(b, 9., 0x203634);
+        let b = Box2(179., 17., 209., 34.);
+        target(b, Tab(Page::Search));
+        let looking = self.page == Page::Search;
+        c.rect(b, 10., if looking { 0x203634 } else { SIDE });
+        let ink = if looking { MINT } else { DIM };
+        c.circle(196., 32., 5.5, ink, 1.6);
+        c.line(&[(200., 36.), (204., 40.)], ink, 1.6);
+        let title = if looking {
+            if search.query.is_empty() {
+                "Type to search…"
+            } else {
+                &search.query
             }
-            c.center(
-                x + width / 2.,
-                89.,
-                label,
-                12.,
-                if selected { MINT } else { DIM },
-                true,
-            );
-            x += width;
+        } else {
+            "Find a setting"
+        };
+        let mut visible = title;
+        while !visible.is_empty() && c.width(visible, 12.5, false) > 159. {
+            visible = &visible[visible.chars().next().unwrap().len_utf8()..];
+        }
+        c.text(
+            213.,
+            34.,
+            visible,
+            12.5,
+            if looking && !search.query.is_empty() {
+                WHITE
+            } else {
+                DIM
+            },
+            false,
+        );
+        if looking {
+            let x = if search.query.is_empty() {
+                210.
+            } else {
+                215. + c.width(visible, 12.5, false)
+            };
+            c.line(&[(x, 26.), (x, 42.)], MINT, 1.4);
+        }
+        self.page.draw_tabs(c, 68., None);
+        for (page, _, x, width) in tabs() {
+            target(Box2(x, 72., width, 34.), Tab(page));
         }
         let toggle =
             |c: &mut Canvas, y: f32, title: &str, detail: &str, on: bool, enabled: bool| {
@@ -329,6 +425,295 @@ impl Panel<'_> {
             );
         };
         let footer = match self.page {
+            Page::Everyday => {
+                c.text(25., 139., "Customize", 17., WHITE, true);
+                let b = Box2(348., 120., 164., 36.);
+                button(
+                    c,
+                    b,
+                    "First steps  ›",
+                    false,
+                    target(b, Tab(Page::Guide(0))),
+                );
+                c.rect(Box2(24., 166., 488., 232.), 14., SIDE);
+                for (i, (name, hint, on, id)) in [
+                    (
+                        "Open last iPhone on startup",
+                        "Start with your last verified phone. No auto-recording.",
+                        p.launch,
+                        Launch,
+                    ),
+                    (
+                        "Prefer a connected USB cable",
+                        if u.idle() {
+                            "Use saved Wi-Fi if the cable disconnects."
+                        } else {
+                            "Stop viewing to change automatic switching."
+                        },
+                        p.cable,
+                        Cable,
+                    ),
+                    (
+                        "Snap to screen edges",
+                        "Hold Shift while dragging to skip snapping.",
+                        p.snap,
+                        Snap,
+                    ),
+                    (
+                        "Power profiles",
+                        "Use Fit and up to 30 fps on battery or 15 in background.",
+                        p.profiles,
+                        Profiles,
+                    ),
+                ]
+                .into_iter()
+                .enumerate()
+                {
+                    let y = 166. + 58. * i as f32;
+                    if i != 0 {
+                        c.line(&[(40., y), (496., y)], LINE, 1.);
+                    }
+                    toggle(
+                        c,
+                        y + 29.,
+                        name,
+                        hint,
+                        on,
+                        target(Box2(24., y, 488., 58.), id),
+                    );
+                }
+                for (i, (label, action, active, icon)) in [
+                    ("Edit toolbar", Customize, false, "edit"),
+                    (
+                        if u.study { "Leave Study" } else { "Study mode" },
+                        Study,
+                        u.study,
+                        "study",
+                    ),
+                    (
+                        if u.view_only {
+                            "Enable control"
+                        } else {
+                            "View only"
+                        },
+                        ViewOnly,
+                        u.view_only,
+                        "view",
+                    ),
+                    ("Quick share", Share, false, "share"),
+                ]
+                .into_iter()
+                .enumerate()
+                {
+                    let b = Box2(
+                        24. + 250. * (i % 2) as f32,
+                        410. + 53. * (i / 2) as f32,
+                        238.,
+                        43.,
+                    );
+                    let ok = target(b, action);
+                    button(c, b, label, active, ok);
+                    c.icon(
+                        b.0 + 27.,
+                        b.1 + 21.,
+                        icon,
+                        if !ok {
+                            MUTED
+                        } else if active {
+                            BASE
+                        } else {
+                            MINT
+                        },
+                    );
+                }
+                if u.live() {
+                    "Study uses a small pinned window. View only turns off phone input."
+                } else {
+                    "Open your iPhone to use Study mode, View only and Quick share."
+                }
+            }
+            Page::Guide(step) => {
+                let (headline, rows) = match step {
+                    0 => (
+                        "Meet your iPhone on Windows",
+                        [
+                            (
+                                "usb",
+                                "Start with a cable",
+                                "Unlock your phone and use a USB data cable. Trust this PC on the iPhone if asked.",
+                            ),
+                            (
+                                "wifi",
+                                "Or connect over Wi-Fi",
+                                "Join the same network and pair once. Next time, choose Reconnect on the saved phone.",
+                            ),
+                            (
+                                "start",
+                                "Choose View Screen",
+                                "Keep the phone nearby and unlocked. Turn on Developer Mode only for a phone you trust.",
+                            ),
+                        ],
+                    ),
+                    1 => (
+                        "Click, scroll and type",
+                        [
+                            (
+                                "keyboard",
+                                "Type on the phone",
+                                "Click a text field to type. The keyboard label tells you where your keys go. Click it to switch back.",
+                            ),
+                            (
+                                "view",
+                                "Watch without accidental taps",
+                                "Choose View only under More or Customize to stop phone input and clipboard sync.",
+                            ),
+                            (
+                                "share",
+                                "Move a photo or text",
+                                "Choose Quick share to copy in either direction. Drag a saved screenshot into a Windows app.",
+                            ),
+                        ],
+                    ),
+                    _ => (
+                        "Make the window yours",
+                        [
+                            (
+                                "study",
+                                "Try Study mode",
+                                "Open Customize for a compact pinned window. Hover at the top and choose Full viewer to return.",
+                            ),
+                            (
+                                "vol+",
+                                "Play through your laptop",
+                                "Pair with Bluetooth and choose the iPhone in Audio. Select this PC in iPhone Control Center if needed.",
+                            ),
+                            (
+                                "edit",
+                                "Pick your controls",
+                                "Open Customize to edit the toolbar or turn on automatic connection. Search settings any time.",
+                            ),
+                        ],
+                    ),
+                };
+                c.text(26., 145., headline, 20., WHITE, true);
+                for i in 0..3 {
+                    c.rect(
+                        Box2(430. + 28. * i as f32, 142., 22., 5.),
+                        2.5,
+                        if i <= step { MINT } else { SUBTLE },
+                    );
+                }
+                for (i, (icon, title, detail)) in rows.iter().enumerate() {
+                    let y = 174. + 93. * i as f32;
+                    c.rect(Box2(24., y, 488., 84.), 13., SIDE);
+                    c.circle(58., y + 42., 18., 0x203634, 0.);
+                    c.icon(58., y + 42., icon, MINT);
+                    c.text(91., y + 22., title, 14., WHITE, true);
+                    let mut line = String::new();
+                    let mut top = y + 44.;
+                    for word in detail.split_whitespace() {
+                        if c.width(&format!("{line}{word}"), 12.5, false) > 401. {
+                            c.text(91., top, line.trim(), 12.5, DIM, false);
+                            line.clear();
+                            top += 18.;
+                        }
+                        line.push_str(word);
+                        line.push(' ');
+                    }
+                    c.text(91., top, line.trim(), 12.5, DIM, false);
+                }
+                for (b, text, action) in [
+                    (Box2(24., 466., 124., 42.), "Skip tour", Close),
+                    (
+                        Box2(158., 466., 125., 42.),
+                        "Back",
+                        Tab(Page::Guide(step.saturating_sub(1))),
+                    ),
+                    (
+                        Box2(294., 466., 218., 42.),
+                        if step < 2 { "Next  ›" } else { "Get started" },
+                        if step < 2 {
+                            Tab(Page::Guide(step + 1))
+                        } else {
+                            Close
+                        },
+                    ),
+                ] {
+                    if step == 0 && text == "Back" || step == 2 && text == "Skip tour" {
+                        continue;
+                    }
+                    button(c, b, text, b.0 > 280., target(b, action));
+                }
+                "Reopen this tour in Quick → Customize → First steps."
+            }
+            Page::Search => {
+                use finder::{Finder, ROWS};
+                let hits = search.matches();
+                let n = hits.len();
+                let off = search.offset.min(n.saturating_sub(1) / ROWS * ROWS);
+                c.text(
+                    25.,
+                    141.,
+                    if search.query.is_empty() {
+                        "Browse settings"
+                    } else {
+                        "Search results"
+                    },
+                    16.,
+                    WHITE,
+                    true,
+                );
+                let b = Box2(414., 124., 98., 32.);
+                button(c, b, "Clear", false, target(b, ClearSearch));
+                if n == 0 {
+                    c.center(268., 270., "No settings found", 17., WHITE, true);
+                    c.center(
+                        268.,
+                        302.,
+                        "Try a shorter search, like audio, USB or toolbar.",
+                        13.,
+                        DIM,
+                        false,
+                    );
+                }
+                for (row, &index) in hits.iter().skip(off).take(ROWS).enumerate() {
+                    let e = Finder::entry(index).unwrap();
+                    let y = 168. + 49. * row as f32;
+                    let b = Box2(24., y, 488., 44.);
+                    target(b, Match(index));
+                    c.rect(b, 10., SIDE);
+                    c.fit(Box2(40., y + 22., 303., 0.), e.0, 13., WHITE, true);
+                    let section = e.section();
+                    c.text(
+                        474. - c.width(section, 12., false),
+                        y + 22.,
+                        section,
+                        12.,
+                        DIM,
+                        false,
+                    );
+                    c.icon(491., y + 22., "next", MINT);
+                }
+                if n > 0 {
+                    c.center(
+                        268.,
+                        489.,
+                        &format!("{}–{} of {n}", off + 1, (off + ROWS).min(n)),
+                        13.,
+                        DIM,
+                        false,
+                    );
+                    if off > 0 {
+                        let b = Box2(24., 470., 126., 38.);
+                        button(c, b, "‹  Previous", false, target(b, MoreResults(false)));
+                    }
+                    if off + ROWS < n {
+                        let b = Box2(386., 470., 126., 38.);
+                        button(c, b, "Next  ›", false, target(b, MoreResults(true)));
+                    }
+                }
+                "Type to search. Selecting a result opens its settings."
+            }
             Page::Quick => {
                 c.rect(Box2(24., 126., 488., 220.), 14., SIDE);
                 let outputs = [
@@ -420,17 +805,18 @@ impl Panel<'_> {
                 );
                 for (x, label, id) in [
                     (24., "Audio setup  ›", ShowAudio),
+                    (189., "Customize  ›", Tab(Page::Everyday)),
                     (
-                        274.,
+                        354.,
                         if u.next_version.is_some() {
-                            "Update available  ›"
+                            "Get update  ›"
                         } else {
                             "Updates  ›"
                         },
                         Tab(Page::Updates),
                     ),
                 ] {
-                    let b = Box2(x, 476., 238., 35.);
+                    let b = Box2(x, 476., 158., 35.);
                     button(c, b, label, false, target(b, id));
                 }
                 if p.privacy {
@@ -589,7 +975,7 @@ impl Panel<'_> {
                         );
                     }
                 }
-                let ok = target(Box2(24., 461., 488., 47.), Stats);
+                let ok = target(Box2(24., 461., 267., 47.), Stats);
                 c.text(
                     40.,
                     483.,
@@ -599,18 +985,36 @@ impl Panel<'_> {
                     true,
                 );
                 c.rect(
-                    Box2(454., 472., 42., 22.),
+                    Box2(225., 472., 42., 22.),
                     11.,
                     if p.stats { MINT } else { 0x44444e },
                 );
                 c.circle(
-                    if p.stats { 485. } else { 465. },
+                    if p.stats { 256. } else { 236. },
                     483.,
                     8.,
                     if p.stats { BASE } else { WHITE },
                     0.,
                 );
-                if u.backend == Playback::Windows {
+                let b = Box2(296., 466., 202., 34.);
+                button(
+                    c,
+                    b,
+                    if u.benchmarking {
+                        "Cancel test"
+                    } else {
+                        "Run 30 s benchmark"
+                    },
+                    false,
+                    target(b, Benchmark),
+                );
+                if !u.benchmark.is_empty() {
+                    &u.benchmark
+                } else if u.study {
+                    "Study mode uses Fit up to 960 px and limits the preview to 15 fps."
+                } else if p.profiles && u.backend != Playback::Windows {
+                    "Profiles limit battery use to 30 fps and background viewing to 15 fps."
+                } else if u.backend == Playback::Windows {
                     "Select the native decoder in All tools to adjust video."
                 } else if p.fit {
                     "Fit matches the window size. Recordings keep the source resolution."
@@ -631,7 +1035,7 @@ impl Panel<'_> {
                 } else {
                     "Measure conversion time when viewing starts."
                 };
-                c.rect(Box2(24., 131., 488., 274.), 14., SIDE);
+                c.rect(Box2(24., 125., 488., 232.), 14., SIDE);
                 for (i, (title, detail, on, id)) in [
                     ("Automatic GPU tuning", gpu_hint, p.tune_gpu && !fixed, Tune),
                     (
@@ -656,19 +1060,29 @@ impl Panel<'_> {
                 .into_iter()
                 .enumerate()
                 {
-                    let y = 131. + 68. * i as f32;
+                    let y = 125. + 58. * i as f32;
                     if i != 0 {
                         c.line(&[(40., y), (496., y)], LINE, 1.);
                     }
                     toggle(
                         c,
-                        y + 34.,
+                        y + 29.,
                         title,
                         detail,
                         on,
-                        target(Box2(24., y, 488., 68.), id),
+                        target(Box2(24., y, 488., 58.), id),
                     );
                 }
+                let b = Box2(24., 368., 238., 40.);
+                button(c, b, "Customize  ›", false, target(b, Tab(Page::Everyday)));
+                let b = Box2(274., 368., 238., 40.);
+                button(
+                    c,
+                    b,
+                    "First steps  ›",
+                    false,
+                    target(b, Tab(Page::Guide(0))),
+                );
                 let b = Box2(24., 419., 151., 40.);
                 button(
                     c,
@@ -909,7 +1323,15 @@ impl Panel<'_> {
                     let b = Box2(40. + 232. * i as f32, 309., 224., 40.);
                     button(c, b, title, i == 0 && !speaker.connected, target(b, action));
                 }
-                c.text(25., 390., "Windows sound", 15., WHITE, true);
+                c.text(25., 387., "Windows sound", 15., WHITE, true);
+                let b = Box2(285., 370., 227., 34.);
+                button(
+                    c,
+                    b,
+                    "Check audio  ·  plays tone",
+                    false,
+                    target(b, CheckAudio),
+                );
                 for (i, (title, id)) in [
                     ("Bluetooth settings", BluetoothSettings),
                     ("Test speakers", SpeakerTest),
@@ -1088,20 +1510,26 @@ impl Panel<'_> {
                     c,
                     349.,
                     "Prefer Wi-Fi",
-                    "Try the saved wireless connection first.",
-                    p.wifi,
+                    if p.cable {
+                        "Customize is set to prefer USB."
+                    } else {
+                        "Try the saved wireless connection first."
+                    },
+                    p.wifi && !p.cable,
                     target(Box2(24., 322., 488., 55.), Wifi),
                 );
                 toggle(
                     c,
                     405.,
                     "Switch on disconnect",
-                    if u.live() {
+                    if p.cable {
+                        "Enabled by the USB preference in Customize."
+                    } else if u.live() {
                         "Stop viewing to change USB and Wi-Fi recovery."
                     } else {
                         "Retry this iPhone on the other connection if available."
                     },
-                    p.failover,
+                    p.failover || p.cable,
                     target(Box2(24., 378., 488., 55.), Failover),
                 );
                 for (b, title, id) in [
@@ -1122,7 +1550,12 @@ impl Panel<'_> {
                 }
             }
         };
-        c.center(268., 530., footer, 12., DIM, false);
+        let size = if c.width(footer, 12., false) > 494. {
+            11.
+        } else {
+            12.
+        };
+        c.center(268., 530., footer, size, DIM, false);
         if let Some((b, _)) = out.0.iter().find(|(_, v)| Some(*v) == self.focus) {
             c.line(
                 &[(b.0 + 9., b.1 + b.3 - 2.), (b.0 + b.2 - 9., b.1 + b.3 - 2.)],
@@ -1139,6 +1572,44 @@ mod tests {
     use super::*;
     use Choice::*;
 
+    #[test]
+    fn automatic_usb_switching_is_an_opt_in_override() {
+        let mut p = Preferences::read(&serde_json::Value::Null);
+        assert!(!p.launch && !p.cable && !p.profiles && !p.snap && !p.tour_seen);
+        p.launch = true;
+        p.cable = true;
+        p.snap = true;
+        p.profiles = true;
+        p.tour_seen = true;
+        let prefs = Preferences::read(&p.write(serde_json::Value::Null));
+        assert!(prefs.launch && prefs.cable && prefs.profiles && prefs.snap && prefs.tour_seen);
+        let mut panel = Panel {
+            prefs,
+            ui: &Ui::default(),
+            speaker: SpeakerState::default(),
+            page: Page::Everyday,
+            focus: None,
+            chart: &Chart::default(),
+        };
+        assert!(panel.enabled(Cable) && !panel.enabled(Wifi) && !panel.enabled(Failover));
+        assert!(!panel.enabled(Study) && !panel.enabled(Benchmark) && !panel.enabled(Share));
+        panel.prefs.cable = false;
+        assert!(panel.enabled(Wifi) && panel.enabled(Failover));
+        assert!(allowed(
+            &Ui {
+                mode: Mode::Live,
+                ..Ui::default()
+            },
+            Benchmark
+        ));
+        assert!(!allowed(
+            &Ui {
+                mode: Mode::Live,
+                ..Ui::default()
+            },
+            Cable
+        ));
+    }
     #[test]
     fn graph_history_is_bounded_and_ignores_unavailable_counters() {
         let mut chart = Chart::default();
@@ -1162,6 +1633,11 @@ mod tests {
         for scale in [0.75, 1., 1.5, 2.] {
             let mut c = Canvas::new((W * scale) as u32, (H * scale) as u32, scale);
             for page in [
+                Page::Guide(0),
+                Page::Guide(1),
+                Page::Guide(2),
+                Page::Everyday,
+                Page::Search,
                 Page::Quick,
                 Page::Updates,
                 Page::Sound,
@@ -1179,7 +1655,7 @@ mod tests {
                     focus: None,
                     chart: &chart,
                 };
-                let targets = panel.paint(&mut c);
+                let targets = panel.paint(&mut c, &finder::Finder::default());
                 let mut current = None;
                 for &(b, id) in &targets.0 {
                     assert!(b.0 >= 0. && b.1 >= 0. && b.0 + b.2 <= W && b.1 + b.3 <= H);

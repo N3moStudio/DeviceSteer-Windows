@@ -1,25 +1,55 @@
-# DeviceSteer Native · Preview 16 · Windows 11 ARM64 and x64
+# DeviceSteer Native · Preview 17 · Windows 11 ARM64 and x64
 
 ## Install or update
 
 Close all copies of DeviceSteer. Choose one package. The viewer can reuse your existing DeviceSteer Wi-Fi pairing on the same Windows account.
 
-- **ARM64 setup for Windows on Arm** — Run `DeviceSteer-Preview16-Setup-ARM64.exe`, then open DeviceSteer from Start.
-- **x64 setup for Intel and AMD** — Run `DeviceSteer-Preview16-Setup-x64.exe`.
+- **ARM64 setup for Windows on Arm** — Run `DeviceSteer-Preview17-Setup-ARM64.exe`, then open DeviceSteer from Start.
+- **x64 setup for Intel and AMD** — Run `DeviceSteer-Preview17-Setup-x64.exe`.
 
   Both installers update the app for your Windows account in
   `%LOCALAPPDATA%\Programs\DeviceSteer`. For future updates, close the app and run the new Setup.
-- **Portable ZIP** — Use Extract All on `DeviceSteer-Preview16-ARM64.zip` in a new folder on ARM64.
-  Use `DeviceSteer-Preview16-x64.zip` on an Intel or AMD PC.
+- **Portable ZIP** — Use Extract All on `DeviceSteer-Preview17-ARM64.zip` in a new folder on ARM64.
+  Use `DeviceSteer-Preview17-x64.zip` on an Intel or AMD PC.
   Run `devicesteer-native.exe` with its matching `DeviceSteerHEVC.dll` beside it.
 
-Check that the title says Preview 16. This prototype is unsigned. Keep Windows protections enabled.
+Check that the title says Preview 17. This prototype is unsigned. Keep Windows protections enabled.
 
 **Settings → Quick → Updates** checks GitHub for a newer public release with the matching
 Windows installer. **Check for updates on startup** is off by default. The automatic prompt
 waits for the idle viewer. Choose **Get installer** or confirm the prompt to open a browser
 download. Close DeviceSteer before running Setup yourself. Downloads never run automatically.
 Source commits, draft releases and prereleases do not trigger notifications.
+
+## What's new in Preview 17
+
+The three-page tour opens the first time you use this version. Choose **Skip tour** to close it or **Settings → Quick → Customize → First steps** to see it again. Click **Find a setting** and type, for example, "audio" or "swipe". Select a result to open its page or menu. Searching is local and does not change settings.
+
+### Choose your workspace
+
+- Open **Quick → Customize**. All four automatic behaviors start off. **Edit toolbar** lets you assign five favorites. Select a position and a command. A command already on the toolbar swaps places with the one you replace. Click **Finish** when done. **More** keeps the other tools available.
+- Choose **Study mode** to pin a compact viewer at the lower right. Its native preview uses Fit with a 960-pixel ceiling and a maximum of 15 fps. Hover at the top and click the book to restore the previous layout and pin state, or choose **Full viewer** for the regular window.
+- **Snap to screen edges** attracts a dragged window to the current work area within 12 logical pixels. Hold Shift while dragging to bypass it.
+- **View only** releases phone controls and turns off clipboard sync. Audio and recording can continue. The keyboard indicator shows **Windows**, **iPhone** or **View only**. Click it to switch typing or to leave View only. Click the eye in the phone-only toolbar to toggle input. Verify your destination before typing.
+- Hover over the DeviceSteer button on the Windows taskbar for Settings, Phone only or Full viewer, Pin, Screenshot and Stop. The available buttons follow the active session. Windows controls thumbnail availability.
+
+### Reconnect and switch cables
+
+- **Open last iPhone on startup** makes one attempt on launch with the last phone you actually viewed. View that phone once and exit normally to remember it. A missing, locked or unprepared phone may require manual action. Automatic launch skips record-on-connection. No new pairing is created and the app does not launch at Windows sign-in.
+- With viewing stopped, enable **Prefer a connected USB cable** to prioritize a trusted cable over Wi-Fi and enable recovery. It overrides **Prefer Wi-Fi** and **Switch on disconnect** until turned off. Connect the cable during an idle Wi-Fi session to switch. Expect a short interruption. The viewer avoids voluntary switches during recording, clipboard activity, dimming, lock or active input. Unplugging can still interrupt those activities. A return to Wi-Fi requires a separate saved wireless pairing and a reachable iPhone. Restart recording and sync after recovery.
+- Manually entered network addresses are excluded from both features. Use only trusted local networks.
+
+### Share and check sound
+
+- **More → Share** offers one-time clipboard transfers in both directions. Choose an image or UTF-8 text file to copy its contents to the iPhone, then paste in the target app. The image and text limits in the transfer section below apply. In View only, transfers to the phone are disabled.
+- After taking a screenshot, click **Copy** or **Open** on the thumbnail card, or drag the thumbnail into Explorer. Click the thumbnail to reveal the saved PNG. Closing the card leaves the file in Pictures. Recording and screenshot permissions still depend on the phone.
+- **Settings → Audio → Check audio** plays a short test tone. Start at low volume. It checks Windows Bluetooth and receiver state, identifies the Windows output where available and suggests the next step. iOS decides which speaker plays iPhone media. The test cannot confirm that your physical iPhone speaker is silent.
+
+### Measure your own laptop
+
+Select **Settings → Performance → Run 30 s benchmark** while the native viewer is live and unlocked. Scroll through the same list or play the same video for the entire test. Keep the window visible. Read CPU as a share of machine capacity, peak sampled working set in MiB, average preview FPS and average local frame delay. The delay excludes capture on the iPhone, network transit and final panel scanout. A quiet screen can produce very few frames. Minimizing, privacy cover, session recovery or lock cancels the run.
+
+**Quick → Customize → Power profiles** applies temporary limits to the native preview. On battery, Fit uses up to 30 fps. In the background, Fit uses up to 15 fps. Your settings return in the foreground on AC power. Lower limits and Auto's quiet-screen adjustments remain in effect. This does not change source or recording resolution. The optional Windows player manages its own preview limits.
 
 ## Quick settings
 
@@ -77,12 +107,12 @@ doesn't reply, wake it on the same network and try Refresh or Reconnect before p
 **Settings** stays available while refreshing. The search animation follows the Windows
 animation setting.
 
-**Prefer Wi-Fi on connect** is on by default, even with a cable attached. To test USB, stop
+Unless you enable the USB preference, **Prefer Wi-Fi on connect** is on by default, even with a cable attached. To test USB, stop
 viewing, switch this preference off and reconnect. Check for USB in the viewer. For a Wi-Fi
 test, unplug the cable before connecting.
 
 **Switch on disconnect** is on by default. If a live session drops, the viewer can reopen
-the same verified iPhone over USB or a saved Wi-Fi pairing. Expect a pause. Connecting a
+the same verified iPhone over USB or a saved Wi-Fi pairing. Expect a pause. With USB preference off, connecting a
 cable during a working Wi-Fi session does not interrupt it. Private IP sessions stay on the
 specified address. After a reconnect, check the connection label and restart recording
 and clipboard sync yourself. Turn off switching under **Settings → Connection** while stopped.
@@ -378,5 +408,5 @@ Settings are in `%LOCALAPPDATA%\local.devicesteer.viewer\preview-settings.json`.
 folder private because it also holds pairing data. Uninstalling via Windows Settings →
 Apps → Installed apps leaves settings, pairings and captures in place.
 
-See `DeviceSteer-Preview16-Source.zip` for source and build scripts and `Licenses\FFmpeg.txt`
+See `DeviceSteer-Preview17-Source.zip` for source and build scripts and `Licenses\FFmpeg.txt`
 for library licensing and rebuild instructions.

@@ -1,8 +1,15 @@
 //! HWND host. The UI thread sleeps in GetMessage between user or connection events.
 mod address;
 mod bluetooth;
+mod captures;
+mod connect17;
+mod customize;
 mod experience;
 mod hotspot;
+mod profiles;
+mod soundcheck;
+mod study;
+mod taskbar;
 use experience::{offer_update, title_theme};
 mod panel;
 mod power;
@@ -38,6 +45,16 @@ use windows::{
     },
     core::{HSTRING, Result, w},
 };
+const MOUSE_LEAVE: u32 = 0x02A3;
+fn track_leave(hwnd: HWND) {
+    let mut request = TRACKMOUSEEVENT {
+        cbSize: size_of::<TRACKMOUSEEVENT>() as u32,
+        dwFlags: TME_LEAVE,
+        hwndTrack: hwnd,
+        dwHoverTime: 0,
+    };
+    let _ = unsafe { TrackMouseEvent(&mut request) };
+}
 const EDGE_TIMER: usize = 1;
 const WAKE: u32 = WM_APP + 28;
 const KEYS_MENU: u32 = WM_APP + 36;
@@ -77,6 +94,8 @@ impl Drop for Rounded {
 thread_local! {static APP:RefCell<Option<App>>=const{RefCell::new(None)};}
 struct App {
     hwnd: HWND,
+    connect17: connect17::State,
+    profile17: profiles::State,
     ui: Ui,
     lang: Catalog,
     view: View,
@@ -142,7 +161,10 @@ impl App {
         let (tx, rx) = mpsc::channel();
         Self {
             hwnd,
+            connect17: Default::default(),
+            profile17: Default::default(),
             ui: Ui {
+                toolbar: prefs.toolbar,
                 side: prefs.side,
                 pinned: floating::pinned(hwnd),
                 stop_minimized: prefs.stop_minimized,
@@ -213,6 +235,7 @@ impl App {
     }
     fn preferences(&self) -> Preferences {
         let mut p = self.prefs;
+        p.toolbar = self.ui.toolbar;
         p.side = self.ui.side;
         p.hidden = self.ui.hidden;
         p.backend = self.ui.backend;
@@ -253,9 +276,10 @@ impl App {
         self.pan = Pan::default();
     }
     fn save(&self) {
-        let v = self
+        let mut v = self
             .profiles
             .write(self.preferences(), floating::save(self.hwnd));
+        self.connect17.store(&mut v, self.prefs.launch);
         let path = settings_path();
         let tmp = path.with_extension(format!("{}.tmp", std::process::id()));
         if std::fs::write(&tmp, v.to_string()).is_ok() {
@@ -312,24 +336,7 @@ impl App {
     }
     fn update_pacing(&self) {
         if let Some(m) = self.mailbox.as_ref() {
-            let p = &self.prefs;
-            let long_side = self
-                .view
-                .screen
-                .map_or(0, |b| (b.2.max(b.3) * self.scale).ceil() as usize);
-            let edge = if self.moving && p.fit {
-                m.edge()
-            } else {
-                p.preview_edge(long_side)
-            };
-            m.set_pacing(crate::picture::Pacing {
-                fps: p.fps,
-                adaptive: p.adaptive,
-                smooth: p.smooth,
-                low_power: self.low_battery && p.battery_cap,
-                refresh: self.refresh_hz,
-                edge,
-            });
+            m.set_pacing(self.profile_pacing(m));
         }
     }
     fn update_limit(&self) {
@@ -348,6 +355,7 @@ impl App {
             self.minimized = minimized;
             self.sync_status();
             if minimized {
+                self.cancel_benchmark();
                 self.end_trim();
                 self.wake_watch.take();
                 self.turned = Rotated::default();
@@ -563,6 +571,7 @@ impl App {
     }
     fn redraw(&self) {
         tray::sync(self);
+        captures::sync(self);
         toolbar::sync(self);
         let _ = unsafe { InvalidateRect(Some(self.hwnd), None, false) };
     }
@@ -642,10 +651,11 @@ impl App {
             }
         }
     }
-    fn begin(&mut self, job: Job) {
+    fn begin(&mut self, mut job: Job) {
         if self.worker.is_some() || self.exiting {
             return;
         }
+        self.prepare_connection(&mut job);
         if let Job::Watch(id, ..) = &job {
             floating::select_phone(self.hwnd, id);
         }
@@ -672,6 +682,9 @@ impl App {
         self.redraw();
     }
     fn stop(&mut self) {
+        self.cancel_benchmark();
+        self.end_study();
+        self.ui.view_only = false;
         self.wake_watch.take();
         self.last_quality = None;
         self.ui.waiting_wifi = false;
@@ -754,6 +767,7 @@ impl App {
             }
             match e {
                 Event::Restart => {
+                    self.cancel_benchmark();
                     self.end_trim();
                     self.epoch += 1;
                     self.reset_input();
@@ -807,6 +821,7 @@ impl App {
                     self.ui.local_delay = None;
                     self.ui.paused = paused;
                     if paused {
+                        self.cancel_benchmark();
                         bluetooth::interrupt(self);
                         self.epoch += 1;
                         self.reset_input();
@@ -837,6 +852,7 @@ impl App {
                 Event::Transport(link) => {
                     self.refresh_hz = power::refresh_rate(self.hwnd);
                     self.low_battery = power::low_battery();
+                    self.profile17.refresh_power();
                     self.update_pacing();
                     if let Some(d) = self.ui.devices.get_mut(self.ui.selected)
                         && !d.transports.contains(&link)
@@ -850,6 +866,7 @@ impl App {
                     self.input_revision = revision;
                     self.ui.locked = state.unwrap_or(self.ui.locked);
                     if self.ui.locked {
+                        self.cancel_benchmark();
                         bluetooth::interrupt(self);
                         self.ui.exported = None;
                         self.reset_input();
@@ -865,6 +882,7 @@ impl App {
                 Event::Dim(on) => self.dim = on,
                 Event::Failed(key) => self.note(self.lang.t(key).into()),
                 Event::Capture(update) => match update {
+                    Update::Screenshot(path, thumb) => self.preview_screenshot(path, thumb),
                     Update::Exported(path) => {
                         if !self.ui.live() || self.ui.locked || self.ui.paused {
                             continue;
@@ -900,7 +918,12 @@ impl App {
                         self.ui.recording_timeout = false;
                     }
                     Update::RecordingReady => self.ui.waiting_for_frame = false,
-                    Update::Sync(on) => self.sync = on,
+                    Update::Sync(on) => {
+                        self.sync = on;
+                        if on && self.ui.view_only {
+                            self.send(Input::Capture(Command::Sync(false)));
+                        }
+                    }
                     Update::Saved(path) => self.note(format!(
                         "{}  ·  {}",
                         self.lang.t("p4.saved"),
@@ -1020,6 +1043,7 @@ impl App {
                 Event::Playing => {
                     self.ui.live_codec = Some("HEVC · Windows");
                     self.ui.mode = Mode::Live;
+                    self.remember_phone();
                     self.restore_output();
                     self.send(Input::Presented(Instant::now()));
                     self.reset_stats();
@@ -1056,6 +1080,7 @@ impl App {
                         }
                         self.ui.mode = Mode::Live;
                         if !was_live {
+                            self.remember_phone();
                             self.restore_output();
                             self.end_animation();
                         }
@@ -1119,6 +1144,9 @@ impl App {
                         Mode::Idle
                     };
                     self.ui.hover = None;
+                    if self.launch_previous() {
+                        continue;
+                    }
                     self.watch_saved();
                     self.offer_when_idle();
                 }
@@ -1128,7 +1156,34 @@ impl App {
             self.redraw();
         }
     }
+    // Filter at dispatch as well as at pointer acquisition. Menu commands,
+    // forwarded hotkeys and delayed gesture timers all enter here.
+    fn safe_to_view(input: &Input) -> bool {
+        matches!(
+            input,
+            Input::Presented(_)
+                | Input::Resume
+                | Input::CheckCable
+                | Input::Release
+                | Input::Detach
+                | Input::Audio(_)
+                | Input::StartRecording { .. }
+                | Input::RestartAndRecord { .. }
+                | Input::Dim(false)
+                | Input::Capture(
+                    Command::Sync(false)
+                        | Command::Record(_)
+                        | Command::Screenshot
+                        | Command::CopyScreenshot(..)
+                        | Command::Export
+                        | Command::Receive
+                )
+        )
+    }
     fn send(&mut self, input: Input) {
+        if self.ui.view_only && !Self::safe_to_view(&input) {
+            return;
+        }
         if !self.ui.live() {
             return;
         }
@@ -1183,7 +1238,12 @@ impl App {
         }
     }
     fn arm(&mut self) {
-        if self.focus.is_none() && self.ui.live() && !self.ui.locked && !self.ui.paused {
+        if !self.ui.view_only
+            && self.focus.is_none()
+            && self.ui.live()
+            && !self.ui.locked
+            && !self.ui.paused
+        {
             self.focus = Some(Focus::new());
             self.ui.keyboard = true;
             self.redraw();
@@ -1234,6 +1294,26 @@ impl App {
                     let _ = PostMessageW(Some(self.hwnd), SETTINGS, WPARAM(0), LPARAM(0));
                 }
             }
+            KeyTarget => self.activate(if self.ui.view_only {
+                ViewOnly
+            } else {
+                Keyboard
+            }),
+            Study => self.toggle_study(),
+            Customize => self.customize(),
+            Share => self.quick_share(),
+            ViewOnly => {
+                self.leave_viewer();
+                self.ui.view_only = !self.ui.view_only;
+                if self.ui.view_only {
+                    if self.sync {
+                        self.send(Input::Capture(Command::Sync(false)));
+                    }
+                    self.note("View only · Phone input off".into());
+                } else {
+                    self.note("Phone controls on".into());
+                }
+            }
             Pin => self.toggle_pin(),
             Shot => self.send(Input::Capture(Command::Screenshot)),
             Decoder => {
@@ -1249,15 +1329,7 @@ impl App {
             Back => self.send(Input::Back),
             Switcher => self.send(Input::Switcher),
             Details => self.ui.details = !self.ui.details,
-            Float if self.ui.live() && !self.finger => {
-                self.disarm();
-                self.cut_wheel();
-                floating::toggle(self.hwnd, self.ui.aspect);
-                self.ui.floating = floating::active();
-                self.reset_stats();
-                self.view = crate::ui::View::default();
-                self.ui.hover = None;
-            }
+            Float if self.ui.live() && !self.finger => self.toggle_floating(),
             Sidebar => self.ui.hidden = !self.ui.hidden,
             Dock => self.ui.side = !self.ui.side,
             Stop | Cancel => self.stop(),
@@ -1312,6 +1384,7 @@ impl App {
     }
     fn scroll(&mut self, msg: u32, wp: WPARAM, p: LPARAM) {
         if !self.ui.live()
+            || self.ui.view_only
             || self.finger
             || self.right
             || self.pressed.is_some()
@@ -1397,7 +1470,11 @@ impl App {
                 }
             }
             WM_RBUTTONDOWN
-                if !self.finger && self.ui.live() && !self.ui.paused && !self.ui.locked =>
+                if !self.ui.view_only
+                    && !self.finger
+                    && self.ui.live()
+                    && !self.ui.paused
+                    && !self.ui.locked =>
             {
                 if let Some(p) = point
                     && screen.is_some_and(|r| r.contains(x, y))
@@ -1414,10 +1491,14 @@ impl App {
             }
             WM_LBUTTONDOWN if !self.finger && !self.right => {
                 self.pressed = action;
+                if action.is_some() {
+                    self.redraw();
+                }
                 self.cut_wheel();
                 if let (Some(r), Some(p)) = (screen, point)
                     && self.ui.live()
                     && action.is_none()
+                    && !self.ui.view_only
                     && !self.ui.paused
                     && !self.ui.locked
                 {
@@ -1439,7 +1520,12 @@ impl App {
                 }
                 // Opening More to reach Keyboard must preserve its current state.
                 // Otherwise an attempt to stop typing would re-arm the phone.
-                if !self.finger && !matches!(action, Some(Action::Keyboard | Action::More)) {
+                if !self.finger
+                    && !matches!(
+                        action,
+                        Some(Action::Keyboard | Action::KeyTarget | Action::More)
+                    )
+                {
                     self.disarm();
                 }
                 if action.is_some() || self.finger {
@@ -1473,12 +1559,18 @@ impl App {
             }
             WM_MOUSEMOVE => {
                 if self.ui.hover != action {
+                    if self.ui.hover.is_none() {
+                        track_leave(self.hwnd);
+                    }
                     self.ui.hover = action;
                     self.redraw();
                 }
             }
             WM_LBUTTONUP if !self.right => {
                 let was = self.pressed.take();
+                if was.is_some() {
+                    self.redraw();
+                }
                 let finger = std::mem::take(&mut self.finger);
                 unsafe {
                     let _ = ReleaseCapture();
@@ -1699,7 +1791,7 @@ impl App {
             // allocating, painting and color-swapping a hidden UI behind the phone.
             self.view = View::default();
             self.view.screen = Some(Box2(0., 0., w as f32 / dpi, h as f32 / dpi));
-            if self.prefs.fit {
+            if self.prefs.fit || self.ui.study || self.prefs.profiles {
                 self.update_pacing();
             }
             self.present(dc);
@@ -1718,8 +1810,9 @@ impl App {
             Some(c) => c.resized(rw as u32, rh as u32, self.scale * raster),
             None => Canvas::new(rw as u32, rh as u32, self.scale * raster),
         };
+        self.ui.pressed = self.pressed;
         self.view = self.ui.render(&mut c, &self.lang);
-        if self.prefs.fit {
+        if self.prefs.fit || self.ui.study || self.prefs.profiles {
             self.update_pacing();
         }
         if let (Some(video), Some(rect), Some(display)) =
@@ -1779,15 +1872,29 @@ fn is_switch_key(key: usize, context: isize, alt: i16) -> bool {
 unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
     // Only Windows supplies these pointers, for the duration of the matching message.
     unsafe {
-        if let Some(result) =
-            tray::message(hwnd, msg, wp, lp).or_else(|| toolbar::message(hwnd, msg, wp, lp))
+        if let Some(result) = tray::message(hwnd, msg, wp, lp)
+            .or_else(|| toolbar::message(hwnd, msg, wp, lp))
+            .or_else(|| captures::message(hwnd, msg, wp, lp))
         {
             return result;
+        }
+        if msg == WM_MOVING
+            && APP.with(|slot| {
+                slot.try_borrow()
+                    .is_ok_and(|s| s.as_ref().is_some_and(|a| a.prefs.snap))
+            })
+            && floating::snap(hwnd, lp)
+        {
+            return LRESULT(1);
         }
         if let Some(result) = floating::message(hwnd, msg, wp, lp) {
             return result;
         }
         match msg {
+            customize::OPEN => {
+                customize::open(hwnd);
+                return LRESULT(0);
+            }
             WM_DROPFILES => {
                 sharing::receive(hwnd, windows::Win32::UI::Shell::HDROP(wp.0 as _));
                 return LRESULT(0);
@@ -1827,6 +1934,7 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> 
                     1 => Some(Page::Quick),
                     2 => Some(Page::Audio),
                     3 => Some(Page::Connection),
+                    4 => Some(Page::Guide(0)),
                     _ => None,
                 };
                 if panel::open(hwnd, page).is_err() {
@@ -1852,7 +1960,7 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> 
                 return LRESULT(0);
             }
             POPUP => {
-                tools::show(hwnd);
+                tools::show_section(hwnd, wp.0);
                 return LRESULT(0);
             }
             WM_DESTROY => {
@@ -1965,6 +2073,7 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> 
                 }
                 WM_ACTIVATEAPP | APP_FOCUS if wp.0 != 0 => {
                     a.inactive = false;
+                    a.update_pacing();
                     a.offer_when_idle();
                     if a.prefs.privacy {
                         a.refresh_privacy();
@@ -1979,6 +2088,7 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> 
                 }
                 WM_POWERBROADCAST => {
                     a.low_battery = power::low_battery();
+                    a.profile17.refresh_power();
                     a.update_pacing();
                     panel::refresh_page(crate::settings::Page::Performance);
                     if wp.0 == PBT_APMSUSPEND as usize {
@@ -2004,6 +2114,10 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> 
                 }
                 WM_ACTIVATEAPP | APP_FOCUS if wp.0 == 0 => {
                     a.inactive = true;
+                    a.update_pacing();
+                    if a.prefs.privacy {
+                        a.cancel_benchmark();
+                    }
                     if a.prefs.privacy {
                         a.refresh_privacy();
                     }
@@ -2025,19 +2139,26 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> 
                         a.pan = Pan::default();
                         a.send(Input::Release);
                     }
-                    a.pressed = None;
+                    if a.pressed.take().is_some() {
+                        a.redraw();
+                    }
                     a.right = false;
                     a.finger = false;
                 }
-                WM_DEVICECHANGE if a.ui.idle() && a.ui.private.is_none() && wp.0 == 7 => {
+                WM_DEVICECHANGE
+                    if (a.ui.idle() || a.check_cable()) && a.ui.private.is_none() && wp.0 == 7 =>
+                {
                     let _ = SetTimer(Some(hwnd), USB_TIMER, 900, None);
                 }
                 WM_TIMER if wp.0 == USB_TIMER => {
                     let _ = KillTimer(Some(hwnd), USB_TIMER);
                     if a.ui.idle() && !a.minimized && a.ui.private.is_none() {
                         a.begin(Job::List);
+                    } else if a.check_cable() {
+                        a.probe_cable();
                     }
                 }
+                WM_TIMER if wp.0 == profiles::TIMER => a.benchmark_tick(),
                 WM_TIMER if wp.0 == STATUS_TIMER => a.status_tick(),
                 WM_TIMER if wp.0 == TRIM_TIMER => a.trim_idle(),
                 WM_TIMER if wp.0 == ANIM_TIMER => a.animate(),
@@ -2065,6 +2186,11 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> 
                 WM_MOUSEWHEEL | WM_MOUSEHWHEEL => a.scroll(msg, wp, lp),
                 WM_XBUTTONDOWN if (wp.0 >> 16) as u16 == XBUTTON1 && a.ui.live() && !a.finger => {
                     a.activate(Action::Back)
+                }
+                MOUSE_LEAVE => {
+                    if a.ui.hover.take().is_some() {
+                        a.redraw();
+                    }
                 }
                 WM_MOUSEMOVE | WM_LBUTTONDOWN | WM_LBUTTONUP | WM_RBUTTONDOWN | WM_RBUTTONUP => {
                     a.pointer(msg, lp)
@@ -2134,13 +2260,14 @@ pub fn run() -> Result<()> {
         }
         panel::register(instance)?;
         toolbar::register(instance)?;
+        captures::register(instance)?;
         let scale = GetDpiForSystem() as f32 / 96.;
         let width = ((394. * scale) as i32).min(GetSystemMetrics(SM_CXSCREEN) - 56);
         let height = ((832. * scale) as i32).min(GetSystemMetrics(SM_CYSCREEN) - 92);
         let hwnd = CreateWindowExW(
             WINDOW_EX_STYLE::default(),
             class,
-            w!("DeviceSteer · Preview 16"),
+            w!("DeviceSteer · Preview 17"),
             WS_OVERLAPPEDWINDOW,
             CW_USEDEFAULT,
             CW_USEDEFAULT,
@@ -2160,6 +2287,7 @@ pub fn run() -> Result<()> {
         let mut app = App::new(hwnd, prefs, scale);
         app.follow_theme();
         app.profiles = crate::preferences::Profiles::load(&settings);
+        app.connect17 = connect17::State::load(&settings, prefs.launch);
         app.begin(Job::List);
         if prefs.updates {
             app.check_updates(false);
@@ -2168,6 +2296,14 @@ pub fn run() -> Result<()> {
         tray::install(hwnd);
         windows::Win32::UI::Shell::DragAcceptFiles(hwnd, true);
         let _ = ShowWindow(hwnd, SW_SHOW);
+        if !prefs.tour_seen && panel::open(hwnd, Some(crate::settings::Page::Guide(0))).is_ok() {
+            APP.with_borrow_mut(|s| {
+                if let Some(a) = s.as_mut() {
+                    a.prefs.tour_seen = true;
+                    a.save();
+                }
+            });
+        }
         let mut m = MSG::default();
         while GetMessageW(&mut m, None, 0, 0).0 > 0 {
             let _ = TranslateMessage(&m);
@@ -2486,6 +2622,40 @@ mod tests {
         }
     }
     #[test]
+    fn view_only_blocks_phone_writes_but_allows_cleanup_and_local_actions() {
+        for cmd in [
+            Input::Back,
+            Input::Dim(true),
+            Input::Switcher,
+            Input::ControlCenter,
+            Input::Notifications,
+            Input::Siri,
+            Input::Spotlight,
+            Input::Button(Button::Lock),
+            Input::LongPress((0., 0.)),
+            Input::Pinch((0., 0.), 1.2),
+            Input::Key(4, true, Focus::new()),
+            Input::Touch(TouchPhase::Down, None),
+            Input::Capture(Command::Send),
+            Input::Capture(Command::Sync(true)),
+            Input::Capture(Command::DropFile("image.png".into())),
+        ] {
+            assert!(!App::safe_to_view(&cmd));
+        }
+        for cmd in [
+            Input::Release,
+            Input::Detach,
+            Input::Dim(false),
+            Input::Presented(Instant::now()),
+            Input::Capture(Command::Sync(false)),
+            Input::Capture(Command::Record(false)),
+            Input::Capture(Command::Screenshot),
+            Input::Capture(Command::Receive),
+        ] {
+            assert!(App::safe_to_view(&cmd));
+        }
+    }
+    #[test]
     fn opening_more_then_clicking_keyboard_releases_the_current_focus() {
         // Exercise the real hit targets and both mouse messages without a phone.
         unsafe {
@@ -2529,6 +2699,16 @@ mod tests {
             assert!(app.ui.keyboard);
             click(&mut app, Action::Controls);
             assert!(!app.ui.keyboard);
+            click(&mut app, Action::KeyTarget);
+            assert!(app.ui.keyboard);
+            click(&mut app, Action::KeyTarget);
+            assert!(!app.ui.keyboard);
+            click(&mut app, Action::ViewOnly);
+            assert!(app.ui.view_only);
+            app.arm();
+            assert!(!app.ui.keyboard && app.focus.is_none());
+            click(&mut app, Action::KeyTarget);
+            assert!(!app.ui.view_only && !app.ui.keyboard);
             DestroyWindow(hwnd).unwrap();
         }
     }

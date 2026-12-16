@@ -1,29 +1,14 @@
 //! Owned, non-activating controls for the borderless phone. The window exists
 //! only during a hover, so it can sit above both GDI and composition video.
 use super::*;
-use crate::draw::{DIM, MINT, WHITE};
+mod strip;
 use std::cell::Cell;
+use strip::*;
 const CLASS: windows::core::PCWSTR = w!("DeviceSteer.Hover");
 const UPDATE: u32 = WM_APP + 63;
 // TrackMouseEvent notifications are declared under Common Controls in Win32.
 const HOVER: u32 = 0x02A1;
 const LEAVE: u32 = 0x02A3;
-const HEIGHT: f32 = 83.;
-const GRIP: f32 = 18.;
-const BUTTONS: [(Action, &str, &str); 4] = [
-    (Action::Float, "pane", "Full viewer"),
-    (Action::Pin, "pin", "Pin on top"),
-    (Action::Tools, "settings", "Settings"),
-    (Action::Stop, "stop", "Stop viewing"),
-];
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-struct Status {
-    session: (usize, usize),
-    pin: bool,
-    recording: bool,
-    waiting: bool,
-}
 impl Status {
     fn of(a: &App) -> Option<Self> {
         (a.ui.live()
@@ -37,6 +22,8 @@ impl Status {
             .then_some(Self {
                 session: (a.generation, a.epoch),
                 pin: a.ui.pinned,
+                study: a.ui.study,
+                view_only: a.ui.view_only,
                 recording: a.ui.recording,
                 waiting: a.ui.waiting_for_frame,
             })
@@ -50,23 +37,9 @@ thread_local! {
     static DOWN:Cell<Option<usize>>=const{Cell::new(None)};
 }
 
-#[derive(Clone, Copy)]
-struct Layout {
-    scale: f32,
-    width: f32,
-    x: i32,
-    y: i32,
-}
 impl Layout {
     fn new(bounds: RECT, scale: f32) -> Self {
-        let span = bounds.right - bounds.left;
-        let width = (span as f32 / scale - 12.).clamp(112., 188.);
-        Self {
-            scale,
-            width,
-            x: bounds.left + (span - (width * scale).round() as i32) / 2,
-            y: bounds.top + (6. * scale).round() as i32,
-        }
+        Self::at(bounds.left, bounds.top, bounds.right - bounds.left, scale)
     }
     fn trigger(self, pt: POINT) -> bool {
         // A hover appears beneath the pointer on a drag grip, never on a
@@ -74,84 +47,6 @@ impl Layout {
         let x = (pt.x - self.x) as f32 / self.scale;
         let y = (pt.y - self.y) as f32 / self.scale;
         (0.12 * self.width..0.88 * self.width).contains(&x) && (1.0..GRIP - 1.).contains(&y)
-    }
-    fn button(self, index: usize) -> Box2 {
-        if index == 0 {
-            return Box2(4., GRIP, self.width - 8., 30.);
-        }
-        let width = (self.width - 8.) / 3.;
-        Box2(
-            4. + width * (index - 1) as f32,
-            GRIP + 32.,
-            width,
-            HEIGHT - GRIP - 35.,
-        )
-    }
-    fn hit(self, x: f32, y: f32) -> Option<usize> {
-        (0..BUTTONS.len()).find(|&i| self.button(i).contains(x, y))
-    }
-    fn paint(self, c: &mut Canvas, status: Status, over: Option<usize>) {
-        c.rect(Box2(0., 0., self.width, HEIGHT), 11., 0x41424a);
-        c.rect(Box2(1., 1., self.width - 2., HEIGHT - 2.), 10., 0x1c1c22);
-        if let Some(i) = over.filter(|i| *i != 0) {
-            let name = if i == 1 && status.pin {
-                "Unpin"
-            } else {
-                BUTTONS[i].2
-            };
-            c.center(self.width / 2., 11., name, 11., DIM, true);
-        } else {
-            c.rect(Box2(self.width / 2. - 16., 9., 32., 3.), 1.5, 0x93939c);
-        }
-        if status.recording {
-            c.circle(
-                13.,
-                11.,
-                3.5,
-                if status.waiting { 0xffca89 } else { 0xff676f },
-                0.,
-            );
-        }
-        for (i, (action, icon, _)) in BUTTONS.iter().enumerate() {
-            let Box2(x, y, w, h) = self.button(i);
-            let over = over == Some(i);
-            if i == 0 {
-                c.rect(
-                    Box2(x + 1., y, w - 2., h),
-                    8.,
-                    if over { 0x89f3df } else { MINT },
-                );
-                c.center(x + w / 2., y + h / 2., BUTTONS[i].2, 12.5, 0x101d1b, true);
-                continue;
-            }
-            let pinned = *action == Action::Pin && status.pin;
-            let stop = *action == Action::Stop;
-            if over || pinned {
-                c.rect(
-                    Box2(x + 1., y + 1., w - 2., h - 2.),
-                    7.,
-                    if stop {
-                        0x542733
-                    } else if pinned {
-                        0x233f3c
-                    } else {
-                        0x35353e
-                    },
-                );
-            }
-            c.icon(
-                x + w / 2.,
-                y + h / 2.,
-                icon,
-                if stop {
-                    0xff868d
-                } else if pinned {
-                    MINT
-                } else {
-                    WHITE
-                },
-            );
-        }
     }
 }
 
@@ -485,7 +380,10 @@ mod tests {
                     None
                 );
                 assert_eq!(BUTTONS[0].0, Action::Float);
-                for x in [8., layout.width / 2., layout.width - 8.] {
+                assert_eq!(BUTTONS[1].0, Action::ViewOnly);
+                assert_eq!(layout.hit(layout.width - 15., GRIP + 15.), Some(1));
+                assert!(BUTTONS.iter().any(|(a, _, _)| *a == Action::Study));
+                for x in [8., layout.width / 2., layout.width - 40.] {
                     assert_eq!(layout.hit(x, GRIP + 15.), Some(0));
                 }
                 for i in 0..BUTTONS.len() {

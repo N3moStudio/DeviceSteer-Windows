@@ -1,4 +1,4 @@
-//! Process counters for the visible performance panel. The host drives sampling.
+//! Viewer statistics and bounded, on-demand benchmark counters.
 use std::time::Duration;
 #[cfg(windows)]
 use std::time::Instant;
@@ -62,26 +62,98 @@ impl Monitor {
             return self.usage;
         }
         let ticks = process_ticks();
-        let cpu_percent = self.last.and_then(|(at, prev)| {
-            let delta = ticks?.checked_sub(prev?)?;
-            let processors = unsafe { GetActiveProcessorCount(ALL_PROCESSOR_GROUPS) };
-            cpu_percent(delta, now.duration_since(at), processors)
-        });
+        let cpu_percent = self
+            .last
+            .and_then(|(at, prev)| cpu_since(prev, ticks, now.duration_since(at)));
         self.last = Some((now, ticks));
-        let size = size_of::<PROCESS_MEMORY_COUNTERS>() as u32;
-        let mut memory = PROCESS_MEMORY_COUNTERS {
-            cb: size,
-            ..Default::default()
-        };
-        let working_set_mib =
-            unsafe { K32GetProcessMemoryInfo(GetCurrentProcess(), &mut memory, size) }
-                .as_bool()
-                .then_some(memory.WorkingSetSize as f32 / (1024. * 1024.));
+        let working_set_mib = working_set_mib();
         self.usage = Usage {
             cpu_percent,
             working_set_mib,
         };
         self.usage
+    }
+}
+
+#[cfg(windows)]
+fn working_set_mib() -> Option<f32> {
+    let size = size_of::<PROCESS_MEMORY_COUNTERS>() as u32;
+    let mut memory = PROCESS_MEMORY_COUNTERS {
+        cb: size,
+        ..Default::default()
+    };
+    unsafe { K32GetProcessMemoryInfo(GetCurrentProcess(), &mut memory, size) }
+        .as_bool()
+        .then_some(memory.WorkingSetSize as f32 / (1024. * 1024.))
+}
+
+#[cfg(windows)]
+fn cpu_since(start: Option<u64>, end: Option<u64>, elapsed: Duration) -> Option<f32> {
+    let delta = end?.checked_sub(start?)?;
+    let processors = unsafe { GetActiveProcessorCount(ALL_PROCESSOR_GROUPS) };
+    cpu_percent(delta, elapsed, processors)
+}
+
+/// Independent of the periodic statistics panel, which can open, close or
+/// discard its own samples in the middle of a run. No frame buffers retained.
+#[derive(Default)]
+pub struct FrameRun {
+    frames: u64,
+    timed: u64,
+    sum: Duration,
+}
+impl FrameRun {
+    pub fn frame(&mut self, delay: Option<Duration>) {
+        self.frames += 1;
+        if let Some(delay) = delay {
+            self.timed += 1;
+            self.sum = self.sum.saturating_add(delay);
+        }
+    }
+
+    pub fn summary(&self, elapsed: Duration, cpu: Option<f32>, peak: Option<f32>) -> String {
+        let cpu = cpu.map_or_else(|| "—".into(), |n| format!("{n:.1}%"));
+        let memory = peak.map_or_else(|| "—".into(), |n| format!("{n:.0} MiB"));
+        let seconds = elapsed.as_secs_f64();
+        let rate = self.frames as f64 / seconds.max(0.001);
+        let delay = if self.timed == 0 {
+            "—".into()
+        } else {
+            let ms = self.sum.as_secs_f64() * 1000. / self.timed as f64;
+            format!("{ms:.1} ms")
+        };
+        format!("{seconds:.0}s · CPU {cpu} · Peak {memory} · {rate:.1} fps · Local {delay}")
+    }
+}
+
+/// Use the whole interval for CPU load. Timer delays on a busy machine must
+/// not change the denominator or give short intervals disproportionate weight.
+#[cfg(windows)]
+pub struct Benchmark {
+    pub start: Instant,
+    cpu: Option<u64>,
+    peak: Option<f32>,
+}
+#[cfg(windows)]
+impl Benchmark {
+    pub fn begin() -> Self {
+        Self {
+            start: Instant::now(),
+            cpu: process_ticks(),
+            peak: working_set_mib(),
+        }
+    }
+
+    pub fn sample_memory(&mut self) {
+        if let Some(n) = working_set_mib() {
+            self.peak = Some(self.peak.unwrap_or(0.).max(n));
+        }
+    }
+
+    pub fn finish(self, frames: FrameRun) -> String {
+        let elapsed = self.start.elapsed();
+        let cpu = cpu_since(self.cpu, process_ticks(), elapsed);
+        frames.summary(elapsed, cpu, self.peak)
     }
 }
 
@@ -131,6 +203,24 @@ mod tests {
         assert_eq!(t.take_p95(), Some(4));
         t.record(Duration::MAX);
         assert_eq!(t.take_p95(), Some(u16::MAX));
+    }
+
+    #[test]
+    fn benchmark_uses_actual_elapsed_time_and_only_timed_frames_for_delay() {
+        let mut run = FrameRun::default();
+        assert_eq!(
+            run.summary(Duration::from_secs(30), None, None),
+            "30s · CPU — · Peak — · 0.0 fps · Local —"
+        );
+        for _ in 0..310 {
+            run.frame(None);
+            run.frame(Some(Duration::from_micros(850)));
+            run.frame(Some(Duration::from_micros(1550)));
+        }
+        assert_eq!(
+            run.summary(Duration::from_secs(31), Some(1.75), Some(142.4)),
+            "31s · CPU 1.8% · Peak 142 MiB · 30.0 fps · Local 1.2 ms"
+        );
     }
 
     #[test]

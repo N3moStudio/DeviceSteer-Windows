@@ -31,6 +31,7 @@ pub enum Command {
     Receive,
     Sync(bool),
     Screenshot,
+    CopyScreenshot(PathBuf, u32),
     Record(bool),
 }
 
@@ -47,6 +48,7 @@ pub enum Update {
         sound: bool,
     },
     Saved(PathBuf),
+    Screenshot(PathBuf, Option<tiny_skia::Pixmap>),
     Failed(&'static str),
 }
 
@@ -68,6 +70,18 @@ impl Capture {
             screenshot: None,
             recording: None,
         }
+    }
+
+    /// A voluntary transport switch cancels the capture task. Defer until the
+    /// writer, screenshot and clipboard are idle. The local worker runs on this
+    /// same thread, so dequeue and marking a transfer busy cannot interleave.
+    pub fn can_switch(&self) -> bool {
+        self.recording
+            .as_ref()
+            .and_then(|r| r.thread.as_ref())
+            .is_none_or(|t| t.is_finished())
+            && self.screenshot.as_ref().is_none_or(|t| t.is_finished())
+            && self.clipboard.as_ref().is_none_or(ClipboardWorker::idle)
     }
 
     /// The engine requests an independent frame only after this subscription
@@ -119,7 +133,7 @@ impl Capture {
                 let display = c.display().await;
                 let notify = self.notify.clone();
                 self.screenshot = Some(tokio::task::spawn_local(async move {
-                    let saved: Result<PathBuf> = async {
+                    let saved: Result<Update> = async {
                         // A foldable can stream below panel resolution. Capture the active
                         // panel by its ID and do PNG conversion off the HID thread (#47, #63).
                         let png =
@@ -129,7 +143,7 @@ impl Capture {
                     }
                     .await;
                     notify(match saved {
-                        Ok(path) => Update::Saved(path),
+                        Ok(update) => update,
                         Err(_) => Update::Failed("capture.screenshotError"),
                     });
                 }));
@@ -160,7 +174,7 @@ impl Drop for Capture {
     }
 }
 
-fn save_png(png: Vec<u8>) -> Result<PathBuf> {
+fn save_png(png: Vec<u8>) -> Result<Update> {
     let image = ds::screenshot::finish(png, false)?;
     let path = desktop::next_path(false)?;
     let mut file = std::fs::File::create_new(&path)?;
@@ -169,7 +183,61 @@ fn save_png(png: Vec<u8>) -> Result<PathBuf> {
         let _ = std::fs::remove_file(&path);
         return Err(e.into());
     }
-    Ok(path)
+    drop(file);
+    // The PNG is already saved. A failed preview must never fail the capture.
+    Ok(Update::Screenshot(path, thumbnail(&image.png).ok()))
+}
+
+// Sample rows on the existing blocking capture thread. No second panel-sized
+// pixel buffer survives conversion. The window receives at most 320² RGBA.
+fn thumbnail(bytes: &[u8]) -> Result<tiny_skia::Pixmap> {
+    let mut decoder = png::Decoder::new(std::io::Cursor::new(bytes));
+    decoder.set_transformations(png::Transformations::normalize_to_color8());
+    let mut reader = decoder.read_info()?;
+    let (w, h) = reader.info().size();
+    anyhow::ensure!(!reader.info().interlaced && w.max(h) <= 16384 && w.min(h) > 0);
+    let long = w.max(h);
+    let edge = |d: u32| ((d * long.min(320) + long / 2) / long).max(1);
+    let (tw, th) = (edge(w), edge(h));
+    let mut thumb =
+        tiny_skia::Pixmap::new(tw, th).ok_or_else(|| anyhow::anyhow!("invalid size"))?;
+    let (color, depth) = reader.output_color_type();
+    anyhow::ensure!(color != png::ColorType::Indexed && depth == png::BitDepth::Eight);
+    let channels = color.samples();
+    let mut y = 0;
+    let mut target = (h / 2) / th;
+    for row in 0..h {
+        let Some(data) = reader.next_row()? else {
+            break;
+        };
+        if row != target {
+            continue;
+        }
+        let pixels = data.data();
+        anyhow::ensure!(pixels.len() == w as usize * channels);
+        for x in 0..tw {
+            let sx = (x * w + w / 2) / tw;
+            let rgb = &pixels[sx as usize * channels..];
+            let (r, g, b) = if channels >= 3 {
+                (rgb[0], rgb[1], rgb[2])
+            } else {
+                (rgb[0], rgb[0], rgb[0])
+            };
+            let alpha = if channels == 2 || channels == 4 {
+                rgb[channels - 1]
+            } else {
+                255
+            };
+            thumb.pixels_mut()[(y * tw + x) as usize] =
+                tiny_skia::ColorU8::from_rgba(r, g, b, alpha).premultiply();
+        }
+        y += 1;
+        if y == th {
+            return Ok(thumb);
+        }
+        target = (y * h + h / 2) / th;
+    }
+    anyhow::bail!("incomplete preview")
 }
 
 struct Recording {
@@ -360,6 +428,7 @@ async fn record(
 // command arrives. No clipboard contents or device errors are passed through to the UI.
 struct ClipboardWorker {
     queue: mpsc::Sender<Command>,
+    busy: Arc<AtomicBool>,
     task: JoinHandle<()>,
 }
 
@@ -370,15 +439,25 @@ impl Drop for ClipboardWorker {
 }
 
 impl ClipboardWorker {
+    fn idle(&self) -> bool {
+        self.task.is_finished()
+            || (self.queue.capacity() == self.queue.max_capacity()
+                && !self.busy.load(Ordering::Acquire))
+    }
+
     fn new(mut phone: ClipboardService, notify: Notify) -> Self {
         let (queue, mut commands) = mpsc::channel(4);
+        let busy = Arc::new(AtomicBool::new(false));
+        let active = busy.clone();
         let task = tokio::task::spawn_local(async move {
             let mut state = State::default();
             let mut syncing = false;
             loop {
+                active.store(syncing, Ordering::Release);
                 tokio::select! {
                     command = commands.recv() => {
                         let Some(command) = command else { return };
+                        active.store(true, Ordering::Release);
                         let operation = match command {
                             Command::Sync(true) => {
                                 state = State::at(desktop::sequence());
@@ -396,6 +475,18 @@ impl ClipboardWorker {
                                     state.sent(state.pc, fingerprint(&value));
                                 }
                                 Ok::<_,anyhow::Error>(Update::Sent)
+                            }.await,
+                            Command::CopyScreenshot(path, before) => async {
+                                // Do not upload a screenshot to the iPhone as a side
+                                // effect, even while clipboard sync is active.
+                                let prepared = tokio::task::spawn_blocking(move || {
+                                    desktop::prepare(super::files::read_drop(&path)?)
+                                }).await??;
+                                let Some(sequence) = desktop::write(prepared, before)? else {
+                                    anyhow::bail!("newer copy");
+                                };
+                                state.pc = sequence;
+                                Ok::<_,anyhow::Error>(Update::Received)
                             }.await,
                             Command::Export => async {
                                 let (_, value) = phone.read().await?;
@@ -423,7 +514,7 @@ impl ClipboardWorker {
                 }
             }
         });
-        Self { queue, task }
+        Self { queue, task, busy }
     }
 }
 
@@ -471,4 +562,63 @@ async fn receive(phone: &mut ClipboardService, state: &mut State, manual: bool) 
         None => {}
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn cable_handoff_waits_for_clipboard_commands_and_screenshots() {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .build()
+            .unwrap();
+        runtime.block_on(async {
+            let mut c = Capture::new(|_| {});
+            assert!(c.can_switch());
+            let (queue, mut rx) = mpsc::channel(4);
+            let busy = Arc::new(AtomicBool::new(false));
+            c.clipboard = Some(ClipboardWorker {
+                queue: queue.clone(),
+                busy: busy.clone(),
+                task: tokio::spawn(std::future::pending()),
+            });
+            assert!(c.can_switch());
+            queue.try_send(Command::Export).unwrap();
+            assert!(!c.can_switch());
+            let _ = rx.try_recv().unwrap();
+            busy.store(true, Ordering::Release);
+            assert!(!c.can_switch());
+            busy.store(false, Ordering::Release);
+            assert!(c.can_switch());
+            c.screenshot = Some(tokio::spawn(std::future::pending()));
+            assert!(!c.can_switch());
+        });
+    }
+
+    #[test]
+    fn preview_scales_both_orientations_and_reads_the_actual_png() {
+        for (w, h, tw, th) in [
+            (1320, 2868, 147, 320),
+            (2868, 1320, 320, 147),
+            (1, 512, 1, 320),
+            (8, 8, 8, 8),
+        ] {
+            let mut bytes = Vec::new();
+            let mut encoder = png::Encoder::new(&mut bytes, w, h);
+            encoder.set_color(png::ColorType::Rgb);
+            encoder.set_compression(png::Compression::Fast);
+            let mut writer = encoder.write_header().unwrap();
+            let mut data = vec![0; (w * h * 3) as usize];
+            data[..(w * h * 3 / 2) as usize].fill(180);
+            writer.write_image_data(&data).unwrap();
+            writer.finish().unwrap();
+            let thumb = thumbnail(&bytes).unwrap();
+            assert_eq!((thumb.width(), thumb.height()), (tw, th));
+            assert_eq!(thumb.pixels().first().unwrap().red(), 180);
+            assert_eq!(thumb.pixels().last().unwrap().red(), 0);
+            assert!(thumbnail(&bytes[..bytes.len() / 2]).is_err());
+        }
+        assert!(thumbnail(b"broken").is_err());
+    }
 }

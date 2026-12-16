@@ -1,6 +1,7 @@
 //! A modeless owned window keeps settings usable over every video backend.
 //! No nested event loop, and no timer when the graphs are out of sight.
 use super::{tools::Tool, *};
+use crate::settings::finder::{Finder, ROWS};
 use crate::settings::{Chart, Choice, H, Page, Panel, Targets, W};
 use std::cell::Cell;
 const CLASS: windows::core::PCWSTR = w!("DeviceSteer.Settings");
@@ -17,6 +18,9 @@ thread_local! {
 #[derive(Default)]
 struct State {
     page: Page,
+    finder: Finder,
+    slide: Option<(Page, Instant)>,
+    hover: Option<Choice>,
     focus: Option<Choice>,
     down: Option<Choice>,
     targets: Targets,
@@ -233,8 +237,85 @@ pub(super) fn open(owner: HWND, page: Option<Page>) -> Result<()> {
     }
     Ok(())
 }
+// A five-tick transition on the 42-point tab strip. Video and the larger
+// settings canvas stay untouched. Follow Windows' reduced-motion preference.
+const SLIDE: usize = 3;
+const DURATION: f32 = 0.144;
+fn transition(hwnd: HWND, from: Page, to: Page) -> Option<(Page, Instant)> {
+    unsafe {
+        let _ = KillTimer(Some(hwnd), SLIDE);
+        if !VISIBLE.get() || from.indicator()? == to.indicator()? {
+            return None;
+        }
+        let mut enabled = 0i32;
+        SystemParametersInfoW(
+            SPI_GETCLIENTAREAANIMATION,
+            0,
+            Some((&mut enabled as *mut i32).cast()),
+            SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS(0),
+        )
+        .ok()?;
+        if enabled == 0 || SetTimer(Some(hwnd), SLIDE, 28, None) == 0 {
+            return None;
+        }
+    }
+    Some((from, Instant::now()))
+}
 fn execute(hwnd: HWND, id: Choice) {
+    let mut highlight = None;
     let id = match id {
+        Choice::Close => {
+            let _ = unsafe { DestroyWindow(hwnd) };
+            return;
+        }
+        Choice::ClearSearch | Choice::MoreResults(_) => {
+            STATE.with_borrow_mut(|s| {
+                if s.page != Page::Search {
+                    return;
+                }
+                match id {
+                    Choice::ClearSearch => s.finder = Finder::default(),
+                    Choice::MoreResults(true)
+                        if s.finder.offset + ROWS < s.finder.matches().len() =>
+                    {
+                        s.finder.offset += ROWS
+                    }
+                    Choice::MoreResults(false) => {
+                        s.finder.offset = s.finder.offset.saturating_sub(ROWS)
+                    }
+                    _ => {}
+                }
+                s.focus = None;
+                s.down = None;
+                s.hover = None;
+                s.targets = Targets::default();
+            });
+            refresh();
+            return;
+        }
+        Choice::Match(i) => {
+            let Some(e) = Finder::entry(i) else {
+                return;
+            };
+            if !STATE.with_borrow(|s| {
+                s.page == Page::Search
+                    && s.finder
+                        .matches()
+                        .into_iter()
+                        .skip(s.finder.offset)
+                        .take(ROWS)
+                        .any(|v| v == i)
+            }) {
+                return;
+            }
+            if matches!(e.3, Choice::Submenu(_)) {
+                e.3
+            } else {
+                highlight = Some(e.3);
+                Choice::Tab(e.2)
+            }
+        }
+
         Choice::ShowQuick => Choice::Tab(Page::Quick),
         Choice::ShowAudio => Choice::Tab(Page::Audio),
         Choice::ShowConnection => Choice::Tab(Page::Connection),
@@ -242,7 +323,10 @@ fn execute(hwnd: HWND, id: Choice) {
     };
     if let Choice::Tab(page) = id {
         STATE.with_borrow_mut(|s| {
+            s.slide = transition(hwnd, s.page, page);
             s.page = page;
+            s.hover = None;
+            s.focus = highlight;
             s.targets = Targets::default();
             s.down = None;
         });
@@ -264,7 +348,49 @@ fn execute(hwnd: HWND, id: Choice) {
         }
         use Choice::*;
         let tool = match id {
-            Tab(_) | ShowQuick | ShowAudio | ShowConnection => return,
+            Close | ClearSearch | Match(_) | MoreResults(_) | Tab(_) | ShowQuick | ShowAudio
+            | ShowConnection => return,
+            Launch | Cable | Snap | Profiles => {
+                match id {
+                    Launch => a.prefs.launch = !a.prefs.launch,
+                    Cable => a.prefs.cable = !a.prefs.cable,
+                    Snap => a.prefs.snap = !a.prefs.snap,
+                    Profiles => {
+                        a.prefs.profiles = !a.prefs.profiles;
+                        a.update_pacing();
+                    }
+                    _ => unreachable!(),
+                }
+                a.save();
+                a.redraw();
+                return;
+            }
+            Benchmark => {
+                a.toggle_benchmark();
+                return;
+            }
+            CheckAudio => {
+                a.sound_check();
+                return;
+            }
+            ViewOnly => {
+                a.activate(Action::ViewOnly);
+                return;
+            }
+            Customize | Study | Share => {
+                if id == Customize {
+                    a.customize();
+                } else {
+                    a.activate(if id == Study {
+                        Action::Study
+                    } else {
+                        Action::Share
+                    });
+                }
+                close = true;
+                // Close outside the App borrow so focus can return to the viewer.
+                return;
+            }
             Pin => Tool::Pin,
             Privacy => Tool::Privacy,
             Appearance(t) => Tool::Appearance(t),
@@ -276,10 +402,15 @@ fn execute(hwnd: HWND, id: Choice) {
                 }
                 return;
             }
-            Tools => {
+            Tools | Submenu(_) => {
+                let section = if let Submenu(kind) = id {
+                    kind as usize
+                } else {
+                    0
+                };
                 close = true;
                 unsafe {
-                    let _ = PostMessageW(Some(a.hwnd), POPUP, WPARAM(0), LPARAM(0));
+                    let _ = PostMessageW(Some(a.hwnd), POPUP, WPARAM(section), LPARAM(0));
                 }
                 return;
             }
@@ -382,6 +513,35 @@ unsafe extern "system" fn procedure(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM
                 refresh();
                 return LRESULT(0);
             }
+            WM_TIMER if wp.0 == SLIDE => {
+                let (width, _, scale) = dimensions(hwnd);
+                let mut finished = true;
+                STATE.with_borrow_mut(|s| {
+                    let Some((prev, at)) = s.slide else {
+                        return;
+                    };
+                    let t = at.elapsed().as_secs_f32() / DURATION;
+                    finished = t >= 1. || !VISIBLE.get() || width <= 0;
+                    if finished {
+                        s.slide = None;
+                    }
+                    if !VISIBLE.get() || width <= 0 {
+                        return;
+                    }
+                    let h = (44. * scale).ceil() as i32;
+                    let dc = GetDC(Some(hwnd));
+                    if !dc.0.is_null() {
+                        let mut c = Canvas::new(width as u32, h as u32, scale);
+                        s.page.draw_tabs(&mut c, 1., Some((prev, t)));
+                        App::blit(dc, &mut c, 0, (67. * scale).round() as i32, width, h);
+                        let _ = ReleaseDC(Some(hwnd), dc);
+                    }
+                });
+                if finished {
+                    let _ = KillTimer(Some(hwnd), SLIDE);
+                }
+                return LRESULT(0);
+            }
             WM_TIMER if wp.0 == 2 && SIGNAL.get().is_some() => {
                 read_app(|a| {
                     if SIGNAL.get() != a.meter.as_ref().map(|m| m.key(Instant::now())) {
@@ -411,13 +571,71 @@ unsafe extern "system" fn procedure(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM
                                 None
                             };
                             watch_copy(hwnd, key);
-                            s.targets = s.panel(a).paint(&mut c);
+                            s.targets = s.panel(a).paint(&mut c, &s.finder);
+                            if let Some((prev, at)) = s.slide {
+                                s.page.draw_tabs(
+                                    &mut c,
+                                    68.,
+                                    Some((prev, at.elapsed().as_secs_f32() / DURATION)),
+                                );
+                            }
+                            if let Some((b, _)) =
+                                s.targets.0.iter().find(|(_, v)| Some(*v) == s.hover)
+                            {
+                                let y = b.1 + b.3 - 3.;
+                                let ink = if s.down == s.hover {
+                                    crate::draw::MINT
+                                } else {
+                                    crate::draw::DIM
+                                };
+                                c.line(
+                                    &[(b.0 + 10., y), (b.0 + b.2 - 10., y)],
+                                    ink,
+                                    if s.down.is_some() { 2.5 } else { 1. },
+                                );
+                            }
                             s.session = Some(a.session_key());
                         })
                     });
                     App::blit(dc, &mut c, 0, 0, width, height);
                 }
                 let _ = EndPaint(hwnd, &paint);
+                return LRESULT(0);
+            }
+            WM_CHAR if STATE.with_borrow(|s| s.page == Page::Search) => {
+                if let Some(ch) = char::from_u32(wp.0 as u32) {
+                    STATE.with_borrow_mut(|s| {
+                        if s.finder.type_char(ch) {
+                            s.focus = s.finder.matches().first().map(|&i| Choice::Match(i));
+                            s.hover = None;
+                            s.down = None;
+                            s.targets = Targets::default();
+                            refresh();
+                        }
+                    });
+                }
+                return LRESULT(0);
+            }
+            WM_MOUSEMOVE => {
+                let scale = dimensions(hwnd).2;
+                STATE.with_borrow_mut(|s| {
+                    let hit = s.targets.hit(
+                        lp.0 as i16 as f32 / scale,
+                        (lp.0 >> 16) as i16 as f32 / scale,
+                    );
+                    if hit != s.hover {
+                        if s.hover.is_none() {
+                            track_leave(hwnd);
+                        }
+                        s.hover = hit;
+                        refresh();
+                    }
+                });
+                return LRESULT(0);
+            }
+            MOUSE_LEAVE => {
+                STATE.with_borrow_mut(|s| s.hover = None);
+                refresh();
                 return LRESULT(0);
             }
             WM_LBUTTONDOWN | WM_LBUTTONUP => {
@@ -454,7 +672,16 @@ unsafe extern "system" fn procedure(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM
                 let mut key = wp.0;
                 read_app(|a| key = a.prefs.shortcuts.resolve(key));
                 let first = lp.0 & (1 << 30) == 0;
+                let searching = STATE.with_borrow(|s| s.page == Page::Search);
+                if searching && wp.0 == 0x20 {
+                    return LRESULT(0); // TranslateMessage will deliver the space as WM_CHAR
+                }
+                if wp.0 == 0x46 && GetKeyState(VK_CONTROL.0 as i32) < 0 {
+                    execute(hwnd, Choice::Tab(Page::Search));
+                    return LRESULT(0);
+                }
                 match key {
+                    0x1b if first && searching => execute(hwnd, Choice::Tab(Page::Quick)),
                     0x1b | 0x71 if first => {
                         let _ = DestroyWindow(hwnd);
                     }
@@ -517,6 +744,18 @@ mod tests {
             let send = |msg, w| SendMessageW(hwnd, msg, Some(WPARAM(w)), Some(LPARAM(0)));
             send(WM_SHOWWINDOW, 1);
             assert!(watching());
+            execute(hwnd, Choice::Tab(Page::Search));
+            assert!(!watching());
+            for ch in "battery limit".chars() {
+                send(WM_CHAR, ch as usize);
+            }
+            assert!(STATE.with_borrow(|s| s.finder.query == "battery limit"));
+            send(WM_KEYDOWN, 13);
+            assert!(STATE.with_borrow(|s|s.page==Page::General && s.focus==Some(Choice::BatteryCap)));
+            assert!(APP.with_borrow(|s| s.as_ref().unwrap().prefs.battery_cap));
+            execute(hwnd, Choice::Tab(Page::Search));
+            execute(hwnd, Choice::ClearSearch);
+            assert!(STATE.with_borrow(|s| s.finder.query.is_empty()));
             execute(hwnd, Choice::Tab(Page::Sound));
             assert!(!watching());
             execute(hwnd, Choice::Tab(Page::Audio));

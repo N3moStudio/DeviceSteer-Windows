@@ -1,6 +1,7 @@
 //! Native, keyboard-navigable popup. Never hold the app borrow during the menu
 //! message loop. A command may only affect the session that opened the menu.
 use super::*;
+use crate::settings::finder::Section;
 use crate::{capture::Command, preferences::Preset, shortcuts};
 #[derive(Clone)]
 pub(super) enum Tool {
@@ -91,6 +92,7 @@ impl Menu {
 }
 struct Popup {
     menu: Menu,
+    selected: Option<HMENU>,
     items: Vec<Tool>,
     position: POINT,
     session: (usize, usize, Mode),
@@ -107,7 +109,7 @@ impl App {
             },
         )
     }
-    fn popup(&self, keys_only: bool) -> Result<Popup> {
+    fn popup(&self, keys_only: bool, section: usize) -> Result<Popup> {
         let mut pos = POINT::default();
         unsafe {
             GetCursorPos(&mut pos)?;
@@ -123,6 +125,12 @@ impl App {
         }
         let root = Menu::new()?;
         let m = root.0;
+        let mut selected = None;
+        let mut link = |menu, kind: Section| {
+            if kind as usize == section {
+                selected = Some(menu);
+            }
+        };
         let u = &self.ui;
         let p = &self.prefs;
         let t = |k: &str| self.lang.t(k);
@@ -166,6 +174,7 @@ impl App {
             add(m, ResetKeys, "Restore default keys", false, true)?;
             return Ok(Popup {
                 menu: root,
+                selected,
                 items,
                 position: pos,
                 session: self.session_key(),
@@ -195,21 +204,20 @@ impl App {
         root.separator()?;
         let access = !u.locked && !u.paused;
         if u.live() {
+            let input = access && !u.view_only;
             let controls = root.sub(t("p4.control"))?;
-            add(controls, ControlCenter, t("p4.cc"), false, access)?;
-            add(
-                controls,
-                Notifications,
-                t("p4.notifications"),
-                false,
-                access,
-            )?;
-            add(controls, Spotlight, "Spotlight", false, access)?;
-            add(controls, Siri, "Siri", false, access)?;
-            add(controls, SoftKeys, t("keyboard.software"), false, access)?;
-            add(controls, Zoom(1.7), t("p4.zoomIn"), false, access)?;
-            add(controls, Zoom(0.59), t("p4.zoomOut"), false, access)?;
-            add(m, Dim, t("p4.dim"), self.dim, access || self.dim)?;
+            link(controls, Section::Controls);
+            add(controls, ControlCenter, t("p4.cc"), false, input)?;
+            add(controls, Notifications, t("p4.notifications"), false, input)?;
+            add(controls, Spotlight, "Spotlight", false, input)?;
+            add(controls, Siri, "Siri", false, input)?;
+            add(controls, SoftKeys, t("keyboard.software"), false, input)?;
+            add(controls, Zoom(1.7), t("p4.zoomIn"), false, input)?;
+            add(controls, Zoom(0.59), t("p4.zoomOut"), false, input)?;
+            if section == Section::Controls as usize {
+                add(controls, Dim, t("p4.dim"), self.dim, input || self.dim)?;
+            }
+            add(m, Dim, t("p4.dim"), self.dim, input || self.dim)?;
             let bt = self.bt.enabled();
             add(
                 m,
@@ -221,6 +229,7 @@ impl App {
             let label = if bt { "p6.disconnect" } else { "p6.bt" };
             add(m, Bluetooth, t(label), bt, bt || access)?;
             let clipboard = root.sub(t("p4.clipboard"))?;
+            link(clipboard, Section::Clipboard);
             add(
                 clipboard,
                 Capture(Command::Export),
@@ -233,7 +242,7 @@ impl App {
                 Capture(Command::Send),
                 t("p4.send"),
                 false,
-                access,
+                input,
             )?;
             add(
                 clipboard,
@@ -247,7 +256,7 @@ impl App {
                 Capture(Command::Sync(!self.sync)),
                 t("p4.sync"),
                 self.sync,
-                access || self.sync,
+                input || self.sync,
             )?;
             root.separator()?;
             add(m, Capture(Command::Screenshot), t("p4.shot"), false, access)?;
@@ -274,6 +283,7 @@ impl App {
         add(check, TestSound, t("p5.test"), false, !self.testing_sound)?;
         add(check, Mixer, t("p5.mixer"), false, true)?;
         let links = root.sub(t("p5.link"))?;
+        link(links, Section::Link);
         add(links, PhoneLink, t("p5.open"), false, true)?;
         add(links, Notices, t("p5.settings"), false, true)?;
         add(
@@ -287,6 +297,7 @@ impl App {
         root.separator()?;
         add(m, Keys, "Keyboard shortcuts…", false, true)?;
         let gestures = root.sub(t("p4.gestures"))?;
+        link(gestures, Section::Gestures);
         add(gestures, Back, t("p4.back"), p.wheel.back, true)?;
         add(gestures, Apps, t("p4.apps"), p.wheel.switcher, true)?;
         add(gestures, Reverse, t("p4.reverse"), u.reversed, true)?;
@@ -298,6 +309,7 @@ impl App {
             add(gestures, Speed(speed), label, p.wheel.speed == speed, true)?;
         }
         let perf = root.sub(t("p4.perf"))?;
+        link(perf, Section::Graphics);
         let can_set = (u.idle() || u.live()) && u.backend != Playback::Windows;
         add(perf, Stats, t("p4.stats"), p.stats, true)?;
         if !u.idle() && u.mode != Mode::List {
@@ -389,13 +401,13 @@ impl App {
         let files = root.sub("Open capture folder")?;
         add(files, Folder(true), "Recordings", false, true)?;
         add(files, Folder(false), "Screenshots", false, true)?;
-        add(m, Wifi, t("p4.wifi"), p.wifi, true)?;
+        add(m, Wifi, t("p4.wifi"), p.wifi && !p.cable, !p.cable)?;
         add(
             m,
             Failover,
             "Switch USB / Wi-Fi on disconnect",
-            p.failover,
-            u.idle(),
+            p.failover || p.cable,
+            u.idle() && !p.cable,
         )?;
         if u.idle() {
             add(m, Address, t("p4.address"), false, true)?;
@@ -406,6 +418,7 @@ impl App {
         }
         Ok(Popup {
             menu: root,
+            selected,
             items,
             position: pos,
             session: self.session_key(),
@@ -621,20 +634,34 @@ pub(super) fn show(hwnd: HWND) {
     menu(hwnd, false)
 }
 pub(super) fn menu(hwnd: HWND, keys_only: bool) {
+    open_menu(hwnd, keys_only, 0)
+}
+pub(super) fn show_section(hwnd: HWND, section: usize) {
+    open_menu(hwnd, false, section)
+}
+fn open_menu(hwnd: HWND, keys_only: bool, section: usize) {
     let Some(popup) = APP.with(|slot| {
         let guard = slot.try_borrow().ok()?;
         let app = guard.as_ref()?;
         if !app.ui.tools_available() {
             return None;
         }
-        app.popup(keys_only).ok()
+        app.popup(keys_only, section).ok()
     }) else {
         return;
     };
+    if section != 0 && popup.selected.is_none() {
+        APP.with_borrow_mut(|s| {
+            if let Some(a) = s {
+                a.note("View your iPhone to use these tools.".into())
+            }
+        });
+        return;
+    }
     let pt = popup.position;
     let choice = unsafe {
         TrackPopupMenu(
-            popup.menu.0,
+            popup.selected.unwrap_or(popup.menu.0),
             TPM_RETURNCMD | TPM_RIGHTALIGN | TPM_NONOTIFY,
             pt.x,
             pt.y,

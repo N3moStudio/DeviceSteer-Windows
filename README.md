@@ -2,7 +2,7 @@
 
 Mirror a paired iPhone in a resizable Windows window and control it with a mouse, trackpad or keyboard. The viewer is written in Rust and uses Win32. Native builds are available for Windows 11 on Arm and for Intel or AMD PCs.
 
-**Preview 16** is an independent, community-maintained adaptation of [DeviceSteer by Sunghyun Kim](https://github.com/sunghyun-k/devicesteer/tree/5faf52bcc319f999dbe7baa90d6944480d476c94). The Windows viewer, installer and release process in this repository are separate from the original project. This preview is unaffiliated with Apple and the upstream project.
+**Preview 17** is an independent, community-maintained adaptation of [DeviceSteer by Sunghyun Kim](https://github.com/sunghyun-k/devicesteer/tree/5faf52bcc319f999dbe7baa90d6944480d476c94). The Windows viewer, installer and release process in this repository are separate from the original project. This preview is unaffiliated with Apple and the upstream project.
 
 <p>
   <img src="docs/images/viewer.png" width="265" alt="Compact viewer with a synthetic Calculator screen and phone controls">
@@ -12,7 +12,23 @@ Mirror a paired iPhone in a resizable Windows window and control it with a mouse
 
 *These examples use the viewer's offline renderer and sample data.*
 
-## New in Preview 16
+## Preview 17
+
+Click **Settings → Quick → Customize** to choose your five toolbar favorites, turn on edge snapping or try Study mode. Hover at the top of the small window to restore the full viewer. **View only** lets you watch without sending taps or keys to the iPhone. The keyboard label shows where keystrokes go.
+
+- **Find a setting** jumps to the right page or submenu. Reopen the skippable tour with **Customize → First steps**.
+- **Open last iPhone on startup** and **Prefer a connected USB cable** are optional. They use the last viewed phone or an already trusted cable. Switching connections briefly interrupts the stream. Automatic launch skips automatic recording.
+- **More → Share** moves supported text and images. A saved screenshot gets a thumbnail with Copy, Open and drag actions. Windows taskbar thumbnails also offer viewer controls.
+- **Audio → Check audio** checks Windows sound and Bluetooth and plays a short test tone. **Performance → Run 30 s benchmark** measures the current native preview. Optional power profiles reduce preview size and rate on battery or in the background.
+
+<p>
+  <img src="docs/images/customize.png" width="355" alt="Startup and power preferences alongside Study and View only buttons">
+  <img src="docs/images/search.png" width="355" alt="Searching for audio settings">
+</p>
+
+See [the guide](crates/native/README.md#whats-new-in-preview-17) for the controls, supported file types and connection limits. The [verification notes](docs/VERIFICATION.md) separate automated checks from physical hardware testing.
+
+## Quick settings and privacy
 
 - Click **Quick settings** below the viewer title to change speaker preference, preview size, frame limit, appearance, pinning or privacy mode. Click the signal or audio label to see details.
 - **Privacy mode** covers the mirror when you switch apps. Audio, clipboard sync and recording can continue. The viewer remembers full and phone-only layouts per phone and monitor.

@@ -52,6 +52,7 @@ pub enum Event {
 pub enum Input {
     Presented(Instant),
     Resume,
+    CheckCable,
     Button(Button),
     Touch(TouchPhase, Option<(f64, f64)>),
     Drag(DragBatch),
@@ -317,6 +318,7 @@ impl Retries {
 struct PlaybackState {
     epoch: usize,
     presented: Option<Instant>,
+    handoff: Option<Instant>,
 }
 
 /// Only establish a recovery route after the first displayed frame. An explicit
@@ -364,7 +366,9 @@ fn resume_route(
     }
     Some(Resume {
         previous,
-        switch: failover && outcome.as_ref().is_err_and(|e| !e.is::<SameTransport>()),
+        switch: failover
+            && (matches!(outcome, Ok(End::PreferUsb))
+                || outcome.as_ref().is_err_and(|e| !e.is::<SameTransport>())),
     })
 }
 
@@ -422,6 +426,16 @@ async fn resume_viewer(id: &str, route: Resume, answer: Option<ds::WifiAnswer>) 
     opened
 }
 
+// Recheck the selected identity inside the tunnel before any control,
+// capture or media worker starts. Automatic launch requires positive
+// identification. Manual sessions continue to tolerate a missing property.
+fn verify_viewer_id(expected: &str, target: &str, seen: Option<&str>, launch: bool) -> Result<()> {
+    if expected.is_empty() || expected != target || seen.map_or(launch, |s| s != expected) {
+        bail!(ds::ConnectionDiagnostic::IdentityMismatch);
+    }
+    Ok(())
+}
+
 async fn run(
     job: Job,
     notify: Notify,
@@ -451,12 +465,19 @@ async fn run(
                     if budget.is_zero() {
                         bail!(ds::ConnectionDiagnostic::ConnectionTimedOut);
                     }
-                    match (address, resume, returning.take()) {
+                    let session = match (address, resume, returning.take()) {
                         (Some(ip), _, _) => Session::open_at(&id, ip).await,
                         (None, Some(route), answer) => resume_viewer(&id, route, answer).await,
                         (None, None, Some(answer)) => Session::reconnect(&id, options.wifi, answer).await,
+                        // USB first, with the same bounded fallback to trusted Wi-Fi
+                        // used for interrupted sessions if the cable is stale.
+                        (None, None, None) if options.cable =>
+                            Session::resume_viewer(&id, ds::Transport::Wifi, true, None).await,
                         (None, None, None) => Session::open_preferred(&id, options.wifi).await,
-                    }
+                    }?;
+                    let seen = session.rsd().properties.get("UniqueDeviceID").and_then(|v| v.as_string());
+                    verify_viewer_id(&id, &session.udid, seen, options.launch)?;
+                    Ok::<_, anyhow::Error>(session)
                 }) =>
                     result.context(ds::ConnectionDiagnostic::ConnectionTimedOut).and_then(|s| s),
             };
@@ -477,8 +498,15 @@ async fn run(
                     }
                     result
                 }
-                // Only a user-requested Watch job can resume viewing. Never
-                // create a pairing or silently change the selected device.
+                // A cold launch is one opportunity. Do not turn a stale
+                // listing into a delayed viewing session minutes later.
+                Err(e) if options.launch && resume.is_none() => {
+                    if watch_after_failure(false, None, &e) {
+                        notify(Event::Offline(id, ds::ConnectionDiagnostic::WifiUnanswered));
+                        return Ok(());
+                    }
+                    return Err(e);
+                }
                 Err(e) if watch_after_failure(address.is_some(), resume, &e) => {
                     if !waited_for_wifi {
                         waited_for_wifi = true;
@@ -523,8 +551,29 @@ async fn run(
                     &outcome,
                 );
             }
+            // If the USB tunnel opened but its video never started, restore
+            // the old Wi-Fi route on retry instead of trying USB repeatedly.
+            if state.presented.is_none()
+                && controller
+                    .as_ref()
+                    .is_some_and(|c| c.session.transport == ds::Transport::Usb)
+                && resume
+                    == Some(Resume {
+                        previous: ds::Transport::Wifi,
+                        switch: true,
+                    })
+            {
+                resume = Some(Resume {
+                    previous: ds::Transport::Wifi,
+                    switch: false,
+                });
+            }
             let delay = match &outcome {
                 Ok(End::Stop) => None,
+                Ok(End::PreferUsb) => {
+                    state.handoff = Some(Instant::now());
+                    Some(Duration::ZERO)
+                }
                 Ok(End::RestartAndRecord { audio }) => {
                     retries.private_until = None;
                     restart_recording = Some(*audio);
@@ -908,7 +957,45 @@ impl Input {
 
 enum End {
     Stop,
+    PreferUsb,
     RestartAndRecord { audio: bool },
+}
+
+// WM_DEVICECHANGE can arrive before Apple's USB service sees the phone.
+// Probe twice at most, only on that signal. Never hold a second live tunnel.
+// The task belongs to one stream and dropping it aborts all pending work.
+#[derive(Default)]
+struct CableProbe(Option<Abort<bool>>);
+impl CableProbe {
+    fn begin(&mut self, id: &str, last: Option<Instant>) {
+        if self.0.is_some() || last.is_some_and(|t| t.elapsed() < Duration::from_secs(6)) {
+            return;
+        }
+        let id = id.to_owned();
+        self.0 = Some(Abort(tokio::task::spawn_local(async move {
+            for attempt in 0..2 {
+                if attempt > 0 {
+                    tokio::time::sleep(Duration::from_millis(1500)).await;
+                }
+                if timeout(Duration::from_secs(4), setup::trusted_usb(&id))
+                    .await
+                    .unwrap_or(false)
+                {
+                    return true;
+                }
+            }
+            false
+        })));
+    }
+
+    async fn ready(&mut self) -> bool {
+        let Some(probe) = &mut self.0 else {
+            return std::future::pending().await;
+        };
+        let ready = (&mut probe.0).await.unwrap_or(false);
+        self.0.take();
+        ready
+    }
 }
 
 fn soundtrack(
@@ -1035,6 +1122,7 @@ async fn watch(
         }
     }));
     let mut gesture = Gesture::default();
+    let mut cable = CableProbe::default();
     let mut startup = Some(Instant::now() + Duration::from_secs(9));
     let mut recovery = Recovery::default();
     use TouchPhase::{Down, Move, Up};
@@ -1054,6 +1142,7 @@ async fn watch(
                         None => bail!("Video connection closed"),
                         Some(VideoChange::Lost) => {
                             if recovery.lost() {
+                                cable.0.take();
                                 state.epoch += 1;
                                 notify(Event::Paused(true));
                                 // The Windows media source cannot flush the old reference chain.
@@ -1080,6 +1169,7 @@ async fn watch(
                     locked = next;
                     notify(Event::Lock(status, revision));
                     if locked {
+                        cable.0.take();
                         suspend(c, &mut gesture, &mut cap).await?;
                     }
                 }
@@ -1131,11 +1221,21 @@ async fn watch(
                         state.presented.get_or_insert_with(Instant::now);
                         startup = None;
                         recovery.displayed = Some(at);
+                    } else if matches!(cmd, Input::CheckCable) {
+                        if options.cable && c.session.transport == ds::Transport::Wifi
+                            && !locked && startup.is_none() && recovery.deadline.is_none() && cap.can_switch()
+                        {
+                            cable.begin(&c.session.udid, state.handoff);
+                        }
                     } else if matches!(cmd, Input::Resume) {
+                        cable.0.take();
                         if options.failover && state.presented.is_some() && recovery.deadline.is_none() {
                             check_after_wake(c, &stream).await?;
                         }
                     } else {
+                        if matches!(cmd, Input::Dim(true) | Input::StartRecording { .. } | Input::Capture(_)) {
+                            cable.0.take();
+                        }
                         let wake = matches!(cmd, Input::Button(Button::Lock | Button::Home | Button::VolumeUp | Button::VolumeDown));
                         if !cmd.cleanup() && (recovery.deadline.is_some() || (startup.is_some() && !wake) || (locked && !wake)) {
                             cmd.discard();
@@ -1147,7 +1247,7 @@ async fn watch(
                             c.touch(Up, None).await?;
                         }
                         match cmd {
-                            Input::Presented(_) | Input::Resume | Input::Zoom(_) => unreachable!(),
+                            Input::Presented(_) | Input::Resume | Input::CheckCable | Input::Zoom(_) => unreachable!(),
                             Input::RightUp(point) => {
                                 // Button-up can arrive before the next sampled move.
                                 // A stale release still cleans up, without old coordinates.
@@ -1242,6 +1342,15 @@ async fn watch(
                         }
                     }
                 }
+                // Process queued commands before considering a handoff. In
+                // particular a just-started recording or copy wins the race.
+                trusted = cable.ready() => {
+                    if trusted && !locked && recovery.deadline.is_none() && cap.can_switch()
+                        && !c.touching() && c.keys_down().is_empty()
+                    {
+                        return Ok(End::PreferUsb);
+                    }
+                }
             }
             if c.media().is_none_or(|m| m.session_token() != sid) {
                 bail!(SameTransport("Stream restarted. Reconnect to resume."))
@@ -1261,6 +1370,60 @@ async fn watch(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn cold_launch_demands_an_exact_in_tunnel_match_without_logging_ids() {
+        assert!(verify_viewer_id("wanted", "wanted", Some("wanted"), true).is_ok());
+        assert!(verify_viewer_id("wanted", "wanted", None, false).is_ok());
+        for (target, seen) in [
+            ("wanted", None),
+            ("other", Some("wanted")),
+            ("wanted", Some("other")),
+        ] {
+            let err = verify_viewer_id("wanted", target, seen, true).unwrap_err();
+            assert_eq!(
+                ds::ConnectionDiagnostic::from_error(&err),
+                Some(ds::ConnectionDiagnostic::IdentityMismatch)
+            );
+            assert!(!format!("{err:#}").contains("wanted"));
+        }
+    }
+
+    #[test]
+    fn cable_request_cannot_override_direct_connection_or_disable_input_cleanup() {
+        use ds::Transport::Wifi;
+        let upgrade = Ok(End::PreferUsb);
+        assert_eq!(resume_route(Wifi, true, true, &upgrade), None);
+        assert_eq!(
+            resume_route(Wifi, false, true, &upgrade),
+            Some(Resume {
+                previous: Wifi,
+                switch: true
+            })
+        );
+        assert!(!Input::CheckCable.allowed_during_recovery());
+        assert!(!Input::CheckCable.current(0, 1));
+        // No runtime here. Starting a repeated probe would panic.
+        let mut probe = CableProbe::default();
+        probe.begin("same", Some(Instant::now()));
+        assert!(probe.0.is_none());
+    }
+
+    #[tokio::test]
+    async fn cable_events_coalesce_and_a_cancelled_stream_cannot_finish_its_probe() {
+        let (tx, rx) = oneshot::channel();
+        let mut cable = CableProbe(Some(Abort(tokio::spawn(async move { rx.await.is_ok() }))));
+        // A second notification must leave the original task intact.
+        cable.begin("same", None);
+        tx.send(()).unwrap();
+        assert!(cable.ready().await && cable.0.is_none());
+
+        let (mut tx, rx) = oneshot::channel();
+        cable.0 = Some(Abort(tokio::spawn(async move { rx.await.is_ok() })));
+        cable.0.take();
+        timeout(Duration::from_secs(1), tx.closed()).await.unwrap();
+        assert!(tx.send(()).is_err());
+    }
 
     #[test]
     fn changes_of_orientation_or_lock_discard_old_controls_but_keep_cleanup() {

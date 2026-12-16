@@ -9,7 +9,9 @@ use windows::Win32::{
     UI::{HiDpi::GetDpiForWindow, Input::KeyboardAndMouse::*, WindowsAndMessaging::*},
 };
 mod history;
+mod study;
 pub use history::select_phone;
+pub use study::{begin_study, end_study, snap};
 
 #[derive(Clone, Copy)]
 struct Floating {
@@ -133,7 +135,7 @@ pub fn save(hwnd: HWND) -> Value {
         "normal": normal.map(|p| coords(p.rcNormalPosition)),
         "maximized": normal.is_some_and(maximized),
         "compact": COMPACT.get().map(coords),
-        "alwaysOnTop": pinned(hwnd),
+        "alwaysOnTop": study::saved_pin(hwnd),
         "layouts": history::save(),
     })
 }
@@ -214,13 +216,17 @@ fn compact_rect(ratio: f32, reference: Option<RECT>, work: RECT, scale: f32) -> 
 }
 
 fn place(hwnd: HWND, ratio: f32, reference: RECT, entering: bool, scale: f32) -> bool {
-    let saved = if entering {
-        history::compact(hwnd, reference)
+    let r = if entering && study::temporary() {
+        study::study_rect(work_area(&reference), ratio, scale)
     } else {
-        Some(reference)
+        let saved = if entering {
+            history::compact(hwnd, reference)
+        } else {
+            Some(reference)
+        };
+        let work = work_area(saved.as_ref().unwrap_or(&reference));
+        compact_rect(ratio, saved, work, scale)
     };
-    let work = work_area(saved.as_ref().unwrap_or(&reference));
-    let r = compact_rect(ratio, saved, work, scale);
     let mut flags = SWP_NOACTIVATE | SWP_NOZORDER;
     if entering {
         flags |= SWP_FRAMECHANGED;
@@ -420,6 +426,9 @@ fn resize(r: &mut RECT, side: u32, ratio: f32, scale: f32) {
 /// Called before the main procedure borrows App. The lParam pointers are
 /// provided by Windows for the matching message only.
 pub fn message(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> Option<LRESULT> {
+    if matches!(msg, WM_ENTERSIZEMOVE | WM_DPICHANGED | WM_EXITSIZEMOVE) {
+        study::reset_frame();
+    }
     // A cross-monitor drag needs both endpoints. Avoid querying the display
     // driver or serializing a profile for each intermediate mouse movement.
     if matches!(msg, WM_ENTERSIZEMOVE | WM_EXITSIZEMOVE) {
@@ -486,8 +495,10 @@ pub fn message(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> Option<LRESULT> 
             None
         }
         WM_WINDOWPOSCHANGED => {
-            // Never remember the coordinates of a minimized icon.
-            if !unsafe { IsIconic(hwnd) }.as_bool()
+            // Keep the last non-Study phone-only placement, never the
+            // coordinates of a minimized icon or temporary Study layout.
+            if !study::temporary()
+                && !unsafe { IsIconic(hwnd) }.as_bool()
                 && let Some(r) = bounds(hwnd)
             {
                 COMPACT.set(Some(r));

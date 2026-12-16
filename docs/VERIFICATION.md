@@ -1,6 +1,20 @@
-# Preview 16 verification
+# Preview 17 verification
 
 Local testing used Linux x86-64, a Windows x64 build under Wine, and Windows cross-compilers. No physical iPhone or Windows laptop was attached. See [GitHub Actions](https://github.com/N3moStudio/DeviceSteer-Windows/actions) for the native Windows jobs for each commit.
+
+## Preview 17 changes
+
+The Linux tests exercise settings navigation, search filtering, defaults, toolbar persistence and small-window layouts. The Windows tests additionally exercise pointer and keyboard routing, view-only dispatch, first-launch selection, suppression of automatic recording, cable switching gates, work area snapping, Study layout restoration, screenshot preview actions, audio diagnostics, taskbar button state and benchmark counters. CI checks the executable architecture on both Windows targets.
+
+An isolated 30-second Windows timer test under Wine counted 900 synthetic frames at 30 fps. Its 5.4 ms local delay came from injected timing data. That checks the meter. Measure the actual viewer separately for each laptop, stream, resolution and display size.
+
+### Hardware checklist
+
+1. On a trusted Wi-Fi pairing, enable startup connection, watch the intended phone and reopen the viewer. Repeat with only a different phone present. Verify that no other device starts and no automatic recording begins.
+2. Turn on cable preference while stopped. Watch over Wi-Fi and connect a trusted data cable. Check the transport after a brief pause, then unplug and verify recovery. Repeat while recording to check that a voluntary switch is deferred or skipped.
+3. In Calculator, verify **View only** blocks taps and typing. Check the keyboard label after switching Windows apps. Try Study from both normal and phone-only layouts and return with the book button. Try snapping on monitors with different scaling.
+4. Use a non-sensitive image for Share, screenshot copy and Explorer drag. Check thumbnail controls in the Windows taskbar. Lock the phone or use Privacy mode to check preview dismissal.
+5. At low volume, run **Check audio** with Bluetooth off, then on. Confirm the output in Control Center. Compare two 30-second benchmarks under identical scrolling and power conditions. Report source resolution, playback backend, connection, screen size, profile, CPU, peak memory, displayed FPS and local delay.
 
 ## Preview 16 changes
 

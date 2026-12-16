@@ -12,7 +12,7 @@ use windows::{
     Storage::{IStorageItem, StorageFile},
     Win32::{
         System::{
-            Com::{CoTaskMemFree, IDataObject},
+            Com::{CLSCTX_INPROC_SERVER, CoCreateInstance, CoTaskMemFree, IDataObject},
             Ole::DROPEFFECT_COPY,
         },
         UI::Shell::*,
@@ -26,6 +26,14 @@ impl Drop for Share {
     fn drop(&mut self) {
         let _ = self.0.RemoveDataRequested(self.1);
     }
+}
+
+// A manually picked path and a dropped one share the same trust boundary.
+// Reject device namespaces, network paths and relative paths.
+fn local_file(path: &Path) -> bool {
+    matches!(path.components().next(), Some(std::path::Component::Prefix(p)) if matches!(p.kind(), std::path::Prefix::Disk(_)))
+        && path.is_absolute()
+        && path.file_name().is_some()
 }
 
 struct Files(HDROP);
@@ -52,14 +60,7 @@ impl Files {
                     return None;
                 }
                 let path = PathBuf::from(OsString::from_wide(&name[..len as usize]));
-                // Reject UNC and device namespaces. This is for local Explorer files.
-                let Some(std::path::Component::Prefix(p)) = path.components().next() else {
-                    return None;
-                };
-                if !matches!(p.kind(), std::path::Prefix::Disk(_))
-                    || !path.is_absolute()
-                    || path.file_name().is_none()
-                {
+                if !local_file(&path) {
                     return None;
                 }
                 paths.push(path);
@@ -116,7 +117,7 @@ fn share(hwnd: HWND, paths: Vec<PathBuf>, failure: HSTRING) -> Result<Share> {
     Ok(registration)
 }
 
-fn fail() {
+pub(super) fn fail() {
     APP.with(|slot| {
         if let Ok(mut a) = slot.try_borrow_mut()
             && let Some(a) = a.as_mut()
@@ -140,6 +141,7 @@ pub(super) fn receive(hwnd: HWND, handle: HDROP) {
         a.disarm();
         a.cut_wheel();
         let can_copy = a.ui.live()
+            && !a.ui.view_only
             && !a.ui.locked
             && !a.ui.paused
             && paths.len() == 1
@@ -190,6 +192,8 @@ pub(super) fn receive(hwnd: HWND, handle: HDROP) {
             if let Ok(mut guard) = slot.try_borrow_mut()
                 && let Some(a) = guard.as_mut()
                 && a.ui.live()
+                && !a.covered()
+                && !a.ui.view_only
                 && !a.ui.locked
                 && !a.ui.paused
                 && (a.generation, a.epoch) == key
@@ -231,7 +235,7 @@ pub(super) fn shell(hwnd: HWND, uri: PCWSTR) -> bool {
     unsafe { ShellExecuteW(Some(hwnd), w!("open"), uri, None, None, SW_SHOWNORMAL).0 as isize > 32 }
 }
 
-fn export(hwnd: HWND, path: &Path) -> Result<()> {
+pub(super) fn export(hwnd: HWND, path: &Path) -> Result<()> {
     let file = HSTRING::from(path.as_os_str());
     let mut point = POINT::default();
     unsafe {
@@ -286,6 +290,142 @@ pub(super) fn try_export(hwnd: HWND, p: LPARAM) -> bool {
     true
 }
 
+pub(super) const QUICK_SHARE: u32 = WM_APP + 87;
+impl App {
+    fn may_share(&self) -> bool {
+        self.ui.live()
+            && !self.covered()
+            && !self.ui.locked
+            && !self.ui.paused
+            && !self.exiting
+            && !self.minimized
+            && !self.finger
+            && !self.right
+    }
+    pub(super) fn quick_share(&mut self) {
+        if self.may_share() {
+            self.disarm();
+            self.cut_wheel();
+            unsafe {
+                let _ = PostMessageW(
+                    Some(self.hwnd),
+                    QUICK_SHARE,
+                    WPARAM(self.generation),
+                    LPARAM(self.epoch as isize),
+                );
+            }
+        }
+    }
+}
+
+fn choose_file(hwnd: HWND) -> Result<Option<PathBuf>> {
+    unsafe {
+        let dialog: IFileOpenDialog =
+            CoCreateInstance(&FileOpenDialog, None, CLSCTX_INPROC_SERVER)?;
+        dialog.SetOptions(
+            dialog.GetOptions()?
+                | FOS_FILEMUSTEXIST
+                | FOS_FORCEFILESYSTEM
+                | FOS_DONTADDTORECENT
+                | FOS_NOCHANGEDIR,
+        )?;
+        dialog.SetFileTypes(&[Common::COMDLG_FILTERSPEC {
+            pszName: w!("Images and UTF-8 text"),
+            pszSpec: w!("*.png;*.jpg;*.jpeg;*.txt;*.md;*.csv"),
+        }])?;
+        dialog.SetTitle(w!("Copy file contents to the iPhone clipboard"))?;
+        dialog.SetOkButtonLabel(w!("Copy to iPhone"))?;
+        if let Err(e) = dialog.Show(Some(hwnd)) {
+            if e.code() == windows::core::HRESULT::from_win32(ERROR_CANCELLED.0) {
+                return Ok(None);
+            }
+            return Err(e);
+        }
+        let name = dialog.GetResult()?.GetDisplayName(SIGDN_FILESYSPATH)?;
+        let path = PathBuf::from(name.to_hstring().to_os_string());
+        CoTaskMemFree(Some(name.0.cast()));
+        if !local_file(&path) || !crate::capture::files::eligible(&path) {
+            return Err(windows::core::Error::from_hresult(E_INVALIDARG));
+        }
+        Ok(Some(path))
+    }
+}
+
+// These actions are single transfers only. Ongoing sync stays opt-in in Settings.
+pub(super) fn quick_menu(hwnd: HWND, generation: usize, epoch: usize) {
+    let same =
+        |a: &App| a.hwnd == hwnd && a.generation == generation && a.epoch == epoch && a.may_share();
+    let Some((read_only, revision)) = APP.with(|slot| {
+        let g = slot.try_borrow().ok()?;
+        let a = g.as_ref().filter(|a| same(a))?;
+        Some((a.ui.view_only, a.input_revision))
+    }) else {
+        return;
+    };
+    let selected = unsafe {
+        let Ok(menu) = CreatePopupMenu() else {
+            return fail();
+        };
+        let mut pos = POINT::default();
+        let _ = GetCursorPos(&mut pos);
+        let _ = AppendMenuW(menu, MF_STRING | MF_GRAYED, 0, w!("From iPhone"));
+        let _ = AppendMenuW(menu, MF_STRING, 1, w!("Copy to PC clipboard"));
+        let _ = AppendMenuW(menu, MF_STRING, 2, w!("Save copied item to Downloads"));
+        let _ = AppendMenuW(menu, MF_SEPARATOR, 0, None);
+        if read_only {
+            let _ = AppendMenuW(
+                menu,
+                MF_STRING | MF_GRAYED,
+                0,
+                w!("Turn off View only to send to iPhone"),
+            );
+        } else {
+            let _ = AppendMenuW(menu, MF_STRING | MF_GRAYED, 0, w!("To iPhone clipboard"));
+            let _ = AppendMenuW(menu, MF_STRING, 3, w!("Copy PC clipboard to iPhone"));
+            let _ = AppendMenuW(menu, MF_STRING, 4, w!("Choose an image or text file…"));
+        }
+        let choice = TrackPopupMenu(
+            menu,
+            TPM_RETURNCMD | TPM_NONOTIFY,
+            pos.x,
+            pos.y,
+            None,
+            hwnd,
+            None,
+        )
+        .0;
+        let _ = DestroyMenu(menu);
+        choice
+    };
+    let command = match selected {
+        1 => Command::Receive,
+        2 => Command::Export,
+        3 if !read_only => Command::Send,
+        4 if !read_only => match choose_file(hwnd) {
+            Ok(Some(path)) => Command::DropFile(path),
+            Ok(None) => return,
+            Err(_) => return fail(),
+        },
+        _ => return,
+    };
+    // A native picker runs a nested message loop. A lock or reconnection
+    // invalidates the user's original choice even if the same phone is back.
+    APP.with(|slot| {
+        if let Ok(mut g) = slot.try_borrow_mut()
+            && let Some(a) = g.as_mut()
+            && same(a)
+            && revision == a.input_revision
+            && !(a.ui.view_only && selected >= 3)
+        {
+            if selected == 2 {
+                a.ui.exported = None;
+            }
+            a.send(Input::Capture(command));
+            a.redraw();
+        }
+    });
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -316,6 +456,30 @@ mod tests {
             let _ = GlobalUnlock(block);
             Files(HDROP(block.0))
         }
+    }
+
+    #[test]
+    fn quick_transfers_require_an_active_unlocked_phone_and_no_gesture() {
+        let mut a = App::new(
+            HWND_MESSAGE,
+            Preferences::read(&serde_json::Value::Null),
+            1.,
+        );
+        assert!(!a.may_share());
+        a.ui.mode = Mode::Live;
+        assert!(a.may_share());
+        a.ui.locked = true;
+        assert!(!a.may_share());
+        a.ui.locked = false;
+        a.finger = true;
+        assert!(!a.may_share());
+        a.finger = false;
+        a.ui.paused = true;
+        assert!(!a.may_share());
+        a.ui.paused = false;
+        a.inactive = true;
+        a.prefs.privacy = true;
+        assert!(!a.may_share());
     }
 
     #[test]

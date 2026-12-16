@@ -301,6 +301,26 @@ async fn pick(udid: Option<&str>) -> Result<(UsbmuxdDevice, Vec<Transport>)> {
     Ok((matching.swap_remove(0), transports))
 }
 
+/// Check an existing USB trust record for a voluntary switch. Never ask
+/// another phone, fall back to the network, pair, or prepare developer tools.
+pub async fn trusted_usb(udid: &str) -> bool {
+    let Ok((device, _)) = pick(Some(udid)).await else { return false };
+    if transport_of(&device.connection_type) != Some(Transport::Usb) {
+        return false;
+    }
+    let provider = device.to_provider(mux_addr(), "devicesteer");
+    probe(&provider).await.is_ok_and(|p| ready_for_handoff(udid, &p))
+}
+
+fn ready_for_handoff(udid: &str, p: &Probe) -> bool {
+    !udid.is_empty()
+        && p.untrusted.is_none()
+        && p.unsupported.is_none()
+        && p.developer_mode == Some(true)
+        && p.disk_image == Some(true)
+        && p.values.get("UniqueDeviceID").and_then(|id| id.as_string()) == Some(udid)
+}
+
 /// The setup state of `udid` (or the only connected device).
 pub async fn status(udid: Option<&str>) -> Result<SetupStatus> {
     if let crate::session::Target::Remote(u) = crate::session::pick_target(udid).await? {
@@ -841,6 +861,20 @@ mod tests {
             disk_image: ddi,
             ..Default::default()
         }
+    }
+
+    #[test]
+    fn voluntary_handoff_requires_the_same_ready_trusted_phone() {
+        let mut p = probe(false, Some(true), Some(true));
+        assert!(!ready_for_handoff("wanted", &p));
+        p.values.insert("UniqueDeviceID".into(), "wanted".into());
+        assert!(ready_for_handoff("wanted", &p));
+        assert!(!ready_for_handoff("other", &p));
+        p.untrusted = Some("trust reset".into());
+        assert!(!ready_for_handoff("wanted", &p));
+        p.untrusted = None;
+        p.disk_image = None;
+        assert!(!ready_for_handoff("wanted", &p));
     }
 
     #[test]

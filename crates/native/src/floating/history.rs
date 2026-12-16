@@ -238,7 +238,7 @@ pub(super) fn save() -> Value {
 }
 
 pub(super) fn remember(hwnd: HWND) {
-    if HISTORY.with_borrow(|h| h.phone.is_none()) {
+    if study::temporary() || HISTORY.with_borrow(|h| h.phone.is_none()) {
         return;
     }
     let (r, full) = if active() {

@@ -18,7 +18,13 @@ Window positions use a composite digest of the phone and monitor identifiers. Up
 
 Optional update checks validate a public release, a newer version number and the expected GitHub installer asset for this CPU architecture. After confirmation the app hands the download to the browser. It never executes a downloaded installer. Check publisher trust and review the [signing and packaging notes](installer/README.md).
 
-## Dependency review for Preview 16
+## Preview 17 controls
+
+Startup connection and automatic USB preference are off initially. Startup stores a SHA-256 digest of the last viewed device identifier only when enabled. Automatic viewing requires a matching device and a verified identifier in the session. Private address sessions are excluded. Launching automatically does not start a recording.
+
+View only blocks new phone input and clipboard writes to the phone. It does not censor the displayed screen, stop recording or prevent screenshots. Turning off sync does not undo transfers already in progress. Screenshots are saved to disk even after the preview disappears. Windows clipboard history and sync can retain copies. Use non-sensitive data when testing.
+
+## Dependency review for Preview 16 and 17
 
 The [pinned idevice update](https://github.com/jkcoxson/idevice/commit/49e95846aede47a819177fcd51fcfbf92f1087a1) brings in curve25519-dalek 5.1.0. This resolves [RUSTSEC-2026-0620](https://rustsec.org/advisories/RUSTSEC-2026-0620.html). A locally generated Preview 8 pairing record loaded in the updated library with the same identity and matching keys. Physical pairing and reconnect tests remain necessary.
 

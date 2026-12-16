@@ -4,6 +4,12 @@ use serde_json::{Value, json};
 
 #[derive(Clone, Copy)]
 pub struct Preferences {
+    pub launch: bool,
+    pub cable: bool,
+    pub profiles: bool,
+    pub snap: bool,
+    pub tour_seen: bool,
+    pub toolbar: crate::ui::Toolbar,
     pub privacy: bool,
     pub theme: Theme,
     pub wifi: bool,
@@ -87,6 +93,12 @@ impl Preferences {
     pub fn read(v: &Value) -> Self {
         let flag = |k: &str| v[k].as_bool().unwrap_or(false);
         Self {
+            launch: flag("launch_saved_phone"),
+            cable: flag("prefer_cable"),
+            profiles: flag("power_profiles"),
+            snap: flag("snap_edges"),
+            tour_seen: flag("tour_seen"),
+            toolbar: crate::ui::Toolbar::read(&v["toolbar"]),
             privacy: flag("privacy"),
             theme: match v["theme"].as_str() {
                 Some("light") => Theme::Light,
@@ -143,7 +155,8 @@ impl Preferences {
         }
     }
     pub fn write(&self, window: Value) -> Value {
-        json!({"window":window,"privacy":self.privacy,"theme":self.theme.name(), "stop_minimized":self.stop_minimized, "wifi":self.wifi, "auto_record":self.auto, "speaker_mode":self.output().name(),
+        json!({"window":window,"toolbar":self.toolbar.write(),"tour_seen":self.tour_seen,
+            "launch_saved_phone":self.launch,"prefer_cable":self.cable,"power_profiles":self.profiles,"snap_edges":self.snap,"privacy":self.privacy,"theme":self.theme.name(), "stop_minimized":self.stop_minimized, "wifi":self.wifi, "auto_record":self.auto, "speaker_mode":self.output().name(),
             "fit_window":self.fit,"smooth":self.smooth,"battery_cap":self.battery_cap,"failover":self.failover,
             "tray":self.tray,"shortcuts":self.shortcuts.write(),"record_audio":self.record_audio,"tune_gpu":self.tune_gpu,
             "processor":self.processor,"direct_gpu":self.direct,"stats":self.stats,"side":self.side,"hidden":self.hidden,

@@ -6,6 +6,7 @@ use windows::Win32::System::Power::{GetSystemPowerStatus, SYSTEM_POWER_STATUS};
 // sleeping, even when the user has opted out of automatic recovery.
 pub(super) fn suspend_view(a: &mut App) {
     if !a.exiting && a.ui.live() {
+        a.cancel_benchmark();
         a.leave_viewer();
     }
 }
@@ -22,9 +23,17 @@ pub(super) fn resume_view(a: &mut App) {
     }
 }
 
-pub(super) fn low_battery() -> bool {
+fn status() -> Option<SYSTEM_POWER_STATUS> {
     let mut state = SYSTEM_POWER_STATUS::default();
-    unsafe { GetSystemPowerStatus(&mut state) }.is_ok() && should_cap(state)
+    unsafe { GetSystemPowerStatus(&mut state) }
+        .ok()
+        .map(|_| state)
+}
+pub(super) fn low_battery() -> bool {
+    status().is_some_and(should_cap)
+}
+pub(super) fn on_battery() -> bool {
+    status().is_some_and(|s| s.ACLineStatus == 0)
 }
 fn should_cap(s: SYSTEM_POWER_STATUS) -> bool {
     s.ACLineStatus == 0 && (s.SystemStatusFlag == 1 || s.BatteryLifePercent <= 20)

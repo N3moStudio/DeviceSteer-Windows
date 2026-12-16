@@ -32,7 +32,98 @@ pub enum Action {
     Up,
     Lock,
     Keyboard,
+    KeyTarget,
     Dock,
+    Share,
+    Study,
+    ViewOnly,
+    Customize,
+}
+
+// User choices only affect these five slots. The remaining tools are always
+// reachable under More, even if an old or manually edited file is invalid.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Toolbar([Action; 5]);
+impl Default for Toolbar {
+    fn default() -> Self {
+        use Action::*;
+        Self([Back, Home, Switcher, Controls, Alerts])
+    }
+}
+impl Toolbar {
+    // Persist stable names, independent of enum order and the selected language.
+    pub const CHOICES: [(Action, &'static str); 14] = {
+        use Action::*;
+        [
+            (Back, "back"),
+            (Home, "home"),
+            (Switcher, "apps"),
+            (Controls, "controls"),
+            (Alerts, "alerts"),
+            (Down, "down"),
+            (Up, "up"),
+            (Lock, "lock"),
+            (Keyboard, "keyboard"),
+            (Float, "float"),
+            (Dock, "dock"),
+            (Share, "share"),
+            (Study, "study"),
+            (ViewOnly, "view"),
+        ]
+    };
+    pub fn read(value: &Value) -> Self {
+        let mut bar = Self::default();
+        let Some(items) = value.as_array().filter(|items| items.len() == bar.0.len()) else {
+            return bar;
+        };
+        for (i, item) in items.iter().enumerate() {
+            let Some(&(action, _)) = Self::CHOICES.iter().find(|&&(_, name)| item == name) else {
+                return Self::default();
+            };
+            if bar.0[..i].contains(&action) {
+                return Self::default();
+            }
+            bar.0[i] = action;
+        }
+        bar
+    }
+    #[cfg_attr(not(any(windows, test)), allow(dead_code))]
+    pub fn write(self) -> [&'static str; 5] {
+        self.0.map(|a| {
+            Self::CHOICES
+                .iter()
+                .find(|&&(action, _)| action == a)
+                .unwrap()
+                .1
+        })
+    }
+    #[cfg(windows)]
+    pub fn favorites(&self) -> &[Action; 5] {
+        &self.0
+    }
+    #[cfg(any(windows, test))]
+    pub fn choose(&mut self, slot: usize, action: Action) {
+        if slot >= self.0.len() || !Self::CHOICES.iter().any(|&(a, _)| a == action) {
+            return;
+        }
+        if let Some(other) = self.0.iter().position(|&a| a == action) {
+            self.0.swap(slot, other);
+        } else {
+            self.0[slot] = action;
+        }
+    }
+    fn buttons(self) -> impl Iterator<Item = Action> {
+        self.0
+            .into_iter()
+            .chain([Action::More])
+            .chain(
+                Self::CHOICES
+                    .into_iter()
+                    .map(|(a, _)| a)
+                    .filter(move |a| !self.0.contains(a)),
+            )
+            .chain([Action::Customize])
+    }
 }
 #[derive(Default, Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Mode {
@@ -71,6 +162,12 @@ impl Playback {
 }
 #[derive(Default)]
 pub struct Ui {
+    pub toolbar: Toolbar,
+    pub pressed: Option<Action>,
+    pub view_only: bool,
+    pub study: bool,
+    pub benchmark: String,
+    pub benchmarking: bool,
     pub output_status: &'static str,
     pub local_delay: Option<u16>,
     pub skipped: u64,
@@ -126,6 +223,10 @@ pub struct View {
     pub targets: Vec<(Box2, Action)>,
     pub screen: Option<Box2>,
     hover: Option<Action>,
+    pressed: Option<Action>,
+}
+fn inset(Box2(x, y, w, h): Box2) -> Box2 {
+    Box2(x + 1., y + 2., w - 2., h - 3.)
 }
 impl View {
     pub fn hit(&self, x: f32, y: f32) -> Option<Action> {
@@ -152,6 +253,8 @@ impl View {
         } else {
             (if active { 0x283646 } else { 0x26262c }, WHITE)
         };
+        let pressing = active && self.pressed == Some(a);
+        let r = if pressing { inset(r) } else { r };
         c.rect(r, 11., bg);
         if text.is_empty() {
             c.icon(r.0 + r.2 * 0.5, r.1 + r.3 * 0.5, icon, fg);
@@ -205,9 +308,13 @@ impl Ui {
         use Action::*;
         let access = self.live() && !self.paused && !self.locked;
         match action {
-            Shot | Home | Back | Switcher | Controls | Alerts | Up | Down | Keyboard => access,
+            Shot | Share | KeyTarget => access,
+            Home | Back | Switcher | Controls | Alerts | Up | Down | Keyboard => {
+                access && !self.view_only
+            }
             Record(start) => self.live() && self.recording != start && (!start || access),
-            Lock => self.live() && !self.paused,
+            Lock => self.live() && !self.paused && !self.view_only,
+            Study | ViewOnly | Customize => self.live(),
             Float | Dock | More | Quick | LinkPanel | AudioPanel => self.live(),
             _ => true,
         }
@@ -275,6 +382,7 @@ impl Ui {
         let t = |key: &str| lang.t(key);
         let mut view = View {
             hover: self.hover,
+            pressed: self.pressed,
             ..Default::default()
         };
         let w = c.p.width() as f32 / c.s;
@@ -536,8 +644,6 @@ impl Ui {
                     "bar.recording"
                 })
                 .into()
-            } else if self.keyboard {
-                t("keyboard.label").into()
             } else if self.reversed {
                 format!("{link}  ·  ↕")
             } else if tight {
@@ -579,7 +685,37 @@ impl Ui {
                 _ => None,
             }
         };
-        let badge = hint.map(|key| t(key).to_owned()).unwrap_or(badge);
+        let hint = match self.hover {
+            Some(Action::Share) => Some("Share files or clipboard"),
+            Some(Action::Study) => Some(if self.study {
+                "Leave Study mode"
+            } else {
+                "Study mode"
+            }),
+            Some(Action::Customize) => Some("Customize toolbar"),
+            Some(Action::ViewOnly) => Some(if self.view_only {
+                "Enable control"
+            } else {
+                "Pause input"
+            }),
+            Some(Action::KeyTarget) => Some(if self.view_only {
+                "Enable control"
+            } else if self.keyboard {
+                "Type on Windows"
+            } else {
+                "Type on iPhone"
+            }),
+            Some(Action::Quick) => Some("Quick settings"),
+            Some(Action::AudioPanel) => Some("Audio settings"),
+            Some(Action::LinkPanel) => Some("Connection details"),
+            Some(Action::More) => Some(if self.expanded {
+                "Hide extra tools"
+            } else {
+                "Show extra tools"
+            }),
+            _ => hint.map(t),
+        };
+        let badge = hint.map(str::to_owned).unwrap_or(badge);
         let badge = if self.idle()
             && self.wifi_unreadable
             && !self.paired()
@@ -637,7 +773,7 @@ impl Ui {
             && c.width(&badge, 11., false) > text_width;
         if explain {
             c.wrap(
-                Box2(start + text_width * 0.5, 22., text_width, 18.),
+                Box2(start + text_width * 0.5, 15., text_width, 34.),
                 &badge,
                 11.,
                 MINT,
@@ -647,8 +783,7 @@ impl Ui {
                 Box2(start, 42., text_width, 0.),
                 &badge,
                 11.,
-                if self.keyboard
-                    || self.locked
+                if self.locked
                     || !self.toast.is_empty()
                     || hint.is_some()
                     || self.hover == Some(Action::Decoder)
@@ -682,7 +817,15 @@ impl Ui {
                 c.rect(Box2(b.0 - 10., 18., 1., 26.), 0., LINE);
             }
             let over = self.hover == Some(Action::Tools);
-            c.rect(b, 11., if over { 0x24433e } else { 0x29292f });
+            c.rect(
+                if over && self.pressed == Some(Action::Tools) {
+                    inset(b)
+                } else {
+                    b
+                },
+                11.,
+                if over { 0x24433e } else { 0x29292f },
+            );
             c.icon(b.0 + 18., 31., "settings", if over { MINT } else { WHITE });
             let label = t("bar.settings");
             let font = (12.5 * (b.2 - 36.) / c.width(label, 12.5, true).max(1.)).min(12.5);
@@ -739,7 +882,11 @@ impl Ui {
                 let enabled = self.can_activate(id);
                 if pinned || over && enabled || record && self.recording {
                     c.rect(
-                        r,
+                        if over && self.pressed == Some(id) {
+                            inset(r)
+                        } else {
+                            r
+                        },
                         10.,
                         if pinned {
                             0x193c37
@@ -782,8 +929,18 @@ impl Ui {
             let (health, warning) = self.link_health();
             let bar = 32.;
             c.rect(Box2(sw, 62., width, bar), 0., SIDE);
-            let end = w - 108.;
-            let split = sw + (width - 108.) * 0.46;
+            let small = width < 440.;
+            let end = w - if small { 59. } else { 108. };
+            let keys = end - if small { 96. } else { 106. };
+            let split = sw + (keys - sw) * 0.45;
+            let type_on_phone = self.keyboard && !self.view_only;
+            let (indicator, ink) = if self.view_only {
+                ("View only", 0xffca89)
+            } else if type_on_phone {
+                ("iPhone", MINT)
+            } else {
+                ("Windows", DIM)
+            };
             let sound = if self.output_status.is_empty() {
                 "Audio"
             } else {
@@ -797,13 +954,34 @@ impl Ui {
                     health,
                     if warning { 0xffca89 } else { DIM },
                 ),
-                (split, end, Action::AudioPanel, sound, DIM),
-                (end, w, Action::Quick, "Quick settings  ›", MINT),
+                (split, keys, Action::AudioPanel, sound, DIM),
+                (keys, end, Action::KeyTarget, indicator, ink),
+                (
+                    end,
+                    w,
+                    Action::Quick,
+                    if small {
+                        "Quick ›"
+                    } else {
+                        "Quick settings  ›"
+                    },
+                    MINT,
+                ),
             ] {
                 let b = Box2(x, 62., right - x, bar);
-                let over = self.hover == Some(action);
-                if over {
-                    c.rect(Box2(x + 2., 64., b.2 - 4., bar - 4.), 8., 0x203634);
+                let enabled = self.can_activate(action);
+                let over = enabled && self.hover == Some(action);
+                if over || action == Action::KeyTarget && type_on_phone {
+                    let bg = Box2(x + 2., 64., b.2 - 4., bar - 4.);
+                    c.rect(
+                        if over && self.pressed == Some(action) {
+                            inset(bg)
+                        } else {
+                            bg
+                        },
+                        8.,
+                        0x203634,
+                    );
                 }
                 if action != Action::LinkPanel {
                     c.rect(Box2(x, 70., 1., 16.), 0., LINE);
@@ -844,17 +1022,30 @@ impl Ui {
                         1.4,
                     );
                     28.
+                } else if action == Action::KeyTarget {
+                    let offset = if small { 16. } else { 20. };
+                    c.icon(
+                        x + offset,
+                        78.,
+                        if self.view_only { "view" } else { "keyboard" },
+                        if over { MINT } else { tint },
+                    );
+                    offset + 14.
                 } else {
-                    9.
+                    10.
                 };
+                let available = b.2 - left - 4.;
+                let size = (11. * available / c.width(label, 11., true).max(1.)).clamp(10., 11.);
                 c.fit(
-                    Box2(x + left, 78., b.2 - left - 5., 0.),
+                    Box2(x + left, 78., available, 0.),
                     label,
-                    11.,
+                    size,
                     if over { MINT } else { tint },
                     true,
                 );
-                view.targets.push((b, action));
+                if enabled {
+                    view.targets.push((b, action));
+                }
             }
             c.rect(Box2(sw, 93., width, 1.), 0., LINE);
             let mut extra = bar
@@ -923,10 +1114,16 @@ impl Ui {
                 view.targets.push((r, Action::Export));
                 extra += 40.;
             }
-            // Both rows have the same anchor when More opens. Render the
-            // phone in the space left over, including on Direct GPU displays.
-            let rows = if self.expanded { 2. } else { 1. };
-            let depth = if side { 68. } else { 59. };
+            // Keep all five favorites and More anchored as extra rows appear.
+            // Reserve their space even when the phone is a Direct GPU surface.
+            let rows = if self.expanded { 3. } else { 1. };
+            let depth = if side {
+                if width < 440. { 56. } else { 68. }
+            } else if h < 660. {
+                49.
+            } else {
+                59.
+            };
             let bar = depth * rows;
             let area = if side {
                 Box2(sw + 12., 74. + extra, width - bar - 32., h - 94. - extra)
@@ -950,65 +1147,85 @@ impl Ui {
             if side {
                 c.rect(Box2(dx, dy - 4., bar, length + 8.), 17., 0x1b1b20);
                 if self.expanded {
-                    c.rect(Box2(dx + depth, dy + 10., 1., length - 20.), 0., LINE);
+                    c.rect(Box2(dx + depth * 2., dy + 10., 1., length - 20.), 0., LINE);
                 }
             } else {
                 c.rect(Box2(sw, dy, width, bar), 0., 0x17171b);
                 c.rect(Box2(sw, dy, width, 1.), 0., LINE);
                 if self.expanded {
-                    c.rect(Box2(dx + 5., dy + depth, length - 10., 1.), 0., LINE);
+                    c.rect(Box2(dx + 5., dy + depth * 2., length - 10., 1.), 0., LINE);
                 }
             }
-            let actions = [
-                (Action::Back, "back", "native.back"),
-                (Action::Home, "home", "deviceBar.home"),
-                (Action::Switcher, "switcher", "bar.apps"),
-                (Action::Controls, "control-center", "bar.controls"),
-                (Action::Alerts, "alerts", "bar.alerts"),
-                (
-                    Action::More,
-                    "tools",
-                    if self.expanded {
-                        "bar.less"
-                    } else {
-                        "bar.more"
-                    },
-                ),
-                (Action::Down, "vol-", "bar.down"),
-                (Action::Up, "vol+", "bar.up"),
-                (
-                    Action::Lock,
-                    "power",
-                    if self.locked { "bar.wake" } else { "bar.sleep" },
-                ),
-                (Action::Keyboard, "keyboard", "keyboard.label"),
-                (Action::Float, "float", "native.phoneOnly"),
-                (
-                    Action::Dock,
-                    "dock",
-                    if side { "bar.bottom" } else { "bar.side" },
-                ),
-            ];
-            for (i, (a, icon, key)) in actions
-                .into_iter()
-                .take(if self.expanded { 12 } else { 6 })
+            // The main strip is six buttons. More adds two equal strips of
+            // five. Every displaced favorite remains accessible exactly once.
+            for (i, a) in self
+                .toolbar
+                .buttons()
+                .take(if self.expanded { 16 } else { 6 })
                 .enumerate()
             {
-                let along = step * ((i % 6) as f32 + 0.5);
-                let across = depth * ((i / 6) as f32 + 0.5);
-                let (x, y, bw, bh) = if side {
-                    (w - 8. - across, dy + along, depth, step)
+                let (icon, label) = match a {
+                    Action::Back => ("back", t("native.back")),
+                    Action::Home => ("home", t("deviceBar.home")),
+                    Action::Switcher => ("switcher", t("bar.apps")),
+                    Action::Controls => ("control-center", t("bar.controls")),
+                    Action::Alerts => ("alerts", t("bar.alerts")),
+                    Action::More => (
+                        "tools",
+                        t(if self.expanded {
+                            "bar.less"
+                        } else {
+                            "bar.more"
+                        }),
+                    ),
+                    Action::Down => ("vol-", t("bar.down")),
+                    Action::Up => ("vol+", t("bar.up")),
+                    Action::Lock => (
+                        "power",
+                        t(if self.locked { "bar.wake" } else { "bar.sleep" }),
+                    ),
+                    Action::Keyboard => ("keyboard", t("keyboard.label")),
+                    Action::Float => ("float", t("native.phoneOnly")),
+                    Action::Dock => ("dock", t(if side { "bar.bottom" } else { "bar.side" })),
+                    Action::Study => ("study", "Study"),
+                    Action::Share => ("share", "Share"),
+                    Action::ViewOnly => ("view", "View only"),
+                    Action::Customize => ("edit", "Customize"),
+                    _ => continue,
+                };
+                let (row, index, len) = if i < 6 {
+                    (0, i, 6)
                 } else {
-                    (dx + along, h - across, step, depth)
+                    (1 + (i - 6) / 5, (i - 6) % 5, 5)
+                };
+                let span = length / len as f32;
+                let along = span * (index as f32 + 0.5);
+                let across = depth * (row as f32 + 0.5);
+                let (x, y, bw, bh) = if side {
+                    (w - 8. - across, dy + along, depth, span)
+                } else {
+                    (dx + along, h - across, span, depth)
                 };
                 let r = Box2(x - bw / 2. + 1., y - bh / 2. + 2., bw - 2., bh - 4.);
                 let active = matches!(a, Action::Keyboard) && self.keyboard
-                    || a == Action::More && self.expanded;
+                    || a == Action::More && self.expanded
+                    || a == Action::Study && self.study
+                    || a == Action::ViewOnly && self.view_only;
                 let enabled = self.can_activate(a);
                 let over = enabled && self.hover == Some(a);
+                let pressed = over && self.pressed == Some(a);
                 if active || over {
-                    c.rect(r, 10., if active { 0x1a3c36 } else { 0x2b2b33 });
+                    c.rect(
+                        if pressed { inset(r) } else { r },
+                        10.,
+                        if active || pressed {
+                            0x1a3c36
+                        } else {
+                            0x2b2b33
+                        },
+                    );
                 }
+                let y = if pressed { y + 1. } else { y };
                 let fg = if !enabled {
                     0x74747d
                 } else if active || over {
@@ -1016,7 +1233,6 @@ impl Ui {
                 } else {
                     WHITE
                 };
-                let label = t(key);
                 let size = (10.5 * (bw - 5.) / c.width(label, 10.5, true).max(1.)).min(10.5);
                 c.icon(x, y - 8., icon, fg);
                 c.center(
@@ -1305,5 +1521,141 @@ pub fn privacy_card(c: &mut Canvas, recording: bool) {
     );
     if recording {
         c.center(x, y + 60., "Recording continues", 12., 0xff858c, true);
+    }
+}
+
+#[cfg(test)]
+mod toolbar_tests {
+    use super::*;
+    use serde_json::json;
+    #[test]
+    fn toolbar_preferences_reject_reserved_unknown_or_repeated_actions() {
+        for value in [
+            Value::Null,
+            json!([]),
+            json!(["back", "home", "study", "share"]),
+            json!(["back", "home", "study", "share", "view", "lock"]),
+            json!(["back", "home", "study", "share", "more"]),
+            json!(["back", "home", "study", "share", 17]),
+            json!(["study", "home", "study", "share", "view"]),
+        ] {
+            assert_eq!(Toolbar::read(&value), Toolbar::default());
+        }
+        let mut bar = Toolbar::default();
+        bar.choose(0, Action::More);
+        bar.choose(100, Action::Share);
+        assert_eq!(bar, Toolbar::default());
+    }
+
+    #[test]
+    fn each_toolbar_edit_keeps_every_action_available_while_more_stays_put() {
+        use Action::*;
+        let mut bar = Toolbar::default();
+        bar.choose(1, Back);
+        assert_eq!(&bar.0[..2], &[Home, Back]);
+        for slot in 0..5 {
+            for (a, _) in Toolbar::CHOICES {
+                bar.choose(slot, a);
+                let buttons = bar.buttons().collect::<Vec<_>>();
+                assert_eq!(buttons.len(), 16);
+                assert_eq!(buttons[slot], a);
+                assert_eq!(buttons[5], More);
+                assert_eq!(buttons[15], Customize);
+                for (i, action) in buttons.iter().enumerate() {
+                    assert!(!buttons[..i].contains(action));
+                }
+                assert_eq!(Toolbar::read(&json!(bar.write())), bar);
+            }
+        }
+    }
+
+    #[test]
+    fn keyboard_indicator_and_favorites_survive_small_windows_and_view_only() {
+        use Action::*;
+        let mut u = Ui {
+            mode: Mode::Live,
+            toolbar: Toolbar::read(&json!(["keyboard", "study", "share", "view", "dock"])),
+            aspect: 1320. / 2868.,
+            details: true,
+            stats: "CPU 1%".into(),
+            exported: Some("photo.png".into()),
+            ..Default::default()
+        };
+        let lang = Catalog::load("en");
+        for (w, h, scale) in [(365, 595, 1.), (550, 895, 1.5)] {
+            for side in [false, true] {
+                u.side = side;
+                for view_only in [false, true] {
+                    u.view_only = view_only;
+                    u.expanded = false;
+                    let mut c = Canvas::new(w, h, scale);
+                    let closed = u.render(&mut c, &lang);
+                    u.expanded = true;
+                    let expanded = u.render(&mut c, &lang);
+                    let hit = |view: &super::View, a| {
+                        view.targets
+                            .iter()
+                            .find(|(_, id)| *id == a)
+                            .map(|(r, _)| *r)
+                    };
+                    assert!(hit(&closed, Customize).is_none());
+                    assert!(hit(&expanded, Customize).is_some());
+                    for action in [Study, ViewOnly, KeyTarget, Share, More, Dock, Tools] {
+                        let r = hit(&closed, action).unwrap();
+                        assert_eq!(hit(&expanded, action), Some(r));
+                    }
+                    for action in [
+                        Home, Back, Switcher, Controls, Alerts, Down, Up, Lock, Keyboard,
+                    ] {
+                        assert_eq!(hit(&expanded, action).is_none(), view_only);
+                        assert_eq!(u.can_activate(action), !view_only);
+                    }
+                    for view in [closed, expanded] {
+                        let screen = view.screen.unwrap();
+                        assert!(screen.2 > 100. && screen.3 > 200.);
+                        for &(b, a) in &view.targets {
+                            assert!(
+                                b.0 >= 0.
+                                    && b.1 >= 0.
+                                    && b.0 + b.2 <= w as f32 / scale
+                                    && b.1 + b.3 <= h as f32 / scale
+                            );
+                            assert!(
+                                b.0 + b.2 <= screen.0
+                                    || b.0 >= screen.0 + screen.2
+                                    || b.1 + b.3 <= screen.1
+                                    || b.1 >= screen.1 + screen.3
+                            );
+                            assert_eq!(view.hit(b.0 + b.2 * 0.5, b.1 + b.3 * 0.5), Some(a));
+                        }
+                    }
+                }
+            }
+        }
+        u.paused = true;
+        assert!(!u.can_activate(KeyTarget) && !u.can_activate(Share));
+        u.paused = false;
+        u.locked = true;
+        assert!(!u.can_activate(KeyTarget) && !u.can_activate(Share));
+    }
+
+    #[test]
+    fn pressing_a_favorite_changes_pixels_but_never_moves_hit_targets() {
+        let mut u = Ui {
+            mode: Mode::Live,
+            hover: Some(Action::Home),
+            aspect: 0.46,
+            ..Default::default()
+        };
+        let mut c = Canvas::new(365, 595, 1.);
+        let lang = Catalog::load("en");
+        let before = u.render(&mut c, &lang);
+        let pixels = c.p.clone();
+        c.clear();
+        u.pressed = u.hover;
+        let after = u.render(&mut c, &lang);
+        assert_eq!(before.targets, after.targets);
+        assert_eq!(before.screen, after.screen);
+        assert!(pixels.data() != c.p.data());
     }
 }

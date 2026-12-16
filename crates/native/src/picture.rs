@@ -1,5 +1,5 @@
 //! Only one unread picture is kept. Keep a spare texture-sized buffer for reuse.
-use crate::metrics::FrameTimes;
+use crate::metrics::{FrameRun, FrameTimes};
 use devicesteer_core::Rotation;
 use std::{
     sync::{Arc, Mutex},
@@ -231,6 +231,8 @@ pub struct Pacing {
     pub smooth: bool,
     /// True only when the user opted in and Windows reports low battery.
     pub low_power: bool,
+    /// Temporary profile ceiling. Zero preserves even the uncapped setting.
+    pub ceiling: u32,
     pub refresh: u32,
     pub edge: usize,
 }
@@ -315,6 +317,7 @@ struct Queue {
     hidden: bool,
     moving: bool,
     stats: Option<(u32, FrameTimes)>,
+    benchmark: Option<FrameRun>,
     boost_until: Option<Instant>,
     pacing: Pacing,
     adaptive: Adaptive,
@@ -340,8 +343,9 @@ impl Queue {
 
     fn fps(&self, now: Instant) -> u32 {
         let rate = self.adaptive.limit(self.pacing, self.interacting(now));
-        if self.moving && (rate == 0 || rate > 15) {
-            15
+        let ceiling = if self.moving { 15 } else { self.pacing.ceiling };
+        if ceiling > 0 && (rate == 0 || rate > ceiling) {
+            ceiling
         } else {
             rate
         }
@@ -409,11 +413,18 @@ impl Queue {
     /// frames actually taken by the UI, never superseded preview images.
     fn displayed(&mut self, p: &Picture) {
         self.presented = self.presented.wrapping_add(1);
+        if self.stats.is_none() && self.benchmark.is_none() {
+            return;
+        }
+        let delay = p.arrived.map(|at| at.elapsed());
         if let Some((count, times)) = &mut self.stats {
             *count = count.saturating_add(1);
-            if let Some(at) = p.arrived {
-                times.record(at.elapsed());
+            if let Some(delay) = delay {
+                times.record(delay);
             }
+        }
+        if let Some(run) = &mut self.benchmark {
+            run.frame(delay);
         }
     }
 }
@@ -468,6 +479,14 @@ impl Mailbox {
 
     pub fn skipped(&self) -> u64 {
         self.0.queue.lock().unwrap().skipped
+    }
+
+    pub fn start_benchmark(&self) {
+        self.0.queue.lock().unwrap().benchmark = Some(FrameRun::default());
+    }
+
+    pub fn finish_benchmark(&self) -> Option<FrameRun> {
+        self.0.queue.lock().unwrap().benchmark.take()
     }
 
     pub fn set_statistics(&self, enabled: bool) {
@@ -786,6 +805,7 @@ mod tests {
         refresh: 120,
         smooth: false,
         low_power: false,
+        ceiling: 0,
     };
 
     #[test]
@@ -1197,6 +1217,61 @@ mod tests {
         assert_eq!(visible.pixels[0], 2);
         assert_eq!(q.take(None).unwrap().pixels[0], 3);
         q.trim_spare();
+    }
+
+    #[test]
+    fn benchmark_ignores_replaced_frames_and_survives_panel_resets() {
+        let q = Mailbox::default();
+        assert!(q.finish_benchmark().is_none());
+        q.start_benchmark();
+        q.set_statistics(true);
+        assert!(!q.publish(direct(), false));
+        assert_eq!(q.take_stats(), (1, None));
+        q.set_statistics(false);
+        assert!(q.publish(Picture::default(), false));
+        assert!(!q.publish(Picture::default(), false));
+        q.take(None).unwrap();
+        let run = q.finish_benchmark().unwrap();
+        assert!(
+            run.summary(Duration::from_secs(1), None, None)
+                .contains("2.0 fps")
+        );
+        assert!(q.finish_benchmark().is_none());
+        q.start_benchmark();
+        assert!(
+            q.finish_benchmark()
+                .unwrap()
+                .summary(Duration::from_secs(1), None, None)
+                .contains("0.0 fps")
+        );
+    }
+
+    #[test]
+    fn profile_ceiling_can_only_reduce_the_rate_and_keeps_adaptive_idle_savings() {
+        let mut q = Queue::default();
+        let now = Instant::now();
+        for (rate, expected) in [(0, 30), (15, 15), (24, 24), (60, 30)] {
+            q.pacing = Pacing {
+                adaptive: false,
+                fps: rate,
+                ceiling: 30,
+                ..AUTO
+            };
+            assert_eq!(q.fps(now), expected);
+        }
+        q.pacing = Pacing {
+            ceiling: 15,
+            ..AUTO
+        };
+        assert_eq!(q.fps(now), 15);
+        for _ in 0..48 {
+            q.adaptive.decoded(80, false);
+        }
+        assert_eq!(q.fps(now), 5);
+        q.boost_until = Some(now + Duration::from_secs(1));
+        assert_eq!(q.fps(now), 15);
+        q.pacing = AUTO;
+        assert_eq!(q.fps(now), 60);
     }
 
     #[test]

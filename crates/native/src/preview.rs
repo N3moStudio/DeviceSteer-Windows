@@ -146,6 +146,8 @@ pub fn run() {
         "pair",
         "compact",
         "more",
+        "custom",
+        "view-only",
         "recording",
         "phone",
         "wide",
@@ -201,6 +203,13 @@ pub fn run() {
                 ui.side = kind == "wide";
                 ui.expanded = matches!(kind, "more" | "wide" | "compact");
                 ui.recording = kind == "recording";
+                if matches!(kind, "custom" | "view-only") {
+                    ui.toolbar = Toolbar::read(&serde_json::json!([
+                        "back", "home", "study", "share", "view"
+                    ]));
+                    ui.view_only = kind == "view-only";
+                    ui.keyboard = !ui.view_only;
+                }
                 if kind == "transfer" {
                     ui.exported = Some("Photo.png".into());
                 }
@@ -213,7 +222,7 @@ pub fn run() {
                     window_secs: 4.,
                 });
                 ui.details = kind == "compact";
-                ui.keyboard = ui.details;
+                ui.keyboard |= ui.details;
                 ui.floating = kind == "phone";
                 if ui.floating {
                     (320, 695)
@@ -257,6 +266,10 @@ pub fn run() {
             }
         }
         c.p.save_png(format!("{root}/Rust-{kind}.png")).unwrap();
+        if ui.floating {
+            preview_hover(&mut c);
+            c.p.save_png(format!("{root}/Rust-return.png")).unwrap();
+        }
     }
 }
 
@@ -278,6 +291,11 @@ fn settings_panels(root: &str) {
     chart.cap = Some(60);
     for (name, page) in [
         ("quick", Page::Quick),
+        ("customize", Page::Everyday),
+        ("guide", Page::Guide(0)),
+        ("guide2", Page::Guide(1)),
+        ("guide3", Page::Guide(2)),
+        ("search", Page::Search),
         ("light", Page::Quick),
         ("updates", Page::Updates),
         ("performance", Page::Performance),
@@ -325,8 +343,46 @@ fn settings_panels(root: &str) {
             focus: None,
             chart: &chart,
         }
-        .paint(&mut c);
+        .paint(
+            &mut c,
+            &finder::Finder {
+                query: "audio".into(),
+                offset: 0,
+            },
+        );
         c.p.save_png(format!("{root}/Settings-{name}.png")).unwrap();
         set_light(false);
     }
+}
+
+#[path = "desktop/toolbar/strip.rs"]
+mod strip;
+
+fn preview_hover(phone: &mut Canvas) {
+    let bar = strip::Layout::at(0, 0, phone.p.width() as i32, phone.s);
+    let mut layer = Canvas::new(
+        (bar.width * bar.scale).round() as u32,
+        (strip::HEIGHT * bar.scale).round() as u32,
+        bar.scale,
+    );
+    layer.p.fill(tiny_skia::Color::TRANSPARENT);
+    bar.paint(
+        &mut layer,
+        strip::Status {
+            pin: false,
+            study: false,
+            view_only: false,
+            recording: false,
+            waiting: false,
+        },
+        None,
+    );
+    phone.p.draw_pixmap(
+        bar.x,
+        bar.y,
+        layer.p.as_ref(),
+        &tiny_skia::PixmapPaint::default(),
+        tiny_skia::Transform::identity(),
+        None,
+    );
 }

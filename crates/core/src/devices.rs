@@ -190,19 +190,30 @@ pub struct DeviceList {
 /// Every device usbmuxd lists, with what lockdown says about it, and every device paired over
 /// Wi-Fi that answers on the network (PITFALLS #50).
 pub async fn list_devices() -> Result<DeviceList> {
-    discover(false).await
+    discover(false, |_| {}).await
 }
 
 /// The viewer can show a saved phone that hasn't answered yet. An empty transport
 /// list explicitly means offline. Other callers still receive reachable devices only.
 pub async fn viewer_devices() -> Result<DeviceList> {
-    discover(true).await
+    viewer_devices_with_cache(|_| {}).await
+}
+
+/// Publish the local inventory before either network probe starts. Only
+/// metadata leaves the device layer. The caller can keep showing the list
+/// while probing and even if the rest of the operation is cancelled.
+pub async fn viewer_devices_with_cache(cached: impl FnOnce(DeviceList)) -> Result<DeviceList> {
+    discover(true, cached).await
 }
 
 /// After explicit setup, check the next step for the selected phone. Ordinary
 /// refreshes never open a tunnel. Keep the saved row even if this check stalls.
 pub async fn viewer_devices_after_setup(udid: &str) -> Result<DeviceList> {
-    let mut list = viewer_devices().await?;
+    viewer_devices_after_setup_with_cache(udid, |_| {}).await
+}
+
+pub async fn viewer_devices_after_setup_with_cache(udid: &str, cached: impl FnOnce(DeviceList)) -> Result<DeviceList> {
+    let mut list = viewer_devices_with_cache(cached).await?;
     // USB devices have already been probed by list_mux_devices.
     if list.wifi_saved.iter().any(|id| id == udid)
         && let Some(phone) = list.devices.iter_mut().find(|d| d.udid == udid)
@@ -242,8 +253,26 @@ fn add_saved(list: &mut Vec<DeviceInfo>, saved: impl Iterator<Item = DeviceInfo>
     }
 }
 
-async fn discover(viewer: bool) -> Result<DeviceList> {
+fn cached_inventory(stored: &[crate::remote::Pairing], wifi_unreadable: bool) -> DeviceList {
+    let devices = stored.iter().map(|p| {
+        let mut phone = remote_metadata(p.udid.clone(), p.about.clone());
+        phone.transports.clear();
+        phone
+    }).collect();
+    DeviceList {
+        devices,
+        wifi_saved: stored.iter().map(|p| p.udid.clone()).collect(),
+        wifi_unreadable,
+        usbmuxd_missing: None,
+        discovery: Discovery::default(),
+    }
+}
+
+async fn discover(viewer: bool, cached: impl FnOnce(DeviceList)) -> Result<DeviceList> {
     let (stored, wifi_unreadable) = crate::remote::pairings();
+    if viewer && (!stored.is_empty() || wifi_unreadable) {
+        cached(cached_inventory(&stored, wifi_unreadable));
+    }
     // The network search runs while usbmuxd and lockdown are asked, and only when there is a
     // pairing it could find.
     let adverts = async {
@@ -308,9 +337,12 @@ async fn discover(viewer: bool) -> Result<DeviceList> {
 /// A device reached only through our Wi-Fi pairing, described from what it said when we last
 /// connected (its tunnel isn't opened just to list it).
 pub(crate) fn remote_info(p: crate::remote::Pairing) -> DeviceInfo {
-    let a = p.about;
+    remote_metadata(p.udid, p.about)
+}
+
+fn remote_metadata(udid: String, a: crate::remote::About) -> DeviceInfo {
     DeviceInfo {
-        udid: p.udid,
+        udid,
         transports: vec![Transport::Wifi],
         name: a.name,
         model_name: a.product_type.as_deref().and_then(crate::models::marketing_name).map(str::to_owned),
@@ -402,6 +434,21 @@ mod tests {
             unsupported: None,
             error: None,
         }
+    }
+
+    #[test]
+    fn early_inventory_includes_all_saved_phones_without_claiming_reachability() {
+        let phones = ["first", "second"].map(|name| crate::remote::Pairing {
+            udid: name.into(),
+            file: idevice::remote_pairing::RpPairingFile::generate("offline-test"),
+            about: crate::remote::About { name: Some(name.into()), ..Default::default() },
+        });
+        let preview = cached_inventory(&phones, true);
+        assert!(preview.wifi_unreadable);
+        assert_eq!(preview.wifi_saved, ["first", "second"]);
+        assert_eq!(preview.devices.len(), 2);
+        assert!(preview.devices.iter().all(|p| p.transports.is_empty()));
+        assert_eq!(preview.devices[1].name.as_deref(), Some("second"));
     }
 
     #[tokio::test]

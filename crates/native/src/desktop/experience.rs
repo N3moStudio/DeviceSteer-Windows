@@ -91,7 +91,9 @@ impl App {
         let need = self.ui.live()
             && !self.minimized
             && !self.covered()
-            && (self.ui.quality.is_some() || (self.prefs.audio && !self.ui.floating));
+            && (self.ui.quality.is_some()
+                || self.ui.reply_ms.is_some()
+                || (self.prefs.audio && !self.ui.floating));
         if self.status_timer == need {
             return;
         }
@@ -109,13 +111,23 @@ impl App {
             && self
                 .last_quality
                 .is_none_or(|t| t.elapsed() >= Duration::from_secs(6));
+        let reply_stale = self.ui.reply_ms.is_some()
+            && self
+                .last_reply
+                .is_none_or(|t| t.elapsed() >= Duration::from_secs(6));
+        if reply_stale {
+            self.ui.reply_ms = None;
+            panel::refresh_page(crate::settings::Page::Connection);
+        }
         if stale {
             self.ui.quality = None;
             self.ui.local_delay = None;
             panel::refresh_page(crate::settings::Page::Connection);
         }
         if !self.ui.floating
-            && (stale || (self.prefs.audio && self.ui.output_status != bluetooth::summary(self)))
+            && (reply_stale
+                || stale
+                || (self.prefs.audio && self.ui.output_status != bluetooth::summary(self)))
         {
             self.redraw();
         }

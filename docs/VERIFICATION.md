@@ -1,6 +1,12 @@
-# Preview 20 verification
+# Preview 21 verification
 
 Local testing used Linux x86-64, a Windows x64 build under Wine, and Windows cross-compilers. No physical iPhone or Windows laptop was attached. See [GitHub Actions](https://github.com/N3moStudio/DeviceSteer-Windows/actions) for the native Windows jobs for each commit.
+
+## Preview 21 checks
+
+The compact renderer checks the primary button with a saved phone both online and offline, along with code retries, identity failures, timer expiry and the offline controls. Windows event tests exercise cancellation before and after the saved-device notification, a second selected phone, an inactive viewer, startup cancellation and one-shot return. Meter tests check smoothing and update frequency. The local mDNS test runs separately and uses synthetic services.
+
+To validate on hardware, upgrade under the same Windows account and use a saved phone. Start the viewer with the phone offline, choose **Connect when nearby**, then wake the iPhone on home Wi-Fi. Verify the selected phone opens once with no recording. Repeat with **Cancel auto-connect** and confirm the viewer stays idle. On a phone that needs pairing, check the countdown, approve pairing and cancel during the post-save check. Confirm the new phone remains in the list. During playback compare the live strip to **Settings → Connection**. Keep pairing codes and phone identifiers out of reports.
 
 ## Preview 20 checks
 

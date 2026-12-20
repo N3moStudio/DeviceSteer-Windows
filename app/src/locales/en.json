@@ -23,7 +23,7 @@
   "p10.unreadable": "Wi-Fi record unreadable",
   "p10.recover": "Try Refresh first. If the saved pairing still can’t be read, pair this iPhone again once.",
   "p10.wake": "Unlock your iPhone on the same Wi-Fi. If you forgot this PC on the phone, choose Pair over Wi-Fi for a new code.",
-  "p10.wait": "Looking for your saved iPhone for up to 3 minutes. If you forgot this PC on the phone, cancel and choose Pair over Wi-Fi.",
+  "p10.wait": "Searching for up to 3 minutes. If your iPhone stays offline, DeviceSteer can keep watching for it. Cancel to stop.",
   "p10.updates": "Updates",
   "p10.check": "Check for updates",
   "p10.auto": "Check GitHub on startup",

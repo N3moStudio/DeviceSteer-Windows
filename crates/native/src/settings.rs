@@ -482,7 +482,7 @@ impl Panel<'_> {
                 for (i, (name, hint, on, id)) in [
                     (
                         "Open last iPhone on startup",
-                        "Start with your last verified phone. No auto-recording.",
+                        "Wait for the last phone while the viewer is in front.",
                         p.launch,
                         Launch,
                     ),
@@ -1730,6 +1730,7 @@ impl Panel<'_> {
                     let vals = [
                         ("Video", q.map(|q| format!("{:.0} fps", q.fps))),
                         ("Lost packets", q.map(|q| q.lost.to_string())),
+                        ("Reply", u.reply_ms.map(|ms| format!("{ms} ms"))),
                         (
                             "Jitter",
                             q.and_then(|q| q.jitter_ms).map(|v| format!("{v:.1} ms")),
@@ -1742,8 +1743,8 @@ impl Panel<'_> {
                         ),
                     ];
                     for (i, (title, value)) in vals.into_iter().enumerate() {
-                        let x = 76. + 96. * i as f32;
-                        c.center(x, 201., title, 12., DIM, false);
+                        let x = 68. + 80. * i as f32;
+                        c.center(x, 201., title, 11., DIM, false);
                         c.center(
                             x,
                             233.,
@@ -1833,7 +1834,7 @@ impl Panel<'_> {
                     button(c, b, title, id == Refresh, target(b, id));
                 }
                 if u.live() {
-                    "Local p95 measures PC delay. Skips include frame rate limits."
+                    "Reply includes iPhone processing. Local p95 measures PC delay."
                 } else {
                     "Refreshing leaves saved Wi-Fi pairings in place."
                 }

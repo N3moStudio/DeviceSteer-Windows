@@ -89,6 +89,8 @@ pub enum ConnectionDiagnostic {
     PairingNoReply,
     PairingIncomplete,
     PairingFailed,
+    PairingApprovalTimeout,
+    PairingCodeUnverified,
     PairingCodeInterrupted,
     PairingCodeExpired,
     PairingRejected,
@@ -190,7 +192,7 @@ impl ConnectionDiagnostic {
             ),
             WifiUnanswered => (
                 "Saved iPhone didn’t reply",
-                "Wake and unlock it on the same Wi-Fi, then refresh. Guest networks may isolate devices.",
+                "Wake and unlock it on the same Wi-Fi. Guest networks may isolate devices. Your pairing is still saved.",
             ),
             NoPairing => (
                 "No saved Wi-Fi pairing",
@@ -220,9 +222,17 @@ impl ConnectionDiagnostic {
                 "Pairing stopped before the code",
                 "Keep the iPhone unlocked. Try again and select DeviceSteer in Developer Mode.",
             ),
+            PairingApprovalTimeout => (
+                "Timed out before the code",
+                "The iPhone connected but setup timed out. Unlock it, try again and approve pairing on the phone.",
+            ),
+            PairingCodeUnverified => (
+                "Couldn’t verify the pairing code",
+                "Try again. Enter the new six digits from this PC only when the iPhone asks for the DeviceSteer code.",
+            ),
             PairingCodeInterrupted => (
                 "Pairing interrupted at code step",
-                "Dismiss the prompt on your iPhone. Try again, select DeviceSteer and use the new code.",
+                "The iPhone connected but verification stopped. Dismiss its prompt, try again and use the new code.",
             ),
             PairingCodeExpired => (
                 "Pairing code expired",
@@ -230,7 +240,7 @@ impl ConnectionDiagnostic {
             ),
             PairingRejected => (
                 "iPhone rejected pairing",
-                "Unlock the iPhone and retry. Pair again only if the iPhone keeps rejecting this computer.",
+                "Unlock your iPhone and retry the saved connection. Pair again only if you forgot this PC or the rejection continues.",
             ),
             IdentityMismatch => (
                 "Couldn’t verify iPhone",

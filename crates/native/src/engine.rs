@@ -26,9 +26,11 @@ pub type Notify = Arc<dyn Fn(Event) + Send + Sync>;
 pub enum Event {
     Located(std::net::Ipv4Addr, Box<ds::DeviceInfo>),
     Found(ds::DeviceList, Option<String>),
-    Paired,
+    Cached(Box<ds::DeviceList>, Option<String>),
+    PairDeadline(Instant),
+    ReplyTime(u16),
     WaitingWifi,
-    Nearby(String),
+    Nearby(String, Option<Box<ds::WifiAnswer>>),
     Offline(String, ds::ConnectionDiagnostic),
     Restart,
     Paused(bool),
@@ -82,7 +84,12 @@ pub enum Job {
     Pair,
     Setup(String, SetupStep),
     Direct(std::net::Ipv4Addr),
-    Watch(String, Preferences, Option<std::net::Ipv4Addr>),
+    Watch(
+        String,
+        Preferences,
+        Option<std::net::Ipv4Addr>,
+        Option<Box<ds::WifiAnswer>>,
+    ),
 }
 /// A cancellable DNS-SD watch while the saved phone card is visible.
 /// Retry at widening intervals so Windows can re-resolve a sleeping device.
@@ -105,8 +112,10 @@ pub fn listen(udid: String, notify: Notify) -> Option<oneshot::Sender<()>> {
                         _ = &mut cancel => return,
                         nearby = watch_wifi(windows, |wait| ds::wifi_answer(&udid,wait)) => {
                             match nearby {
-                                Ok(_) => {
-                                    notify(Event::Nearby(udid.clone()));
+                                Ok(answer) => {
+                                    // Consume the first matching response once. The session
+                                    // rechecks the pairing and identity before any media.
+                                    notify(Event::Nearby(udid.clone(), Some(Box::new(answer))));
                                     return;
                                 }
                                 Err(reason) if requires_action(reason) => return,
@@ -136,6 +145,8 @@ fn requires_action(reason: ds::ConnectionDiagnostic) -> bool {
             | D::PairingIncomplete
             | D::PairingRejected
             | D::PairingFailed
+            | D::PairingApprovalTimeout
+            | D::PairingCodeUnverified
             | D::PairingCodeInterrupted
             | D::PairingCodeExpired
             | D::PairingNoReply
@@ -318,6 +329,32 @@ impl Retries {
     }
 }
 
+// Three valid samples reject isolated scheduling spikes. At most one UI
+// update per three existing display polls after the first reading.
+#[derive(Default)]
+struct ReplyWindow {
+    samples: [u16; 3],
+    next: usize,
+    started: bool,
+}
+impl ReplyWindow {
+    fn push(&mut self, elapsed: Duration) -> Option<u16> {
+        let ms = elapsed.as_millis().clamp(1, u16::MAX as u128) as u16;
+        self.samples[self.next] = ms;
+        self.next = (self.next + 1) % self.samples.len();
+        if !self.started {
+            self.started = true;
+            return Some(ms);
+        }
+        if self.next != 0 {
+            return None;
+        }
+        let mut values = self.samples;
+        values.sort_unstable();
+        Some(values[1])
+    }
+}
+
 #[derive(Default)]
 struct PlaybackState {
     epoch: usize,
@@ -446,12 +483,12 @@ async fn run(
     rx: mpsc::Receiver<(usize, usize, Input)>,
     mut cancel: oneshot::Receiver<()>,
 ) -> Result<()> {
-    if let Job::Watch(id, mut options, address) = job {
+    if let Job::Watch(id, mut options, address, discovered) = job {
         let mut rx = rx;
         let mut state = PlaybackState::default();
         let mut retries = Retries::default();
         let mut waited_for_wifi = false;
-        let mut returning = None;
+        let mut returning = discovered.map(|reply| *reply);
         let mut resume: Option<Resume> = None;
         let mut restart_recording = None;
         loop {
@@ -624,19 +661,31 @@ async fn run(
     let wait = Duration::from_secs(600);
     let work = async {
         match job {
-            Job::List => {}
+            Job::List => {
+                let devices = ds::viewer_devices_with_cache(|list| {
+                    notify(Event::Cached(Box::new(list), None));
+                })
+                .await?;
+                notify(Event::Found(devices, None));
+                Ok(())
+            }
             Job::Direct(ip) => {
                 let dev = Session::identify_at(ip).await?;
                 notify(Event::Located(ip, Box::new(dev)));
-                return Ok(());
+                Ok(())
             }
             Job::Pair => {
                 use setup::PairEvent;
-                let id = setup::pair_wifi_events(Duration::from_secs(180), |event| {
+                let wait = Duration::from_secs(180);
+                let id = setup::pair_wifi_events(wait, |event| {
                     let status = match event {
                         PairEvent::Advertising => "PC announced · Waiting for iPhone",
                         PairEvent::NoAnnouncement => "No announcement yet · Check Wi-Fi",
-                        PairEvent::Connected => "Device connected · Check your iPhone",
+                        PairEvent::Connected => {
+                            // The setup timeout starts at accept, before the PIN callback.
+                            notify(Event::PairDeadline(Instant::now() + wait));
+                            "Connected · Approve pairing on iPhone"
+                        }
                         PairEvent::Code(pin) => {
                             return notify(Event::Progress(String::new(), Some(pin)));
                         }
@@ -644,10 +693,12 @@ async fn run(
                     notify(Event::Progress(status.into(), None));
                 })
                 .await?;
-                notify(Event::Paired);
-                let devices = ds::viewer_devices_after_setup(&id).await?;
+                let devices = ds::viewer_devices_after_setup_with_cache(&id, |list| {
+                    notify(Event::Cached(Box::new(list), Some(id.clone())));
+                })
+                .await?;
                 notify(Event::Found(devices, Some(id)));
-                return Ok(());
+                Ok(())
             }
             Job::Setup(id, step) => {
                 let u = Some(id.as_str());
@@ -660,12 +711,10 @@ async fn run(
                 };
                 let devices = ds::viewer_devices_after_setup(&id).await?;
                 notify(Event::Found(devices, Some(id)));
-                return Ok(());
+                Ok(())
             }
             Job::Watch(..) => unreachable!(),
         }
-        notify(Event::Found(ds::viewer_devices().await?, None));
-        Ok(())
     };
     tokio::select! {_=&mut cancel=>Ok(()),r=work=>r}
 }
@@ -1151,18 +1200,23 @@ async fn watch(
     let (tx, mut turns) = mpsc::channel(1);
     let mut size = display.size();
     let mut previous = display;
+    let reply_notify = notify.clone();
     let _poll = Abort(tokio::task::spawn_local(async move {
+        let mut replies = ReplyWindow::default();
         loop {
             tokio::time::sleep(Duration::from_millis(900)).await;
-            match poller.ask().await {
-                Ok(d) if d != previous => {
-                    previous = d.clone();
-                    if tx.send(d).await.is_err() {
-                        break;
-                    }
+            let Ok((d, elapsed)) = poller.ask_timed().await else {
+                break;
+            };
+            // Reuse the existing rotation query. No ping traffic or polling thread.
+            if let Some(ms) = replies.push(elapsed) {
+                reply_notify(Event::ReplyTime(ms));
+            }
+            if d != previous {
+                previous = d.clone();
+                if tx.send(d).await.is_err() {
+                    break;
                 }
-                Ok(_) => {}
-                Err(_) => break,
             }
         }
     }));
@@ -1422,6 +1476,20 @@ async fn watch(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn reply_display_rejects_spikes_and_limits_update_frequency() {
+        let mut replies = ReplyWindow::default();
+        let readings: Vec<_> = [7, 800, 9, 18, 14, 1200]
+            .into_iter()
+            .filter_map(|ms| replies.push(Duration::from_millis(ms)))
+            .collect();
+        assert_eq!(readings, [7, 9, 18]);
+        assert_eq!(
+            ReplyWindow::default().push(Duration::from_micros(50)),
+            Some(1)
+        );
+    }
 
     #[test]
     fn cold_launch_demands_an_exact_in_tunnel_match_without_logging_ids() {

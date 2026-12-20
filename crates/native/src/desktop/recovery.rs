@@ -68,6 +68,8 @@ fn label(value: &str) -> Option<&'static str> {
             PairingNoReply,
             PairingIncomplete,
             PairingFailed,
+            PairingApprovalTimeout,
+            PairingCodeUnverified,
             PairingCodeInterrupted,
             PairingCodeExpired,
             PairingRejected,
@@ -460,7 +462,7 @@ pub(super) fn offer(hwnd: HWND) {
             let mut prefs = a.preferences();
             prefs.auto = false;
             a.recovery.restoring = pending;
-            a.begin(Job::Watch(id, prefs, None));
+            a.begin(Job::Watch(id, prefs, None, None));
         }
     });
 }

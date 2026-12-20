@@ -149,6 +149,9 @@ pub fn run() {
         "pair",
         "pair-wait",
         "pair-interrupted",
+        "retry-saved",
+        "cached",
+        "returning",
         "compact",
         "more",
         "custom",
@@ -181,6 +184,22 @@ pub fn run() {
                 ui.wifi_unreadable = true;
                 (365, 595)
             }
+            "retry-saved" | "cached" | "returning" => {
+                ui.devices[0].udid = "example".into();
+                ui.wifi_saved = vec!["example".into()];
+                if kind == "retry-saved" {
+                    ui.mode = Mode::Error;
+                    ui.last_failure = Some(devicesteer_core::ConnectionDiagnostic::PairingRejected);
+                } else {
+                    ui.devices[0].transports.clear();
+                    if kind == "cached" {
+                        ui.mode = Mode::List;
+                    } else {
+                        ui.return_to = Some("example".into());
+                    }
+                }
+                (365, 595)
+            }
             "pair-interrupted" => {
                 ui.mode = Mode::Error;
                 ui.devices.clear();
@@ -199,6 +218,8 @@ pub fn run() {
                 ui.mode = Mode::Pair;
                 ui.devices.clear();
                 ui.pin = "381704".to_owned();
+                ui.pin_until =
+                    Some(std::time::Instant::now() + std::time::Duration::from_secs(122));
                 (378, 792)
             }
             "ready" => (378, 792),
@@ -213,6 +234,8 @@ pub fn run() {
                 (378, 792)
             }
             "offline" => {
+                ui.devices[0].udid = "example".into();
+                ui.wifi_saved = vec!["example".into()];
                 ui.devices[0].transports.clear();
                 (378, 792)
             }
@@ -234,6 +257,7 @@ pub fn run() {
                 }
                 ui.live_codec = Some("HEVC · D3D11");
                 ui.output_status = "Receiver open";
+                ui.reply_ms = Some(14);
                 ui.quality = Some(devicesteer_core::StreamQuality {
                     fps: 60.,
                     lost: 0,
@@ -346,6 +370,7 @@ fn settings_panels(root: &str) {
             ui.connected = Some(Transport::Wifi);
             ui.live_codec = Some("HEVC · D3D11 VP");
             ui.local_delay = Some(8);
+            ui.reply_ms = Some(14);
             ui.skipped = 12;
             prefs.record_audio = true;
             ui.quality = Some(devicesteer_core::StreamQuality {

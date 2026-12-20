@@ -1,34 +1,48 @@
-# DeviceSteer Native · Preview 20 · Windows 11 ARM64 and x64
+# DeviceSteer Native · Preview 21 · Windows 11 ARM64 and x64
 
 ## Install or update
 
 Close all copies of DeviceSteer. Choose one package. The viewer can reuse your existing DeviceSteer Wi-Fi pairing on the same Windows account.
 
-- **ARM64 setup for Windows on Arm** — Run `DeviceSteer-Preview20-Setup-ARM64.exe`, then open DeviceSteer from Start.
-- **x64 setup for Intel and AMD** — Run `DeviceSteer-Preview20-Setup-x64.exe`.
+- **ARM64 setup for Windows on Arm** — Run `DeviceSteer-Preview21-Setup-ARM64.exe`, then open DeviceSteer from Start.
+- **x64 setup for Intel and AMD** — Run `DeviceSteer-Preview21-Setup-x64.exe`.
 
   Both installers update the app for your Windows account in
   `%LOCALAPPDATA%\Programs\DeviceSteer`. For future updates, close the app and run the new Setup.
-- **Portable ZIP** — Use Extract All on `DeviceSteer-Preview20-ARM64.zip` in a new folder on ARM64.
-  Use `DeviceSteer-Preview20-x64.zip` on an Intel or AMD PC.
+- **Portable ZIP** — Use Extract All on `DeviceSteer-Preview21-ARM64.zip` in a new folder on ARM64.
+  Use `DeviceSteer-Preview21-x64.zip` on an Intel or AMD PC.
   Run `devicesteer-native.exe` with its matching `DeviceSteerHEVC.dll` beside it.
 
-Check that the title says Preview 20. This prototype is unsigned. Keep Windows protections enabled.
+Check that the title says Preview 21. This prototype is unsigned. Keep Windows protections enabled.
 
 **Settings → Quick → Updates** checks GitHub for a newer public release with the matching
 Windows installer. **Check for updates on startup** is off by default. The automatic prompt
 waits for the idle viewer. Choose **Get installer** and confirm the download. DeviceSteer checks the GitHub SHA-256 digest, size and installer metadata, then saves the file in `Downloads\DeviceSteer`. Close DeviceSteer and run Setup yourself. Downloads never run automatically.
 Source commits, draft releases and prereleases do not trigger notifications.
 
-## What's new in Preview 20
+## What's new in Preview 21
 
-DeviceSteer now keeps the PC visible during passcode entry, code verification and saving. The pairing screen explains how to retry after an interruption.
+Saved phones appear while discovery runs. You can retry verification, wait for a phone to come back, see time left for a new pairing and check live reply time.
+
+## Reconnect a saved iPhone
+
+On startup, DeviceSteer reads the saved phones in the current Windows account before it searches over USB and Wi-Fi. A saved phone can appear before it is reachable. With multiple phones, use the device selector or **Manage pairings → Next phone** to choose one.
+
+- Choose **Reconnect** for a saved iPhone. If verification fails, unlock it and use **Retry connection**. This keeps the same phone and pairing. **Refresh** updates the list. **Pair over Wi-Fi** starts a new pairing if the iPhone forgot the computer or keeps rejecting it.
+- On an offline phone, choose **Connect when nearby** for one automatic attempt. After a requested connection times out waiting for discovery, the viewer can also return to this watch. Keep DeviceSteer open and in front. Choose **Cancel auto-connect** to disarm it, or select another phone. The watch never creates a new pairing. It checks the selected phone’s identity and skips automatic recording.
+- To use the last phone after restarting DeviceSteer, enable **Settings → Quick → Customize → Open last iPhone on startup**. The initial ten-second search can continue as a watch on that saved phone’s offline card. A manual address is excluded. Nothing starts at Windows sign-in.
+- Both devices must be reachable on the same local network for this discovery method. The watch follows the saved phone’s identity across networks. It is independent of the Wi-Fi network name. School or guest networks can block local discovery.
+- During a new pairing, the timer counts down the PC’s three-minute setup window starting when the phone connects. The phone can end its prompt sooner. DeviceSteer distinguishes a timeout before the code, an interrupted connection, a code it could not verify and an expired attempt. After **Wi-Fi pairing saved**, cancelling the remaining check leaves the new pairing in place.
+
+## Read the live connection indicator
+
+Click the reply time and lost packet count or open **Settings → Connection**. **Reply** measures the round trip of an existing display request, including iPhone processing. After the first reading, the app uses the median of three successful requests. **Lost packets** counts missing video packet sequence numbers in the recent window, including possible local receive overruns. **Local p95** measures processing on the PC. None of these measures total touch-to-display delay. A dash means no fresh reading. A still screen can have a reply time without fresh video statistics.
 
 ## If your iPhone says Connection Interrupted
 
 If the PC shows a six-digit code, the phone has already reached DeviceSteer. Dismiss the message on the iPhone and click **Cancel** on the PC if the code is still visible. Leave your saved pairings and network settings alone.
 
-1. Close older copies of DeviceSteer and open Preview 20. Keep both devices on the same trusted Wi-Fi.
+1. Close older copies of DeviceSteer and open Preview 21. Keep both devices on the same trusted Wi-Fi.
 2. Choose **Pair over Wi-Fi** on the PC, or **Try Again** on the pairing error screen. On the iPhone, open **Settings → Privacy & Security → Developer Mode → Other Devices**, select **DeviceSteer** and tap **Pair**.
 3. Enter your iPhone passcode only on the iPhone. Wait for the separate pairing prompt there, then enter the new six digits shown on the PC. A previous code will no longer work.
 4. If interrupted again, note the Windows error title or whether the PC still displays the code. Keep both codes private. Once pairing succeeds, use **Reconnect** for later sessions.
@@ -77,7 +91,7 @@ The three-page tour opens the first time you use this version. Choose **Skip tou
 
 ### Reconnect and switch cables
 
-- **Open last iPhone on startup** allows up to ten seconds for the last phone you viewed to appear. Switching away or starting another action cancels the wait. View that phone once and exit normally to remember it. A missing, locked or unprepared phone may require manual action. Automatic launch skips record-on-connection. No new pairing is created and the app does not launch at Windows sign-in.
+- **Open last iPhone on startup** starts with a ten-second foreground search. A saved offline phone can continue waiting on its card until you choose **Cancel auto-connect**. View that phone once and exit normally to remember it. A missing, locked or unprepared phone may require manual action. Automatic launch skips record-on-connection. No new pairing is created and the app does not launch at Windows sign-in.
 - With viewing stopped, enable **Prefer a connected USB cable** to prioritize a trusted cable over Wi-Fi and enable recovery. It overrides **Prefer Wi-Fi** and **Switch on disconnect** until turned off. Connect the cable during an idle Wi-Fi session to switch. Expect a short interruption. The viewer avoids voluntary switches during recording, clipboard activity, dimming, lock or active input. Unplugging can still interrupt those activities. A return to Wi-Fi requires a separate saved wireless pairing and a reachable iPhone. Restart recording and sync after recovery.
 - Manually entered network addresses are excluded from both features. Use only trusted local networks.
 
@@ -127,11 +141,10 @@ the saved record. Keep the local pairing folder private.
 
 - **Offline** means the viewer has a saved phone. Wake it on the same Wi-Fi. The viewer keeps
   listening for that phone while the offline card is visible. **Refresh** only refreshes the list.
-  Passive discovery never starts viewing. A network that isolates clients can prevent discovery.
+  The card only opens a returning phone when auto-connect is armed. A network that isolates clients can prevent discovery.
 - **Reconnect** waits up to three minutes for a missing Wi-Fi advertisement after the initial
   lookup. The viewer uses the matching reply directly and verifies the current pairing.
-  Choose Cancel or press Escape to stop waiting. Minimizing pauses discovery and cancels
-  this wait. A live session has separate minimize settings.
+  Choose **Cancel** to stop the three-minute wait. A timeout can leave **Cancel auto-connect** on the offline card. Minimizing pauses discovery and cancels the initial wait. A live session has separate minimize settings.
 - **Wi-Fi record unreadable** means a saved record could not be loaded. Confirm the Windows
   account, then try Refresh. If the record is gone, still unreadable, or the unlocked iPhone
   repeatedly rejects the computer, pair that phone once more. A timeout alone is no reason
@@ -450,5 +463,5 @@ Settings are in `%LOCALAPPDATA%\local.devicesteer.viewer\preview-settings.json`.
 folder private because it also holds pairing data. Uninstalling via Windows Settings →
 Apps → Installed apps leaves settings, pairings and captures in place.
 
-See `DeviceSteer-Preview20-Source.zip` for source and build scripts and `Licenses\FFmpeg.txt`
+See `DeviceSteer-Preview21-Source.zip` for source and build scripts and `Licenses\FFmpeg.txt`
 for library licensing and rebuild instructions.

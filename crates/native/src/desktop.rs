@@ -70,6 +70,7 @@ const UPDATE_READY: u32 = WM_APP + 33;
 const OFFER_UPDATE: u32 = WM_APP + 38;
 const APP_FOCUS: u32 = WM_APP + 39;
 const STATUS_TIMER: usize = 8;
+const PAIR_TIMER: usize = 9;
 type ReleaseCheck = std::result::Result<Option<crate::updates::Release>, ()>;
 const BT_READY: u32 = WM_APP + 32;
 const STATS_TIMER: usize = 2;
@@ -122,6 +123,7 @@ struct App {
     inactive: bool,
     status_timer: bool,
     last_quality: Option<Instant>,
+    last_reply: Option<Instant>,
     turned: Rotated,
     layer: Option<Layer>,
     display: Option<Display>,
@@ -201,6 +203,7 @@ impl App {
             inactive: false,
             status_timer: false,
             last_quality: None,
+            last_reply: None,
             turned: Rotated::default(),
             layer: None,
             display: None,
@@ -678,10 +681,18 @@ impl App {
             }
         }
     }
+    fn clear_code(&mut self) {
+        self.ui.pin.clear();
+        self.ui.pin_until = None;
+        unsafe {
+            let _ = KillTimer(Some(self.hwnd), PAIR_TIMER);
+        }
+    }
     fn begin(&mut self, mut job: Job) {
         if self.worker.is_some() || self.exiting {
             return;
         }
+        self.ui.return_to = None;
         self.prepare_connection(&mut job);
         if let Job::Watch(id, ..) = &job {
             floating::select_phone(self.hwnd, id);
@@ -695,7 +706,7 @@ impl App {
         self.view = View::default();
         self.generation += 1;
         self.ui.detail.clear();
-        self.ui.pin.clear();
+        self.clear_code();
         self.ui.hover = None;
         self.ui.mode = match job {
             Job::List | Job::Direct(_) => Mode::List,
@@ -720,6 +731,8 @@ impl App {
         self.ui.view_only = false;
         self.wake_watch.take();
         self.last_quality = None;
+        self.last_reply = None;
+        self.ui.reply_ms = None;
         self.ui.waiting_wifi = false;
         self.end_trim();
         self.end_animation();
@@ -748,7 +761,8 @@ impl App {
         self.ui.pixels = None;
         self.finger = false;
         self.pressed = None;
-        self.ui.pin.clear();
+        self.clear_code();
+        self.ui.return_to = None;
         self.ui.detail.clear();
         if let Some(job) = self.worker.as_mut() {
             self.ui.mode = Mode::Closing;
@@ -795,10 +809,14 @@ impl App {
             if only_epoch.is_some_and(|n| n != self.epoch) {
                 continue;
             }
-            if id != self.generation || (self.worker.is_none() && !matches!(e, Event::Nearby(_))) {
+            if id != self.generation || (self.worker.is_none() && !matches!(e, Event::Nearby(..))) {
                 continue;
             }
-            if self.ui.mode == Mode::Closing && !matches!(e, Event::Done) {
+            // An accepted pairing is already durable. Even Cancel between the
+            // save and this message must leave it visible in the device list.
+            if self.ui.mode == Mode::Closing
+                && !matches!(e, Event::Done | Event::Cached(_, Some(_)))
+            {
                 continue;
             }
             self.log_connection(&e);
@@ -808,6 +826,8 @@ impl App {
                     panel::refresh_page(crate::settings::Page::Workspace);
                 }
                 Event::Restart => {
+                    self.last_reply = None;
+                    self.ui.reply_ms = None;
                     self.ui.battery = None;
                     // Keep the screen concealed across same-phone reconnects.
                     self.clear_calibration();
@@ -840,8 +860,26 @@ impl App {
                     self.ui.detail = self.lang.t("p4.reconnect").into();
                     self.reset_stats();
                 }
+                Event::ReplyTime(ms) => {
+                    if !self.ui.paused {
+                        self.last_reply = Some(Instant::now());
+                        let changed = self.ui.reply_ms.replace(ms) != Some(ms);
+                        self.sync_status();
+                        if changed {
+                            panel::refresh_page(crate::settings::Page::Connection);
+                            if self.ui.live()
+                                && !self.minimized
+                                && !self.ui.floating
+                                && !self.covered()
+                            {
+                                self.redraw();
+                            }
+                        }
+                    }
+                    continue;
+                }
                 Event::Quality(q) => {
-                    let previous = self.ui.link_health();
+                    let previous = (self.ui.link_health(), self.ui.quality.map(|q| q.lost));
                     self.ui.quality = Some(q);
                     self.last_quality = Some(Instant::now());
                     if let Some(m) = &self.mailbox {
@@ -851,7 +889,7 @@ impl App {
                         }
                     }
                     self.sync_status();
-                    if previous != self.ui.link_health()
+                    if previous != (self.ui.link_health(), Some(q.lost))
                         && !self.minimized
                         && !self.ui.floating
                         && !self.covered()
@@ -862,6 +900,8 @@ impl App {
                     continue;
                 }
                 Event::Paused(paused) => {
+                    self.ui.reply_ms = None;
+                    self.last_reply = None;
                     self.ui.quality = None;
                     self.ui.local_delay = None;
                     self.ui.paused = paused;
@@ -887,8 +927,12 @@ impl App {
                         d.transports.clear();
                     }
                 }
-                Event::Nearby(udid) => {
-                    if self.startup_reply(&udid) {
+                Event::Nearby(udid, answer) => {
+                    if self.waiting_for_last() {
+                        self.startup_reply(&udid, answer);
+                        continue;
+                    }
+                    if self.resume_nearby(&udid, answer) {
                         continue;
                     }
                     if !self.minimized && self.ui.nearby(&udid) {
@@ -1011,10 +1055,30 @@ impl App {
                     self.ui.devices = vec![*d];
                     self.apply_phone_profile();
                 }
-                Event::Paired => {
-                    self.ui.pin.clear();
-                    self.ui.mode = Mode::Starting;
-                    self.ui.detail = self.lang.t("p7.paired").into();
+                Event::PairDeadline(end) => self.ui.pin_until = Some(end),
+                Event::Cached(mut list, selected) => {
+                    if selected.is_some() {
+                        self.clear_code();
+                        if self.ui.mode != Mode::Closing {
+                            self.ui.mode = Mode::Starting;
+                            self.ui.detail = self.lang.t("p7.paired").into();
+                        }
+                    } else if !self.ui.devices.is_empty() {
+                        // A manual refresh keeps its current selection and USB
+                        // information until the complete inventory arrives.
+                        continue;
+                    }
+                    // Do not forget a connected cable if the setup check is cancelled.
+                    if self.ui.private.is_none() {
+                        for phone in &self.ui.devices {
+                            if phone.transports.contains(&devicesteer_core::Transport::Usb) {
+                                list.devices.retain(|d| d.udid != phone.udid);
+                                list.devices.push(phone.clone());
+                            }
+                        }
+                    }
+                    self.ui.found(*list, selected);
+                    self.apply_phone_profile();
                 }
                 Event::Found(list, selected) => {
                     self.ui.found(list, selected);
@@ -1029,6 +1093,11 @@ impl App {
                 Event::Progress(s, pin) => {
                     if let Some(code) = pin {
                         self.ui.pin = code;
+                        if self.ui.mode == Mode::Pair && self.ui.pin_until.is_some() {
+                            unsafe {
+                                SetTimer(Some(self.hwnd), PAIR_TIMER, 1000, None);
+                            }
+                        }
                     }
                     self.ui.detail = s;
                 }
@@ -1203,7 +1272,9 @@ impl App {
                     if self.continue_startup() {
                         continue;
                     }
+                    let resume = self.after_offline();
                     self.stop();
+                    self.ui.return_to = resume;
                     self.ui.mode = if let Some(e) = self.error.take() {
                         self.ui.detail = e;
                         Mode::Error
@@ -1453,7 +1524,16 @@ impl App {
                     self.arm()
                 }
             }
+            OnReturn => {
+                self.ui.return_to = if self.ui.waiting_for_return() {
+                    None
+                } else {
+                    self.ui.device().map(|d| d.udid.clone())
+                };
+                self.watch_saved();
+            }
             Next if self.ui.idle() && !self.ui.devices.is_empty() => {
+                self.ui.return_to = None;
                 self.wake_watch.take();
                 self.ui.last_failure = None;
                 self.ui.selected = (self.ui.selected + 1) % self.ui.devices.len();
@@ -1472,7 +1552,7 @@ impl App {
                     let id = d.udid.clone();
                     self.begin(match d.setup {
                         Some(s) => Job::Setup(id, s),
-                        None => Job::Watch(id, self.preferences(), self.ui.private),
+                        None => Job::Watch(id, self.preferences(), self.ui.private, None),
                     });
                 }
             }
@@ -1909,6 +1989,12 @@ impl App {
             self.ui.quality = None;
             self.ui.local_delay = None;
         }
+        if self
+            .last_reply
+            .is_some_and(|at| at.elapsed() >= Duration::from_secs(6))
+        {
+            self.ui.reply_ms = None;
+        }
         self.ui.output_status = bluetooth::summary(self);
         self.sync_status();
         self.scale = if self.ui.floating {
@@ -2314,6 +2400,11 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> 
                     let _ = KillTimer(Some(hwnd), USB_TIMER);
                     if a.waiting_for_last() {
                         a.retry_startup_list();
+                    } else if a.ui.idle() && a.ui.waiting_for_return() {
+                        // A device-change broadcast may be a network adapter.
+                        // Keep the user's watch armed across the adapter change.
+                        a.wake_watch.take();
+                        a.watch_saved();
                     } else if a.ui.idle() && !a.minimized && a.ui.private.is_none() {
                         a.begin(Job::List);
                     } else if a.check_cable() {
@@ -2323,6 +2414,11 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> 
                 WM_TIMER if wp.0 == connect17::STARTUP_TIMER => a.startup_tick(),
                 WM_TIMER if wp.0 == profiles::TIMER => a.benchmark_tick(),
                 WM_TIMER if wp.0 == STATUS_TIMER => a.status_tick(),
+                WM_TIMER if wp.0 == PAIR_TIMER => {
+                    if a.ui.mode == Mode::Pair && !a.ui.pin.is_empty() && !a.minimized {
+                        a.redraw();
+                    }
+                }
                 WM_TIMER if wp.0 == TRIM_TIMER => a.trim_idle(),
                 WM_TIMER if wp.0 == ANIM_TIMER => a.animate(),
                 WM_TIMER if wp.0 == STATS_TIMER => a.stats(),
@@ -2433,7 +2529,7 @@ pub fn run() -> Result<()> {
         let hwnd = CreateWindowExW(
             WINDOW_EX_STYLE::default(),
             class,
-            w!("DeviceSteer · Preview 20"),
+            w!("DeviceSteer · Preview 21"),
             WS_OVERLAPPEDWINDOW,
             CW_USEDEFAULT,
             CW_USEDEFAULT,
@@ -2600,20 +2696,20 @@ mod tests {
             // An old notification for a deleted pairing is ignored even when
             // the same device is still selected.
             app.tx
-                .send((2, None, Event::Nearby("selected".into())))
+                .send((2, None, Event::Nearby("selected".into(), None)))
                 .unwrap();
             app.events();
             assert!(app.ui.offline() && app.worker.is_none());
             app.ui.wifi_saved.push("selected".into());
             for (generation, id) in [(1, "selected"), (2, "old")] {
                 app.tx
-                    .send((generation, None, Event::Nearby(id.into())))
+                    .send((generation, None, Event::Nearby(id.into(), None)))
                     .unwrap();
             }
             app.events();
             assert!(app.ui.offline());
             app.tx
-                .send((2, None, Event::Nearby("selected".into())))
+                .send((2, None, Event::Nearby("selected".into(), None)))
                 .unwrap();
             app.events();
             assert!(!app.ui.offline() && app.worker.is_none());

@@ -5,6 +5,7 @@ use serde_json::Value;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Action {
     ManagePairings,
+    OnReturn,
     WifiSettings,
     AudioOnly,
     Fullscreen,
@@ -221,6 +222,9 @@ pub struct Ui {
     pub side: bool,
     pub detail: String,
     pub pin: String,
+    pub pin_until: Option<std::time::Instant>,
+    pub return_to: Option<String>,
+    pub reply_ms: Option<u16>,
     pub aspect: f32,
     pub pixels: Option<(u32, u32)>,
     pub hover: Option<Action>,
@@ -342,6 +346,7 @@ impl Ui {
                 self.live() && (self.audio_only || (access && !self.recording && !self.floating))
             }
             ManagePairings | Pair => self.idle(),
+            OnReturn => self.mode == Mode::Idle && self.can_wait(),
             WifiSettings => self.mode == Mode::Pair && self.pin.is_empty(),
             Fullscreen => self.live() && !self.floating,
             Shot | Share | KeyTarget => access,
@@ -396,6 +401,73 @@ impl Ui {
         self.wifi_unreadable = list.wifi_unreadable;
         self.discovery = list.discovery;
         self.last_failure = None;
+    }
+    pub fn can_wait(&self) -> bool {
+        self.private.is_none()
+            && self.paired()
+            && self.offline()
+            && self.device().is_some_and(|d| {
+                !d.udid.is_empty()
+                    && d.setup.is_none()
+                    && d.error.is_none()
+                    && d.unsupported.is_none()
+            })
+    }
+    pub fn waiting_for_return(&self) -> bool {
+        self.can_wait()
+            && self
+                .device()
+                .is_some_and(|d| self.return_to.as_ref() == Some(&d.udid))
+    }
+    pub fn code_remaining(&self, now: std::time::Instant) -> Option<u64> {
+        let ms = self.pin_until?.saturating_duration_since(now).as_millis();
+        Some(ms.div_ceil(1000) as u64)
+    }
+    fn retry_action(&self) -> Action {
+        use devicesteer_core::ConnectionDiagnostic::*;
+        let usable = self
+            .device()
+            .is_some_and(|d| d.setup.is_none() && d.unsupported.is_none() && d.error.is_none());
+        match self.last_failure {
+            Some(
+                PairingUnavailable
+                | PairingNoReply
+                | PairingFailed
+                | PairingApprovalTimeout
+                | PairingCodeUnverified
+                | PairingCodeInterrupted
+                | PairingCodeExpired
+                | PairingIncomplete
+                | PairingWriteFailed,
+            ) => Action::Pair,
+            Some(
+                PairingRejected | WifiInterrupted | WifiHandshakeTimeout | WifiReachTimeout
+                | WifiUnreachable | WifiTunnelFailed | WifiTunnelTimeout | WifiDiscoveryFailed
+                | ConnectionTimedOut | WifiUnanswered,
+            ) if usable && (self.paired() || self.private.is_some()) => Action::View,
+            Some(IdentityMismatch | PairingUnreadable | NoPairing) => Action::Refresh,
+            _ if usable && self.offline() && self.paired() => Action::View,
+            _ => Action::Refresh,
+        }
+    }
+    // Each value has its own lifetime. A quiet display can still answer
+    // queries even when there is no current video packet window.
+    fn link_label(&self, compact: bool) -> String {
+        let (state, _) = self.link_health();
+        if self.paused || self.reply_ms.is_none() && self.quality.is_none() {
+            return state.to_owned();
+        }
+        let time = self
+            .reply_ms
+            .map_or_else(|| "—".into(), |ms| format!("{ms} ms"));
+        let loss = self
+            .quality
+            .map_or_else(|| "—".into(), |q| q.lost.to_string());
+        if !compact && state == "Uneven" {
+            format!("{time} · {loss} lost · Uneven")
+        } else {
+            format!("{time} · {loss} lost")
+        }
     }
     pub fn offline(&self) -> bool {
         self.device().is_some_and(|d| d.transports.is_empty())
@@ -851,7 +923,11 @@ impl Ui {
             c.fit(
                 Box2(start, title_y, text_width, 0.),
                 title,
-                15.,
+                if branded {
+                    (15. * (text_width - 2.) / c.width(title, 15., true)).clamp(11., 15.)
+                } else {
+                    15.
+                },
                 WHITE,
                 true,
             );
@@ -972,13 +1048,14 @@ impl Ui {
         }
         if self.live() {
             let side = self.side;
-            let (health, warning) = self.link_health();
+            let (_, warning) = self.link_health();
+            let health = self.link_label(width < 440.);
             let bar = 32.;
             c.rect(Box2(sw, 62., width, bar), 0., SIDE);
             let small = width < 440.;
             let end = w - if small { 59. } else { 108. };
             let keys = end - if small { 96. } else { 106. };
-            let split = sw + (keys - sw) * 0.45;
+            let split = sw + (keys - sw) * if small { 0.54 } else { 0.5 };
             let type_on_phone = self.keyboard && !self.view_only;
             let (indicator, ink) = if self.view_only {
                 ("View only", 0xffca89)
@@ -997,7 +1074,7 @@ impl Ui {
                     sw,
                     split,
                     Action::LinkPanel,
-                    health,
+                    health.as_str(),
                     if warning { 0xffca89 } else { DIM },
                 ),
                 (split, keys, Action::AudioPanel, sound, DIM),
@@ -1032,7 +1109,9 @@ impl Ui {
                 if action != Action::LinkPanel {
                     c.rect(Box2(x, 70., 1., 16.), 0., LINE);
                 }
-                let left = if action == Action::LinkPanel {
+                let left = if action == Action::LinkPanel && small {
+                    7.
+                } else if action == Action::LinkPanel {
                     for i in 0..3 {
                         let h = 5. + 3. * i as f32;
                         c.rect(
@@ -1081,7 +1160,7 @@ impl Ui {
                     10.
                 };
                 let available = b.2 - left - 4.;
-                let size = (11. * available / c.width(label, 11., true).max(1.)).clamp(10., 11.);
+                let size = (11. * available / c.width(label, 11., true).max(1.)).clamp(9., 11.);
                 c.fit(
                     Box2(x + left, 78., available, 0.),
                     label,
@@ -1398,9 +1477,47 @@ impl Ui {
                     false,
                 );
             } else {
-                c.center(cx, y + 69., t("pair.code"), 23., WHITE, true);
-                c.wrap(Box2(cx, y + 113., max, 70.), t("pair.typeCode"), 14., DIM);
-                for (i, digit) in self.pin.chars().take(6).enumerate() {
+                let left = self.code_remaining(std::time::Instant::now());
+                let expired = left == Some(0);
+                c.center(
+                    cx,
+                    y + 69.,
+                    if expired {
+                        "Pairing time ended"
+                    } else {
+                        t("pair.code")
+                    },
+                    23.,
+                    WHITE,
+                    true,
+                );
+                c.wrap(
+                    Box2(cx, y + 113., max, 70.),
+                    if expired {
+                        "Cancel and choose Pair over Wi-Fi to get a new code."
+                    } else {
+                        t("pair.typeCode")
+                    },
+                    14.,
+                    DIM,
+                );
+                if let Some(seconds) = left {
+                    let text = format!("{}:{:02} left to pair", seconds / 60, seconds % 60);
+                    c.center(
+                        cx,
+                        y + 279.,
+                        &text,
+                        13.,
+                        if seconds <= 30 { 0xffca89 } else { MINT },
+                        true,
+                    );
+                }
+                for (i, digit) in self
+                    .pin
+                    .chars()
+                    .take(if expired { 0 } else { 6 })
+                    .enumerate()
+                {
                     let x = cx + (i as f32 - 2.5) * 49.;
                     c.rect(Box2(x - 21., y + 201., 42., 56.), 10., 0x203634);
                     c.center(x, y + 229., &digit.to_string(), 24., MINT, true);
@@ -1426,8 +1543,8 @@ impl Ui {
             c.center(
                 cx,
                 cy - 35.,
-                model,
-                25_f32.min(25. * max / c.width(model, 25., true).max(1.)),
+                name,
+                25_f32.min(25. * max / c.width(name, 25., true).max(1.)),
                 WHITE,
                 true,
             );
@@ -1444,7 +1561,11 @@ impl Ui {
             );
             c.wrap(
                 Box2(cx, cy + 41., max.min(338.), 69.),
-                t("p10.wake"),
+                if self.waiting_for_return() {
+                    "Waiting for this iPhone. Keep DeviceSteer in front to reconnect automatically."
+                } else {
+                    t("p10.wake")
+                },
                 14.,
                 DIM,
             );
@@ -1456,13 +1577,19 @@ impl Ui {
                 "start",
                 true,
             );
-            let manage = Box2(cx - 104., cy + 176., 208., 32.);
+            let available = self.can_wait();
+            let manage = Box2(
+                if available { cx + 3. } else { cx - 75. },
+                cy + 176.,
+                150.,
+                32.,
+            );
             view.targets.push((manage, Action::ManagePairings));
             c.center(
-                cx,
+                manage.0 + 75.,
                 cy + 192.,
                 "Manage pairings  ›",
-                13.,
+                12.5,
                 if self.hover == Some(Action::ManagePairings) {
                     WHITE
                 } else {
@@ -1470,6 +1597,26 @@ impl Ui {
                 },
                 true,
             );
+            if available {
+                view.targets
+                    .push((Box2(cx - 153., cy + 176., 150., 32.), Action::OnReturn));
+                c.center(
+                    cx - 78.,
+                    cy + 192.,
+                    if self.waiting_for_return() {
+                        "Cancel auto-connect"
+                    } else {
+                        "Connect when nearby"
+                    },
+                    12.5,
+                    if self.hover == Some(Action::OnReturn) {
+                        WHITE
+                    } else {
+                        MINT
+                    },
+                    true,
+                );
+            }
         } else if self.mode == Mode::Idle && d.is_some() && setup.is_none() && unsupported.is_none()
         {
             // Leave a gap between View Screen and the footer, including at 365 × 595.
@@ -1513,36 +1660,25 @@ impl Ui {
                         .map_or(t("info.streamError"), |r| r.title()),
                     self.last_failure
                         .map_or(self.detail.as_str(), |r| r.advice()),
-                    t("common.tryAgain"),
-                    if self.last_failure.is_some_and(|r| {
-                        use devicesteer_core::ConnectionDiagnostic::*;
-                        matches!(
-                            r,
-                            PairingUnavailable
-                                | PairingNoReply
-                                | PairingRejected
-                                | PairingFailed
-                                | PairingCodeInterrupted
-                                | PairingCodeExpired
-                                | PairingIncomplete
-                                | PairingWriteFailed
-                        )
-                    }) {
-                        Action::Pair
-                    } else if saved && unsupported.is_none() {
-                        Action::View
-                    } else {
-                        Action::Refresh
+                    match self.retry_action() {
+                        Action::View => "Retry connection",
+                        Action::Refresh => t("p7.refresh"),
+                        _ => t("common.tryAgain"),
                     },
+                    self.retry_action(),
                 )
             } else if busy {
                 (
                     match self.mode {
                         Mode::Setup => t("setup.heading"),
+                        Mode::List if self.paired() => name,
                         Mode::List => t("p7.looking"),
+                        Mode::Starting if self.waiting_wifi => "Waiting for iPhone",
                         _ => status,
                     },
-                    if self.mode == Mode::List {
+                    if self.mode == Mode::List && self.paired() {
+                        "Wi-Fi pairing saved. Checking whether your iPhone is nearby."
+                    } else if self.mode == Mode::List {
                         t("p7.scanHint")
                     } else if self.waiting_wifi {
                         t("p10.wait")
@@ -1601,7 +1737,11 @@ impl Ui {
                 c.icon(
                     cx,
                     cy - 139.,
-                    if saved || action == Action::Pair {
+                    if saved
+                        || action == Action::Pair
+                        || (self.paired() && !usb)
+                        || self.private.is_some()
+                    {
                         "wifi"
                     } else {
                         "usb"

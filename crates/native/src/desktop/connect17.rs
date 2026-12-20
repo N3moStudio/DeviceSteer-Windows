@@ -70,7 +70,7 @@ impl App {
             && matches!(job, Job::List)
             && self.prefs.launch
             && self.connect17.last.is_some();
-        if let Job::Watch(_, options, address) = job {
+        if let Job::Watch(_, options, address, _) = job {
             // These flags are scoped to the worker. Keep the user's manual
             // recording, transport and reconnect preferences intact.
             options.launch = self.connect17.launching;
@@ -149,14 +149,65 @@ impl App {
             && unsafe { GetForegroundWindow() == self.hwnd }
     }
 
-    fn start_selected(&mut self, selected: usize) {
+    fn start_selected(
+        &mut self,
+        selected: usize,
+        answer: Option<Box<devicesteer_core::WifiAnswer>>,
+    ) {
         self.cancel_startup();
         self.ui.selected = selected;
         self.apply_phone_profile();
         let id = self.ui.devices[selected].udid.clone();
         self.connect17.launching = true;
-        self.begin(Job::Watch(id, self.preferences(), None));
+        self.begin(Job::Watch(id, self.preferences(), None, answer));
         self.connect17.launching = false;
+    }
+
+    // The longer watch is scoped to a requested view, not every saved
+    // device. An automatic attempt gets one try and can never re-arm itself.
+    pub(super) fn after_offline(&self) -> Option<String> {
+        use devicesteer_core::ConnectionDiagnostic as D;
+        if !self.connect17.auto_handshake
+            && !self.exiting
+            && self.error.is_none()
+            && matches!(self.ui.mode, Mode::Starting | Mode::Live)
+            && matches!(
+                self.ui.last_failure,
+                Some(D::WifiUnanswered | D::WifiDiscoveryFailed)
+            )
+            && self.ui.can_wait()
+        {
+            return self.ui.device().map(|d| d.udid.clone());
+        }
+        None
+    }
+
+    fn return_ready(&self, id: &str, foreground: bool) -> bool {
+        foreground
+            && !self.exiting
+            && !self.inactive
+            && !self.minimized
+            && self.worker.is_none()
+            && self.ui.mode == Mode::Idle
+            && self.ui.waiting_for_return()
+            && self.ui.return_to.as_deref() == Some(id)
+    }
+
+    pub(super) fn resume_nearby(
+        &mut self,
+        id: &str,
+        answer: Option<Box<devicesteer_core::WifiAnswer>>,
+    ) -> bool {
+        if !self.ui.waiting_for_return() || self.ui.return_to.as_deref() != Some(id) {
+            return false;
+        }
+        self.wake_watch.take();
+        // An arrival while hidden is only a hint. On focus, watch_saved
+        // rechecks discovery before opening anything.
+        if self.return_ready(id, unsafe { GetForegroundWindow() == self.hwnd }) {
+            self.start_selected(self.ui.selected, answer);
+        }
+        true
     }
 
     pub(super) fn launch_previous(&mut self) -> bool {
@@ -173,7 +224,7 @@ impl App {
             return false;
         }
         if let Some(selected) = selected {
-            self.start_selected(selected);
+            self.start_selected(selected, None);
             return true;
         }
         if !self.may_wait() || unsafe { SetTimer(Some(self.hwnd), STARTUP_TIMER, 1000, None) == 0 }
@@ -242,7 +293,20 @@ impl App {
             && self.ui.mode == Mode::Starting
     }
 
+    fn still_waiting_for_saved(&self) -> bool {
+        self.connect17.wait.is_some_and(|at| at.elapsed() >= WINDOW)
+            && self.foreground()
+            && self.worker.is_none()
+            && self.ui.can_wait()
+            && self.previous_index() == Some(self.ui.selected)
+    }
+
     fn finish_wait(&mut self) {
+        // Only the explicitly enabled last phone may outlive the initial
+        // startup scan. Cancel, Alt-Tab and a different selection disarm it.
+        if self.still_waiting_for_saved() {
+            self.ui.return_to = self.ui.device().map(|d| d.udid.clone());
+        }
         self.cancel_startup();
         self.watch_saved();
         panel::refresh();
@@ -296,7 +360,7 @@ impl App {
             return true;
         }
         if let Some(i) = self.ready_index() {
-            self.start_selected(i);
+            self.start_selected(i, None);
         } else if !self.may_wait() {
             self.finish_wait();
         } else {
@@ -309,7 +373,11 @@ impl App {
         true
     }
 
-    pub(super) fn startup_reply(&mut self, udid: &str) -> bool {
+    pub(super) fn startup_reply(
+        &mut self,
+        udid: &str,
+        answer: Option<Box<devicesteer_core::WifiAnswer>>,
+    ) -> bool {
         if !self.waiting_for_last() {
             return false;
         }
@@ -327,7 +395,7 @@ impl App {
             if self.ui.nearby(udid)
                 && let Some(i) = self.ready_index()
             {
-                self.start_selected(i);
+                self.start_selected(i, answer);
             } else {
                 self.finish_wait();
             }
@@ -381,6 +449,126 @@ mod tests {
             error: None,
         }
     }
+    #[test]
+    fn cancel_after_save_preserves_new_selection_even_if_save_message_was_queued() {
+        for cancel_first in [false, true] {
+            let mut app = startup();
+            app.ui.mode = Mode::Pair;
+            app.ui.pin = "123456".into();
+            app.ui.pin_until = Some(Instant::now() + Duration::from_secs(180));
+            app.minimized = true; // Keep this test offline.
+            app.worker = Some(Worker::inert());
+            let mut new = device("new");
+            new.transports.clear();
+            let cached = devicesteer_core::DeviceList {
+                devices: vec![device("other"), new],
+                wifi_saved: vec!["other".into(), "new".into()],
+                wifi_unreadable: false,
+                usbmuxd_missing: None,
+                discovery: Default::default(),
+            };
+            app.tx
+                .send((
+                    app.generation,
+                    None,
+                    Event::Cached(Box::new(cached), Some("new".into())),
+                ))
+                .unwrap();
+            if !cancel_first {
+                app.events();
+                assert_eq!(app.ui.mode, Mode::Starting);
+                assert!(app.ui.pin.is_empty() && app.ui.pin_until.is_none());
+            }
+            app.activate(Action::Cancel);
+            app.tx.send((app.generation, None, Event::Done)).unwrap();
+            app.events();
+            assert_eq!(app.ui.mode, Mode::Idle);
+            assert_eq!(app.ui.device().unwrap().udid, "new");
+            assert!(app.ui.offline() && app.ui.paired() && app.ui.pin.is_empty());
+            assert!(app.ui.return_to.is_none() && app.worker.is_none());
+        }
+    }
+
+    #[test]
+    fn early_inventory_is_visible_before_discovery_and_after_cancellation() {
+        let mut app = startup();
+        app.worker = Some(Worker::inert());
+        app.ui.devices.clear();
+        app.ui.mode = Mode::List;
+        app.minimized = true;
+        let mut phone = device("wanted");
+        phone.transports.clear();
+        let list = devicesteer_core::DeviceList {
+            devices: vec![phone],
+            wifi_saved: vec!["wanted".into()],
+            wifi_unreadable: false,
+            usbmuxd_missing: None,
+            discovery: Default::default(),
+        };
+        app.tx
+            .send((app.generation, None, Event::Cached(Box::new(list), None)))
+            .unwrap();
+        app.events();
+        assert_eq!(app.ui.mode, Mode::List);
+        assert!(app.ui.paired() && app.ui.offline());
+        app.activate(Action::Cancel);
+        app.tx.send((app.generation, None, Event::Done)).unwrap();
+        app.events();
+        assert!(app.ui.paired() && app.ui.return_to.is_none());
+    }
+
+    #[test]
+    fn return_needs_a_matching_armed_selection_in_the_foreground() {
+        let mut app = startup();
+        app.ui.selected = 1;
+        app.ui.devices[1].transports.clear();
+        app.ui.wifi_saved = vec!["wanted".into()];
+        app.ui.return_to = Some("wanted".into());
+        app.inactive = false;
+        assert!(app.return_ready("wanted", true));
+        assert!(!app.return_ready("wanted", false));
+        assert!(!app.return_ready("other", true));
+        app.ui.devices[1].setup = Some(SetupStep::Trust);
+        assert!(!app.return_ready("wanted", true));
+        app.ui.devices[1].setup = None;
+        app.ui.wifi_saved.clear();
+        assert!(!app.return_ready("wanted", true));
+    }
+
+    #[test]
+    fn only_an_ended_offline_wait_can_arm_an_automatic_return() {
+        use devicesteer_core::ConnectionDiagnostic as D;
+        let mut app = startup();
+        app.ui.selected = 1;
+        app.ui.devices[1].transports.clear();
+        app.ui.wifi_saved = vec!["wanted".into()];
+        app.ui.mode = Mode::Starting;
+        app.ui.last_failure = Some(D::WifiUnanswered);
+        assert_eq!(app.after_offline().as_deref(), Some("wanted"));
+        app.connect17.auto_handshake = true;
+        assert_eq!(app.after_offline(), None);
+        app.connect17.auto_handshake = false;
+        app.ui.last_failure = Some(D::PairingRejected);
+        assert_eq!(app.after_offline(), None);
+        app.ui.last_failure = Some(D::WifiUnanswered);
+        app.ui.mode = Mode::Closing;
+        assert_eq!(app.after_offline(), None);
+        app.ui.mode = Mode::Idle;
+        app.inactive = true;
+        app.ui.return_to = Some("wanted".into());
+        assert!(!app.resume_nearby("other", None));
+        assert!(app.resume_nearby("wanted", None));
+        assert!(app.worker.is_none() && app.ui.offline());
+        app.minimized = true;
+        app.activate(Action::OnReturn);
+        assert!(!app.resume_nearby("wanted", None));
+        assert!(app.ui.return_to.is_none() && app.worker.is_none());
+        app.activate(Action::OnReturn);
+        assert!(app.ui.waiting_for_return());
+        app.activate(Action::Next);
+        assert!(app.ui.return_to.is_none());
+    }
+
     fn startup() -> App {
         let mut app = App::new(HWND_MESSAGE, Preferences::read(&Value::Null), 1.);
         app.prefs.launch = true;
@@ -461,10 +649,10 @@ mod tests {
         app.prefs.cable = true;
         app.prefs.failover = false;
         for launch in [true, false] {
-            let mut job = Job::Watch("wanted".into(), app.preferences(), None);
+            let mut job = Job::Watch("wanted".into(), app.preferences(), None, None);
             app.connect17.launching = launch;
             app.prepare_connection(&mut job);
-            let Job::Watch(_, p, _) = job else {
+            let Job::Watch(_, p, _, _) = job else {
                 unreachable!()
             };
             assert_ne!(p.auto, launch);
@@ -486,12 +674,12 @@ mod tests {
         app.connect17.wait = Some(Instant::now() - WINDOW);
         app.startup_tick();
         assert!(app.ui.idle() && !app.waiting_for_last());
-        assert!(!app.startup_reply("wanted") && app.worker.is_none());
+        assert!(!app.startup_reply("wanted", None) && app.worker.is_none());
         app.ui.mode = Mode::Starting;
         app.connect17.wait = Some(Instant::now());
         app.cancel_startup();
         assert!(app.ui.idle() && !app.waiting_for_last());
-        assert!(!app.startup_reply("wanted") && app.worker.is_none());
+        assert!(!app.startup_reply("wanted", None) && app.worker.is_none());
     }
 
     #[test]

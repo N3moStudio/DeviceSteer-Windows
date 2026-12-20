@@ -607,14 +607,26 @@ pub async fn pair(wait: Duration, events: impl Fn(PairEvent) + Send) -> Result<S
         let result = tokio::time::timeout(wait, setup).await;
         let peer = match result {
             Ok(Ok(peer)) => peer,
-            _ if !issued => return Err(Diagnostic::PairingFailed.into()),
+            Err(_) if !issued => return Err(Diagnostic::PairingApprovalTimeout.into()),
             Err(_) => return Err(Diagnostic::PairingCodeExpired.into()),
-            Ok(Err(_)) => return Err(Diagnostic::PairingCodeInterrupted.into()),
+            Ok(Err(e)) => return Err(pairing_failure(issued, &e).into()),
         };
         let about = About { name: Some(peer.name.clone()), product_type: Some(peer.model.clone()), ..About::default() };
         save_in(&store_dir(), &peer.remotepairing_udid, &file, &about)?;
         Ok(peer.remotepairing_udid)
     }).await
+}
+
+// Keep the step observable without exposing a code, identifier or low-level error.
+fn pairing_failure(issued: bool, error: &idevice::IdeviceError) -> Diagnostic {
+    use idevice::remote_pairing::errors::RemotePairingError;
+    if !issued {
+        Diagnostic::PairingFailed
+    } else if matches!(error, idevice::IdeviceError::RemotePairing(RemotePairingError::SrpAuthFailed)) {
+        Diagnostic::PairingCodeUnverified
+    } else {
+        Diagnostic::PairingCodeInterrupted
+    }
 }
 
 /// What the device is told this computer is. iOS shows computers by a Mac model; on other
@@ -634,6 +646,17 @@ fn host_model() -> String {
 mod tests {
     use super::*;
     use base64::Engine;
+
+    #[test]
+    fn setup_diagnostics_separate_approval_verification_and_lost_connection() {
+        use idevice::remote_pairing::errors::RemotePairingError;
+        let unverified = RemotePairingError::SrpAuthFailed.into();
+        let interrupted = idevice::IdeviceError::UnexpectedResponse("private message".into());
+        assert_eq!(pairing_failure(false, &interrupted), Diagnostic::PairingFailed);
+        assert_eq!(pairing_failure(true, &interrupted), Diagnostic::PairingCodeInterrupted);
+        assert_eq!(pairing_failure(true, &unverified), Diagnostic::PairingCodeUnverified);
+        assert!(!pairing_failure(true, &interrupted).to_string().contains("private message"));
+    }
 
     fn txt(pairs: &[(&str, &str)]) -> HashMap<String, String> {
         pairs.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect()

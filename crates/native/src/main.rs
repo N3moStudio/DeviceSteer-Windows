@@ -224,6 +224,8 @@ mod tests {
         for reason in [
             D::PairingNoReply,
             D::PairingFailed,
+            D::PairingApprovalTimeout,
+            D::PairingCodeUnverified,
             D::PairingCodeInterrupted,
             D::PairingCodeExpired,
         ] {
@@ -233,6 +235,84 @@ mod tests {
         ui.last_failure = Some(devicesteer_core::ConnectionDiagnostic::WifiUnanswered);
         assert_eq!(paint(&ui).hit(182., 480.), Some(Action::View));
     }
+    #[test]
+    fn retry_keeps_the_saved_target_for_online_and_sleeping_phones() {
+        use devicesteer_core::{ConnectionDiagnostic as D, Transport};
+        let lang = Catalog::load("en");
+        let mut ui = demo();
+        ui.mode = Mode::Error;
+        ui.devices[0].udid = "saved".into();
+        ui.wifi_saved = vec!["saved".into()];
+        let primary = |ui: &Ui| {
+            ui.render(&mut Canvas::new(365, 595, 1.), &lang)
+                .hit(182., 480.)
+        };
+        for routes in [vec![Transport::Wifi], vec![]] {
+            ui.devices[0].transports = routes;
+            for failure in [
+                D::PairingRejected,
+                D::WifiInterrupted,
+                D::WifiHandshakeTimeout,
+                D::WifiReachTimeout,
+                D::WifiTunnelTimeout,
+                D::WifiDiscoveryFailed,
+            ] {
+                ui.last_failure = Some(failure);
+                assert_eq!(primary(&ui), Some(Action::View), "{failure:?}");
+            }
+            ui.last_failure = Some(D::IdentityMismatch);
+            assert_eq!(primary(&ui), Some(Action::Refresh));
+        }
+        ui.wifi_saved.clear();
+        ui.last_failure = Some(D::PairingRejected);
+        assert_eq!(primary(&ui), Some(Action::Refresh));
+    }
+
+    #[test]
+    fn time_left_uses_the_original_deadline_and_never_goes_negative() {
+        use std::time::{Duration, Instant};
+        let now = Instant::now();
+        let mut ui = demo();
+        assert_eq!(ui.code_remaining(now), None);
+        ui.pin_until = Some(now + Duration::from_secs(180));
+        assert_eq!(ui.code_remaining(now + Duration::from_secs(40)), Some(140));
+        assert_eq!(
+            ui.code_remaining(now + Duration::from_millis(179_950)),
+            Some(1)
+        );
+        assert_eq!(ui.code_remaining(now + Duration::from_secs(180)), Some(0));
+        assert_eq!(ui.code_remaining(now + Duration::from_secs(900)), Some(0));
+    }
+
+    #[test]
+    fn nearby_control_only_arms_one_usable_saved_target() {
+        let mut ui = demo();
+        ui.devices[0].udid = "one".into();
+        ui.devices[0].transports.clear();
+        ui.wifi_saved = vec!["one".into()];
+        let lang = Catalog::load("en");
+        for w in [365, 378, 760, 1016] {
+            let view = ui.render(&mut Canvas::new(w, 595, 1.), &lang);
+            for action in [Action::OnReturn, Action::ManagePairings, Action::View] {
+                let b = view.targets.iter().find(|(_, a)| *a == action).unwrap().0;
+                assert_eq!(view.hit(b.0 + b.2 / 2., b.1 + b.3 / 2.), Some(action));
+            }
+        }
+        assert!(ui.can_activate(Action::OnReturn));
+        ui.return_to = Some("other".into());
+        assert!(!ui.waiting_for_return());
+        ui.return_to = Some("one".into());
+        assert!(ui.waiting_for_return());
+        ui.private = Some(std::net::Ipv4Addr::LOCALHOST);
+        assert!(!ui.waiting_for_return());
+        ui.private = None;
+        ui.devices[0].setup = Some(SetupStep::Trust);
+        assert!(!ui.waiting_for_return());
+        ui.devices[0].setup = None;
+        ui.wifi_saved.clear();
+        assert!(!ui.waiting_for_return() && !ui.can_activate(Action::OnReturn));
+    }
+
     #[test]
     fn saved_wait_offers_only_cancel_and_unreadable_offers_recovery() {
         let mut ui = demo();

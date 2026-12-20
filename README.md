@@ -2,7 +2,7 @@
 
 Mirror a paired iPhone in a resizable Windows window and control it with a mouse, trackpad or keyboard. The viewer is written in Rust and uses Win32. Native builds are available for Windows 11 on Arm and for Intel or AMD PCs.
 
-**Preview 20** is an independent, community-maintained adaptation of [DeviceSteer by Sunghyun Kim](https://github.com/sunghyun-k/devicesteer/tree/5faf52bcc319f999dbe7baa90d6944480d476c94). The Windows viewer, installer and release process in this repository are separate from the original project. This preview is unaffiliated with Apple and the upstream project.
+**Preview 21** is an independent, community-maintained adaptation of [DeviceSteer by Sunghyun Kim](https://github.com/sunghyun-k/devicesteer/tree/5faf52bcc319f999dbe7baa90d6944480d476c94). The Windows viewer, installer and release process in this repository are separate from the original project. This preview is unaffiliated with Apple and the upstream project.
 
 <p>
   <img src="docs/images/viewer.png" width="265" alt="Compact viewer with a synthetic Calculator screen and phone controls">
@@ -12,9 +12,20 @@ Mirror a paired iPhone in a resizable Windows window and control it with a mouse
 
 *These examples use the viewer's offline renderer and sample data.*
 
-## Preview 20
+## Preview 21
 
-The PC now stays visible to your iPhone throughout Wi-Fi pairing. Preview 19 withdrew its network announcement as soon as the phone connected, even while the PC was showing the six-digit code. DeviceSteer now distinguishes a failure before the code, an interruption at the code step and a timeout.
+- **Retry connection** reuses the selected iPhone’s saved pairing, even after the phone answered discovery. New pairing attempts have their own retry action and a visible countdown.
+- **Connect when nearby** watches for the selected offline iPhone. Keep the viewer in front and choose **Cancel auto-connect** to stop. The phone must be reachable on your local network.
+- Saved phones appear before the USB and network searches finish. Cancelling the setup check after a successful pairing keeps the new phone selected.
+- Click the live connection indicator for the iPhone’s response time, lost video packets, jitter and local processing delay.
+
+<p>
+  <img src="docs/images/retry-saved.png" width="212" alt="Retry the existing saved connection">
+  <img src="docs/images/returning.png" width="212" alt="Wait for the saved iPhone or cancel auto-connect">
+  <img src="docs/images/connection.png" width="317" alt="Connection settings with sample response time and packet loss">
+</p>
+
+[How Wi-Fi pairing and reconnection work](crates/native/CONNECTIVITY.md#reconnect-a-saved-iphone)
 
 [If your iPhone says Connection Interrupted while the PC shows a code](crates/native/CONNECTIVITY.md#if-your-iphone-says-connection-interrupted)
 
@@ -58,7 +69,7 @@ Click **Settings → Quick → Customize** to choose your five toolbar favorites
   <img src="docs/images/search.png" width="355" alt="Searching for audio settings">
 </p>
 
-See [the guide](crates/native/README.md#whats-new-in-preview-20) for the controls, supported file types and connection limits. The [verification notes](docs/VERIFICATION.md) separate automated checks from physical hardware testing.
+See [the guide](crates/native/README.md#whats-new-in-preview-21) for the controls, supported file types and connection limits. The [verification notes](docs/VERIFICATION.md) separate automated checks from physical hardware testing.
 
 ## Quick settings and privacy
 
@@ -97,7 +108,7 @@ See [the guide](crates/native/README.md#whats-new-in-preview-20) for the control
 ## Also included from Preview 13
 
 - **Settings → Performance** changes the preview size and frame limit while viewing. Start with Balanced for full resolution. Try **Fit** to shrink the preview buffers in a small window, or Smooth for more frequent updates. The incoming stream and recording resolution stay the same.
-- **Settings → Connection** shows incoming FPS, missing packets and frame jitter. A dropped session can retry the same verified iPhone over USB or previously paired Wi-Fi. Recording and clipboard sync require a fresh start after recovery.
+- **Settings → Connection** shows incoming FPS, lost packets, reply time and frame jitter. A dropped session can retry the same verified iPhone over USB or previously paired Wi-Fi. Recording and clipboard sync require a fresh start after recovery.
 - **Settings → Recording** shows time, size and audio activity. The recorder checks available space and tries to save early when storage runs low. PC speaker buffering adapts to late packets.
 - **Settings → General** lets you change shortcuts, open capture folders or minimize to the tray. In Phone only, hover at the top center to bring back the full viewer. The tray menu can restore the window, reconnect or stop viewing.
 - Display, connection and scrolling settings follow the selected phone. The scroll scheduler sends fewer outdated movements during a slow connection. See [measurements and hardware test limits](docs/VERIFICATION.md) for scrolling and decoder memory results.

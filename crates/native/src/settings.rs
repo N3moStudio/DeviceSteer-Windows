@@ -50,10 +50,20 @@ fn tabs() -> impl Iterator<Item = (Page, &'static str, f32, f32)> {
         Some((page, name, pos, width))
     })
 }
+// The same pointer and keyboard feedback is painted both on whole-window
+// refreshes and on the small animated tab strip.
+#[derive(Clone, Copy, Default)]
+pub struct TabState {
+    pub motion: Option<(Page, f32)>,
+    pub hover: Option<Choice>,
+    pub down: Option<Choice>,
+    pub focus: Option<Choice>,
+}
+const NAV_INK: u32 = 0x82bcff;
 impl Page {
     fn tab(self) -> Self {
         match self {
-            Page::Workspace => Page::Quick,
+            Page::Workspace | Page::Everyday | Page::Guide(_) => Page::Quick,
             Page::Updates => Page::General,
             Page::Hotspot | Page::Pairings => Page::Connection,
             other => other,
@@ -64,27 +74,63 @@ impl Page {
             .find(|(id, ..)| *id == self.tab())
             .map(|(_, _, x, w)| (x, w))
     }
-    pub fn draw_tabs(self, c: &mut Canvas, y: f32, motion: Option<(Page, f32)>) {
+    pub fn draw_tabs(self, c: &mut Canvas, y: f32, state: TabState) {
         c.rect(Box2(24., y, 488., 42.), 12., SIDE);
+        // Navigation always has a neutral selection, even with Rose enabled.
+        // A short blue marker stays on the actual page while the pill moves.
         if let Some((x, w)) = self.indicator() {
-            let (x, w) = match motion.and_then(|(old, t)| old.indicator().map(|old| (old, t))) {
+            let (x, w) = match state
+                .motion
+                .and_then(|(old, t)| old.indicator().map(|old| (old, t)))
+            {
                 Some(((left, size), t)) => {
                     let weight = (1. - t.clamp(0., 1.)).powi(3);
                     (x + (left - x) * weight, w + (size - w) * weight)
                 }
                 _ => (x, w),
             };
-            c.rect(Box2(x, y + 4., w, 34.), 9., 0x203634);
+            c.rect(
+                Box2(x, y + 4., w, 34.),
+                9.,
+                if light() { 0xdce7f5 } else { 0x303949 },
+            );
         }
         for (page, label, x, width) in tabs() {
+            let choice = Some(Choice::Tab(page));
+            let selected = page == self.tab();
+            let over = state.hover == choice;
+            let pressed = over && state.down == choice;
+            let focused = state.focus == choice;
+            if pressed || (over && !selected) {
+                c.rect(
+                    Box2(x, y + 4., width, 34.),
+                    9.,
+                    if pressed { LINE } else { SUBTLE },
+                );
+            }
+            let cx = x + width / 2.;
             c.center(
-                x + width / 2.,
-                y + 21.,
+                cx,
+                y + 20.,
                 label,
                 12.,
-                if page == self.tab() { MINT } else { DIM },
+                if selected || over || focused {
+                    WHITE
+                } else {
+                    DIM
+                },
                 true,
             );
+            if selected {
+                c.rect(Box2(cx - 11., y + 32., 22., 2.5), 1.25, NAV_INK);
+            }
+            if focused {
+                c.line(
+                    &[(x + 9., y + 38.), (x + width - 9., y + 38.)],
+                    NAV_INK,
+                    1.5,
+                );
+            }
         }
     }
 }
@@ -161,6 +207,11 @@ pub enum Choice {
     Wifi,
     Refresh,
     Address,
+}
+impl Choice {
+    pub fn main_tab(self) -> bool {
+        matches!(self, Self::Tab(page) if tabs().any(|(id, ..)| id == page))
+    }
 }
 #[derive(Default)]
 pub struct Chart {
@@ -424,9 +475,16 @@ impl Panel<'_> {
             };
             c.line(&[(x, 26.), (x, 42.)], MINT, 1.4);
         }
-        self.page.draw_tabs(c, 68., None);
+        self.page.draw_tabs(
+            c,
+            68.,
+            TabState {
+                focus: self.focus,
+                ..Default::default()
+            },
+        );
         for (page, _, x, width) in tabs() {
-            target(Box2(x, 72., width, 34.), Tab(page));
+            target(Box2(x, 68., width, 42.), Tab(page));
         }
         let toggle =
             |c: &mut Canvas, y: f32, title: &str, detail: &str, on: bool, enabled: bool| {
@@ -572,7 +630,7 @@ impl Panel<'_> {
                     );
                 }
                 if u.study {
-                    "Hover at the top of the phone and click Full viewer to return."
+                    "Hover over the battery for a second, then choose Viewer or Full view."
                 } else if u.live() {
                     "Study pins a small window. View only turns off phone input."
                 } else {
@@ -607,7 +665,7 @@ impl Panel<'_> {
                             (
                                 "keyboard",
                                 "Type on the phone",
-                                "Click a text field to type. The keyboard label tells you where your keys go. Click it to switch back.",
+                                "Green Windows keeps typing on the PC. Click a phone field to type there. Click Windows to return.",
                             ),
                             (
                                 "view",
@@ -627,7 +685,7 @@ impl Panel<'_> {
                             (
                                 "study",
                                 "Try Study mode",
-                                "Pin a small window from Customize. To return, hover at the top and click Full viewer or press Esc.",
+                                "Drag the dots above the phone to move it. Hover over the battery for a second to open the menu.",
                             ),
                             (
                                 "vol+",
@@ -1864,10 +1922,12 @@ impl Panel<'_> {
             12.
         };
         c.center(268., 530., footer, size, DIM, false);
-        if let Some((b, _)) = out.0.iter().find(|(_, v)| Some(*v) == self.focus) {
+        if let Some((b, id)) = out.0.iter().find(|(_, v)| Some(*v) == self.focus)
+            && !id.main_tab()
+        {
             c.line(
                 &[(b.0 + 9., b.1 + b.3 - 2.), (b.0 + b.2 - 9., b.1 + b.3 - 2.)],
-                MINT,
+                NAV_INK,
                 2.,
             );
         }
@@ -1968,6 +2028,36 @@ mod tests {
         }
     }
     #[test]
+    fn tab_colors_are_steady_across_accents_and_distinguish_hover_and_press() {
+        for light in [false, true] {
+            set_light(light);
+            let paint = |accent, hover, down| {
+                set_accent(accent, false);
+                let mut c = Canvas::new(536, 44, 1.);
+                Page::Quick.draw_tabs(
+                    &mut c,
+                    1.,
+                    TabState {
+                        hover,
+                        down,
+                        ..Default::default()
+                    },
+                );
+                c.p.take()
+            };
+            let hover = Some(Tab(Page::Audio));
+            assert!(paint(0, None, None) == paint(3, None, None));
+            assert!(paint(3, hover, None) != paint(3, None, None));
+            assert!(paint(3, hover, hover) != paint(3, hover, None));
+        }
+        set_light(false);
+        set_accent(0, false);
+        for child in [Page::Workspace, Page::Everyday, Page::Guide(1)] {
+            assert_eq!(child.indicator(), Page::Quick.indicator());
+        }
+    }
+
+    #[test]
     fn painted_targets_are_reachable_by_keyboard_and_pointer_at_each_scale() {
         let u = Ui::default();
         let p = Preferences::read(&serde_json::Value::Null);
@@ -2000,6 +2090,13 @@ mod tests {
                     chart: &chart,
                 };
                 let targets = panel.paint(&mut c, &finder::Finder::default());
+                assert_eq!(targets.0.iter().filter(|(_, id)| id.main_tab()).count(), 6);
+                for (tab, label, x, w) in tabs() {
+                    assert!(c.width(label, 12., true) <= w - 4.);
+                    for y in [69., 89., 109.] {
+                        assert_eq!(targets.hit(x + w / 2., y), Some(Tab(tab)));
+                    }
+                }
                 let mut current = None;
                 for &(b, id) in &targets.0 {
                     assert!(b.0 >= 0. && b.1 >= 0. && b.0 + b.2 <= W && b.1 + b.3 <= H);

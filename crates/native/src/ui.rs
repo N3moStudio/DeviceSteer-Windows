@@ -1,3 +1,5 @@
+#[cfg(any(windows, test))]
+mod damage;
 mod workspace;
 use crate::{draw::*, layout::Box2};
 use devicesteer_core::{DeviceInfo, SetupStep, Transport};
@@ -247,6 +249,22 @@ pub struct View {
     pub screen: Option<Box2>,
     hover: Option<Action>,
     pressed: Option<Action>,
+}
+// This is an input destination, independent of the chosen theme accent.
+fn windows_ink() -> u32 {
+    if crate::draw::light() {
+        0x056249
+    } else {
+        0x77edc1
+    }
+}
+fn windows_fill(over: bool) -> u32 {
+    match (crate::draw::light(), over) {
+        (true, true) => 0xbcedda,
+        (true, false) => 0xdaf6eb,
+        (false, true) => 0x205040,
+        (false, false) => 0x173b32,
+    }
 }
 fn inset(Box2(x, y, w, h): Box2) -> Box2 {
     Box2(x + 1., y + 2., w - 2., h - 3.)
@@ -549,14 +567,19 @@ impl Ui {
         true
     }
     pub fn render(&self, c: &mut Canvas, lang: &Catalog) -> View {
+        self.render_at(
+            c,
+            lang,
+            (c.p.width() as f32 / c.s, c.p.height() as f32 / c.s),
+        )
+    }
+    fn render_at(&self, c: &mut Canvas, lang: &Catalog, (w, h): (f32, f32)) -> View {
         let t = |key: &str| lang.t(key);
         let mut view = View {
             hover: self.hover,
             pressed: self.pressed,
             ..Default::default()
         };
-        let w = c.p.width() as f32 / c.s;
-        let h = c.p.height() as f32 / c.s;
         if self.floating && self.live() {
             view.screen = Some(Box2(0., 0., w, h).fit(self.aspect.max(0.15)));
             return view;
@@ -590,7 +613,7 @@ impl Ui {
             "Wi-Fi"
         };
         if self.live() && !self.audio_only && workspace::fits(w, self.aspect) {
-            return self.workspace(c, lang, model, link);
+            return self.workspace(c, lang, model, link, (w, h));
         }
         let setup = d.and_then(|d| d.setup);
         let unsupported = d.and_then(|d| d.unsupported.as_deref().or(d.error.as_deref()));
@@ -820,7 +843,7 @@ impl Ui {
             } else if self.reversed {
                 format!("{link}  ·  ↕")
             } else if tight {
-                format!("{link} · {status}")
+                status.to_owned()
             } else {
                 format!("{link}  ·  {status}")
             }
@@ -876,13 +899,13 @@ impl Ui {
             } else {
                 "Pause input"
             }),
-            Some(Action::KeyTarget) => Some(if self.view_only {
-                "Enable control"
-            } else if self.keyboard {
-                "Type on Windows"
+            Some(Action::FitWindow) => Some("Fit window"),
+            Some(Action::Fullscreen) => Some(if self.fullscreen {
+                "Exit full screen"
             } else {
-                "Type on iPhone"
+                "Full screen"
             }),
+            Some(Action::KeyTarget) => Some("Keyboard routing"),
             Some(Action::Quick) => Some("Quick settings"),
             Some(Action::AudioPanel) => Some("Audio settings"),
             Some(Action::LinkPanel) => Some("Connection details"),
@@ -909,7 +932,14 @@ impl Ui {
         } else {
             badge
         };
-        let settings_width = if width >= 420. { 110. } else { 88. };
+        let sizes = self.live() && !self.audio_only;
+        let settings_width = if sizes && width < 524. {
+            36.
+        } else if width >= 420. {
+            110.
+        } else {
+            88.
+        };
         let pill_end = w - if self.tools_available() {
             settings_width + 37.
         } else {
@@ -931,7 +961,7 @@ impl Ui {
         };
         let settings_end = w - 10. - stop_width;
         let before_settings = settings_end - settings_width;
-        let left_edge = before_settings - 6. - slot * 3.;
+        let left_edge = before_settings - 6. - slot * if sizes { 5. } else { 3. };
         let text_width = (if self.live() {
             left_edge - 5.
         } else {
@@ -1009,16 +1039,18 @@ impl Ui {
                 if over { 0x24433e } else { 0x29292f },
             );
             c.icon(b.0 + 18., 31., "settings", if over { MINT } else { WHITE });
-            let label = t("bar.settings");
-            let font = (12.5 * (b.2 - 36.) / c.width(label, 12.5, true).max(1.)).min(12.5);
-            c.center(
-                b.0 + 31. + (b.2 - 36.) * 0.5,
-                31.,
-                label,
-                font,
-                if over { MINT } else { WHITE },
-                true,
-            );
+            if settings_width > 36. {
+                let label = t("bar.settings");
+                let font = (12.5 * (b.2 - 36.) / c.width(label, 12.5, true).max(1.)).min(12.5);
+                c.center(
+                    b.0 + 31. + (b.2 - 36.) * 0.5,
+                    31.,
+                    label,
+                    font,
+                    if over { MINT } else { WHITE },
+                    true,
+                );
+            }
             view.targets.push((b, Action::Tools));
         }
         if self.live() {
@@ -1047,6 +1079,8 @@ impl Ui {
                 );
             }
             for (i, (id, icon)) in [
+                (Action::FitWindow, "fit"),
+                (Action::Fullscreen, "expand"),
                 (Action::Pin, "pin"),
                 (Action::Shot, "camera"),
                 (
@@ -1055,14 +1089,16 @@ impl Ui {
                 ),
             ]
             .into_iter()
+            .skip(if sizes { 0 } else { 2 })
             .enumerate()
             {
                 let r = Box2(left_edge + slot * i as f32, 12., slot - 1., 38.);
                 let over = self.hover == Some(id);
-                let pinned = id == Action::Pin && self.pinned;
-                let record = matches!(id, Action::Record(_));
+                let pinned =
+                    id == Action::Pin && self.pinned || id == Action::Fullscreen && self.fullscreen;
+                let record = self.recording && matches!(id, Action::Record(_));
                 let enabled = self.can_activate(id);
-                if pinned || over && enabled || record && self.recording {
+                if pinned || over && enabled || record {
                     c.rect(
                         if over && self.pressed == Some(id) {
                             inset(r)
@@ -1116,13 +1152,10 @@ impl Ui {
             let end = w - if small { 59. } else { 108. };
             let keys = end - if small { 96. } else { 106. };
             let split = sw + (keys - sw) * if small { 0.54 } else { 0.5 };
-            let type_on_phone = self.keyboard && !self.view_only;
             let (indicator, ink) = if self.view_only {
-                ("View only", 0xffca89)
-            } else if type_on_phone {
-                ("iPhone", MINT)
+                ("View only", DIM)
             } else {
-                ("Windows", DIM)
+                ("Windows", if self.keyboard { DIM } else { windows_ink() })
             };
             let sound = if self.output_status.is_empty() {
                 "Audio"
@@ -1154,7 +1187,8 @@ impl Ui {
                 let b = Box2(x, 62., right - x, bar);
                 let enabled = self.can_activate(action);
                 let over = enabled && self.hover == Some(action);
-                if over || action == Action::KeyTarget && type_on_phone {
+                let local = action == Action::KeyTarget && !self.keyboard && !self.view_only;
+                if over || local {
                     let bg = Box2(x + 2., 64., b.2 - 4., bar - 4.);
                     c.rect(
                         if over && self.pressed == Some(action) {
@@ -1163,7 +1197,7 @@ impl Ui {
                             bg
                         },
                         8.,
-                        0x203634,
+                        if local { windows_fill(over) } else { 0x303037 },
                     );
                 }
                 if action != Action::LinkPanel {
@@ -1208,8 +1242,14 @@ impl Ui {
                     c.icon(
                         x + offset,
                         78.,
-                        if self.view_only { "view" } else { "keyboard" },
-                        if over { MINT } else { tint },
+                        if self.view_only {
+                            "view"
+                        } else if self.keyboard {
+                            "phone-keys"
+                        } else {
+                            "keyboard"
+                        },
+                        tint,
                     );
                     offset + 14.
                 } else {
@@ -1221,7 +1261,11 @@ impl Ui {
                     Box2(x + left, 78., available, 0.),
                     label,
                     size,
-                    if over { MINT } else { tint },
+                    if over && action != Action::KeyTarget {
+                        MINT
+                    } else {
+                        tint
+                    },
                     true,
                 );
                 if enabled {
@@ -1303,17 +1347,6 @@ impl Ui {
                 } else {
                     0.
                 };
-            if self.fullscreen {
-                view.button(
-                    c,
-                    Box2(sw + (width - 166.) / 2., 66. + extra, 166., 30.),
-                    Action::Fullscreen,
-                    "Exit full screen",
-                    "",
-                    false,
-                );
-                extra += 38.;
-            }
             if !self.stats.is_empty() {
                 c.rect(Box2(sw, 62. + extra, width, 26.), 0., SIDE);
                 c.fit(

@@ -59,13 +59,13 @@ impl Ui {
         lang: &Catalog,
         model: &str,
         link: &str,
+        (w, h): (f32, f32),
     ) -> View {
         let mut v = View {
             hover: self.hover,
             pressed: self.pressed,
             ..Default::default()
         };
-        let (w, h) = (c.p.width() as f32 / c.s, c.p.height() as f32 / c.s);
         // Desktop scales down the chrome below 595 logical pixels.
         let extra = (h - 595.).clamp(0., 220.);
         let panel_w = (w - (h - 86.) * self.aspect - 36.)
@@ -91,66 +91,72 @@ impl Ui {
         );
         c.rect(Box2(0., 49., w, 1.), 0., LINE);
         c.brand(14., 12., 26.);
-        let hint = match self.hover {
-            Some(Quick) => "Quick settings",
-            Some(Tools) => "Settings",
-            Some(Pin) if self.pinned => "Unpin window",
-            Some(Pin) => "Always on top",
-            Some(FitWindow) => "Fit window",
-            Some(KeyTarget) if self.view_only => "Allow control",
-            Some(KeyTarget) if self.keyboard => "Type on PC",
-            Some(KeyTarget) => "Type on iPhone",
-            Some(LinkPanel) => "Connection",
-            _ => "",
-        };
-        let key = if self.view_only {
-            "View only"
-        } else if self.keyboard {
-            "iPhone"
-        } else {
-            "Windows"
-        };
-        let wide = w >= 520.;
-        let mut right = w - 10.;
+        let wide = w >= 592.;
+        let compact = w < 510.;
+        let mut right = w - 8.;
         for (id, icon, label, span) in [
             (Tools, "settings", "", 36.),
             (Pin, "pin", "", 36.),
             (Quick, "control-center", "", 36.),
             (
-                if self.fullscreen {
-                    Fullscreen
-                } else {
-                    FitWindow
-                },
+                Fullscreen,
                 "expand",
-                if self.fullscreen { "Exit" } else { "Fit" },
-                if wide { 62. } else { 52. },
+                if self.fullscreen {
+                    "Exit"
+                } else if wide {
+                    "Full screen"
+                } else {
+                    ""
+                },
+                if self.fullscreen {
+                    57.
+                } else if wide {
+                    102.
+                } else {
+                    36.
+                },
             ),
-            (Float, "float", "Float", if wide { 75. } else { 64. }),
+            (FitWindow, "fit", "Fit", 52.),
+            (Float, "float", "Float", 69.),
             (
                 KeyTarget,
-                if self.view_only { "view" } else { "keyboard" },
-                if wide { key } else { "" },
-                if wide { 108. } else { 35. },
+                if self.view_only {
+                    "view"
+                } else if self.keyboard {
+                    "phone-keys"
+                } else {
+                    "keyboard"
+                },
+                if self.view_only {
+                    "View only"
+                } else {
+                    "Windows"
+                },
+                99.,
             ),
         ] {
             right -= span;
             let b = Box2(right, 7., span - 2., 35.);
-            let selected = match id {
-                Pin => self.pinned,
-                KeyTarget => self.view_only || self.keyboard,
-                _ => false,
-            };
-            let (ink, dy) = v.tool_base(c, self, id, b, selected, false);
-            let tx = if label.is_empty() {
-                b.0 + b.2 / 2.
-            } else {
-                b.0 + if wide { 18. } else { 14. }
-            };
+            let selected = id == Pin && self.pinned || id == Fullscreen && self.fullscreen;
+            let (mut ink, dy) = v.tool_base(c, self, id, b, selected, false);
+            if id == KeyTarget {
+                if !self.keyboard && !self.view_only {
+                    c.rect(
+                        if dy > 0. { inset(b) } else { b },
+                        9.,
+                        windows_fill(self.hover == Some(id)),
+                    );
+                    ink = windows_ink();
+                } else {
+                    // Keep Windows gray even on hover while typing into the phone.
+                    ink = DIM;
+                }
+            }
+            let tx = b.0 + if label.is_empty() { b.2 * 0.5 } else { 15. };
             c.icon(tx, 24.5 + dy, icon, ink);
             if !label.is_empty() {
                 c.fit(
-                    Box2(tx + 14., 24.5 + dy, b.0 + b.2 - tx - 15., 0.),
+                    Box2(tx + 15., 24.5 + dy, b.0 + b.2 - tx - 17., 0.),
                     label,
                     11.5,
                     ink,
@@ -158,11 +164,33 @@ impl Ui {
                 );
             }
         }
-
+        let hint = match self.hover {
+            Some(Quick) => "Quick settings",
+            Some(Tools) => "Settings",
+            Some(Pin) if self.pinned => "Unpin window",
+            Some(Pin) => "Always on top",
+            Some(FitWindow) => "Fit window",
+            Some(Fullscreen) if self.fullscreen => "Exit full screen",
+            Some(Fullscreen) => "Full screen",
+            Some(LinkPanel) => "Connection",
+            _ => "",
+        };
         if hint.is_empty() {
-            c.text(48., 25., lang.t("local.brand"), 14., WHITE, true);
+            if !compact && right >= 139. {
+                c.text(48., 25., lang.t("local.brand"), 14., WHITE, true);
+            }
         } else {
-            c.fit(Box2(48., 25., right - 51., 0.), hint, 11.5, DIM, true);
+            let start = if right >= 137. { 48. } else { 7. };
+            if start < 40. {
+                c.rect(Box2(4., 5., right - 5., 40.), 0., SIDE);
+            }
+            c.fit(
+                Box2(start, 25., right - start - 3., 0.),
+                hint,
+                11.,
+                DIM,
+                true,
+            );
         }
 
         let mut top = 68.;

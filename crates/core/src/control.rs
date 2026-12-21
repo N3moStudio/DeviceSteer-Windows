@@ -230,6 +230,16 @@ impl Controller {
         Ok(Sent { screen: display.size(), ms: began.elapsed().as_millis() as u64 })
     }
 
+    /// Advance a wheel gesture toward a stationary release without blocking other
+    /// commands between samples. While true, wait [`Input::SCROLL_SAMPLE_GAP`] before
+    /// the next call. A new motion can interrupt this at any time.
+    pub async fn settle_scroll(&mut self) -> Result<bool> {
+        match self.input.as_mut() {
+            Some(input) => input.settle_scroll().await,
+            None => Ok(false),
+        }
+    }
+
     /// Whether a live touch has a finger down.
     pub fn touching(&self) -> bool {
         self.input.as_ref().is_some_and(Input::touching)

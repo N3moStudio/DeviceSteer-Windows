@@ -165,6 +165,7 @@ struct App {
     audio_tried: bool,
     setup_hint: bool,
     fit_initial: bool,
+    layout_size: (f32, f32),
     bt: bluetooth::State,
 }
 impl App {
@@ -247,6 +248,7 @@ impl App {
             audio_tried: false,
             setup_hint: false,
             fit_initial: false,
+            layout_size: (0., 0.),
             bt: bluetooth::State::Off,
         }
     }
@@ -418,7 +420,7 @@ impl App {
                 self.leave_viewer();
             } else if self.ui.floating {
                 floating::aspect(self.hwnd, self.ui.aspect);
-                toolbar::introduce(self);
+                toolbar::sync(self);
             }
             self.reset_stats();
         }
@@ -1437,7 +1439,7 @@ impl App {
         {
             self.focus = Some(Focus::new());
             self.ui.keyboard = true;
-            self.redraw();
+            self.refresh_typing();
         }
     }
     fn disarm(&mut self) {
@@ -1445,7 +1447,12 @@ impl App {
             f.cancel();
             self.ui.keyboard = false;
             self.send(Input::Detach);
-            self.redraw();
+            self.refresh_typing();
+        }
+    }
+    fn refresh_typing(&mut self) {
+        if !self.ui.floating && self.ui.live() && !self.ui.audio_only {
+            self.repaint_buttons(Some(Action::KeyTarget), Some(Action::Keyboard));
         }
     }
     fn take_edge(&mut self) -> Option<Edge> {
@@ -1694,6 +1701,37 @@ impl App {
             Route::Ignore => {}
         }
     }
+    fn repaint_buttons(&mut self, old: Option<Action>, new: Option<Action>) {
+        self.ui.pressed = self.pressed;
+        // Never borrow the DC while Windows has a layout paint pending.
+        // In particular, do not sync the taskbar, tray or video on hover.
+        unsafe {
+            if self.minimized || GetUpdateRect(self.hwnd, None, false).as_bool() {
+                return;
+            }
+            if self.ui.live() && !self.moving && !self.covered() && self.view.screen.is_some() {
+                let dc = GetDC(Some(self.hwnd));
+                if !dc.0.is_null() {
+                    let ok = self.ui.repaint_controls(
+                        &self.view,
+                        &self.lang,
+                        self.layout_size,
+                        self.scale,
+                        [old, new],
+                        |c, x, y| {
+                            let (w, h) = (c.p.width() as i32, c.p.height() as i32);
+                            Self::blit(dc, c, x, y, w, h);
+                        },
+                    );
+                    let _ = ReleaseDC(Some(self.hwnd), dc);
+                    if ok {
+                        return;
+                    }
+                }
+            }
+            let _ = InvalidateRect(Some(self.hwnd), None, false);
+        }
+    }
     fn pointer(&mut self, msg: u32, p: LPARAM) {
         if matches!(msg, WM_LBUTTONDOWN | WM_RBUTTONDOWN) {
             self.clear_recovery_focus();
@@ -1743,7 +1781,7 @@ impl App {
             WM_LBUTTONDOWN if !self.finger && !self.right => {
                 self.pressed = action;
                 if action.is_some() {
-                    self.redraw();
+                    self.repaint_buttons(action, None);
                 }
                 self.cut_wheel();
                 if let (Some(r), Some(p)) = (screen, point)
@@ -1753,7 +1791,7 @@ impl App {
                     && !self.ui.paused
                     && !self.ui.locked
                 {
-                    self.edge = Edge::begin(r, x, y, p);
+                    self.edge = Edge::touch(r, x, y, p);
                     if self.edge.is_some() || r.contains(x, y) {
                         self.finger = true;
                         self.moved = Instant::now();
@@ -1793,7 +1831,7 @@ impl App {
                             let e = self.take_edge().unwrap();
                             self.send(Input::Touch(TouchPhase::Down, e.phone));
                         }
-                        Choice::Cancel | Choice::Home => {
+                        Choice::Cancel | Choice::Home | Choice::Alerts | Choice::Controls => {
                             self.take_edge();
                             self.finger = false;
                             unsafe {
@@ -1813,14 +1851,14 @@ impl App {
                     if self.ui.hover.is_none() {
                         track_leave(self.hwnd);
                     }
-                    self.ui.hover = action;
-                    self.redraw();
+                    let previous = std::mem::replace(&mut self.ui.hover, action);
+                    self.repaint_buttons(previous, action);
                 }
             }
             WM_LBUTTONUP if !self.right => {
                 let was = self.pressed.take();
                 if was.is_some() {
-                    self.redraw();
+                    self.repaint_buttons(was, None);
                 }
                 let finger = std::mem::take(&mut self.finger);
                 unsafe {
@@ -1830,6 +1868,8 @@ impl App {
                     if let Some(mut e) = self.take_edge() {
                         match e.check(x, y, true) {
                             Choice::Home => self.activate(Action::Home),
+                            Choice::Alerts => self.activate(Action::Alerts),
+                            Choice::Controls => self.activate(Action::Controls),
                             Choice::Pass => {
                                 self.send(Input::Touch(TouchPhase::Down, e.phone));
                                 self.send(Input::Touch(TouchPhase::Up, point));
@@ -2108,6 +2148,7 @@ impl App {
             None => Canvas::new(rw as u32, rh as u32, self.scale * raster),
         };
         self.ui.pressed = self.pressed;
+        self.layout_size = (rw as f32 / c.s, rh as f32 / c.s);
         self.view = self.ui.render(&mut c, &self.lang);
         if self.prefs.fit || self.ui.study || self.prefs.profiles || self.prefs.adaptive_size {
             self.update_pacing();
@@ -2518,8 +2559,8 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> 
                 WM_XBUTTONDOWN => a.side_button((wp.0 >> 16) as u16),
                 WM_XBUTTONUP => {}
                 MOUSE_LEAVE => {
-                    if a.ui.hover.take().is_some() {
-                        a.redraw();
+                    if let Some(was) = a.ui.hover.take() {
+                        a.repaint_buttons(Some(was), None);
                     }
                 }
                 WM_MOUSEMOVE | WM_LBUTTONDOWN | WM_LBUTTONUP | WM_RBUTTONDOWN | WM_RBUTTONUP => {
@@ -2603,7 +2644,7 @@ pub fn run() -> Result<()> {
         let hwnd = CreateWindowExW(
             WINDOW_EX_STYLE::default(),
             class,
-            w!("DeviceSteer · Preview 23"),
+            w!("DeviceSteer · Preview 24"),
             WS_OVERLAPPEDWINDOW,
             CW_USEDEFAULT,
             CW_USEDEFAULT,

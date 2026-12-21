@@ -4,7 +4,7 @@ exclude = ["vendor/idevice"]
 members = ["crates/core", "crates/native"]
 
 [workspace.package]
-version = "1.0.0-preview.23"
+version = "1.0.0-preview.24"
 edition = "2024"
 license = "MIT"
 rust-version = "1.89"

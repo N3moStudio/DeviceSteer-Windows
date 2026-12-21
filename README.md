@@ -2,7 +2,7 @@
 
 Mirror a paired iPhone in a resizable Windows window and control it with a mouse, trackpad or keyboard. The viewer is written in Rust and uses Win32. Native builds are available for Windows 11 on Arm and for Intel or AMD PCs.
 
-**Preview 23** is an independent, community-maintained adaptation of [DeviceSteer by Sunghyun Kim](https://github.com/sunghyun-k/devicesteer/tree/5faf52bcc319f999dbe7baa90d6944480d476c94). The Windows viewer, installer and release process in this repository are separate from the original project. This preview is unaffiliated with Apple and the upstream project.
+**Preview 24** is an independent, community-maintained adaptation of [DeviceSteer by Sunghyun Kim](https://github.com/sunghyun-k/devicesteer/tree/5faf52bcc319f999dbe7baa90d6944480d476c94). The Windows viewer, installer and release process in this repository are separate from the original project. This preview is unaffiliated with Apple and the upstream project.
 
 <p>
   <img src="docs/images/viewer.png" width="461" alt="Workspace with the iPhone and its controls side by side">
@@ -11,10 +11,24 @@ Mirror a paired iPhone in a resizable Windows window and control it with a mouse
 
 *Rendered by DeviceSteer with a sample Calculator screen.*
 
+## Preview 24
+
+- **Fit** sizes the window around the phone. The four-arrow **Full screen** button beside it fills the monitor. Pin stays on or off when you switch between Workspace and Float.
+- A green **Windows** button means typing stays on the PC. A gray button with a phone icon sends typing to the iPhone. Click a text field to type on the phone, then click **Windows** to return to the PC.
+- **Float** starts smaller for new layouts. Drag the six dots above the phone to move it. Right-click the handle and choose **Reset phone size** for a previously saved window. The two side rails have separate grips and size controls.
+- Pull down from the iPhone clock for notifications or from the battery for Control Center. Hold the pointer still over the battery for one second to see the menu. Choose **Viewer** or **Full view** to return to Workspace.
+- Hovering repaints just the changed controls in a live viewer. Wheel scrolling handles new input between stationary samples. Small previews preserve more detail on thin text.
+- **Settings** keeps the six tabs visible with a blue selection line. The dialog avoids opening its close button directly under the pointer when space permits.
+
+<p>
+  <img src="docs/images/float-menu.png" width="269" alt="Float menu below the iPhone status bar with two independent rails and a separate handle">
+  <img src="docs/images/quick.png" width="460" alt="Quick settings with the six sections along the top">
+</p>
+
 ## Preview 23
 
 - **Workspace** sizes itself around your phone the first time you mirror. Click **Fit** to remove extra space after resizing. **More** reveals extra controls without moving the screen. Narrow windows switch to a compact toolbar.
-- Choose **Float** for just the phone and two separate toolbars. Drag either grip and right-click to resize or hide that rail. Hover at the top of the phone for **Rails** or **Full viewer**.
+- Choose **Float** for just the phone and two separate toolbars. Drag either grip and right-click to resize or hide that rail. Right-click the handle for rail visibility or **Full viewer**.
 - The Windows preview now averages the area of each output pixel at large reductions to preserve small text. It falls back to the Windows filter if the extra work is too slow.
 - The viewer starts without performance numbers. Open **Settings → Connection** for network readings or **Settings → Quick → Workspace** for the iPhone battery. Close the page to stop those measurements.
 - **Save connection history** starts off. A manual connection timeout returns to the saved phone. Choose **Connect when nearby** if you want the app to keep looking while in front.
@@ -23,7 +37,7 @@ Mirror a paired iPhone in a resizable Windows window and control it with a mouse
 
 - The Windows renderer keeps colors and fine text intact when reducing the picture to fit the window. Auto frame pacing now catches up after stalls without converting every superseded picture.
 - **Back** sends the app navigation shortcut instead of swiping across a message. Switching between **Controls** and **Alerts** now tries to close the previous panel.
-- Study mode allows up to 30 fps. Choose **Full viewer** at the top or press Escape once to return. A new in-app **Reconnect** prompt replaces the recovery dialog.
+- Study mode allows up to 30 fps. Choose **Full viewer** from the rail menu or press Escape once to return. A new in-app **Reconnect** prompt replaces the recovery dialog.
 
 ## Preview 21
 
@@ -70,7 +84,7 @@ Open **Settings → Quick → Workspace** for full screen, audio only, mouse and
 - Startup can wait briefly for the last phone. If a previous session ended unexpectedly, recovery asks before reconnecting. A covered window can skip presentation work.
 - **Audio only** hides the screen and disables input. The stream stays connected. iOS still selects the final audio route.
 
-Click **Settings → Quick → Customize** to choose your five toolbar favorites, turn on edge snapping or try Study mode. Hover at the top of the small window to restore the full viewer. **View only** lets you watch without sending taps or keys to the iPhone. The keyboard label shows where keystrokes go.
+Click **Settings → Quick → Customize** to choose your five toolbar favorites, turn on edge snapping or try Study mode. Use the expand button on the navigation rail to restore the full viewer. **View only** lets you watch without sending taps or keys to the iPhone. The Windows button turns green when typing stays on the PC.
 
 - **Find a setting** jumps to the right page or submenu. Reopen the skippable tour with **Customize → First steps**.
 - **Open last iPhone on startup** and **Prefer a connected USB cable** are optional. They use the last viewed phone or an already trusted cable. Switching connections briefly interrupts the stream. Automatic launch skips automatic recording.
@@ -82,7 +96,7 @@ Click **Settings → Quick → Customize** to choose your five toolbar favorites
   <img src="docs/images/search.png" width="355" alt="Searching for audio settings">
 </p>
 
-See [the guide](crates/native/README.md#whats-new-in-preview-23) for the controls, supported file types and connection limits. The [verification notes](docs/VERIFICATION.md) separate automated checks from physical hardware testing.
+See [the guide](crates/native/README.md#whats-new-in-preview-24) for the controls, supported file types and connection limits. The [verification notes](docs/VERIFICATION.md) separate automated checks from physical hardware testing.
 
 ## Quick settings and privacy
 
@@ -102,7 +116,7 @@ See [the guide](crates/native/README.md#whats-new-in-preview-23) for the control
 ## Viewer controls
 
 - Click **Apps** for App Switcher, **Controls** for Control Center or **Alerts** for Notification Center. Use **More** for volume, sleep, typing, phone-only mode and toolbar position.
-- Hover at the top of the phone-only window and click **Full viewer**. You can also right-click the DeviceSteer tray icon and choose **Show full viewer**.
+- Right-click the phone handle and choose **Full viewer**. You can also right-click the DeviceSteer tray icon and choose **Show full viewer**.
 - **Settings** opens the main panel. **Settings → All tools** has the full menu. Keyboard shortcuts are optional.
 
 ## Audio and connections from Preview 14
@@ -123,7 +137,7 @@ See [the guide](crates/native/README.md#whats-new-in-preview-23) for the control
 - **Settings → Performance** changes the preview size and frame limit while viewing. Start with Balanced for full resolution. Try **Fit** to shrink the preview buffers in a small window, or Smooth for more frequent updates. The incoming stream and recording resolution stay the same.
 - **Settings → Connection** shows incoming FPS, lost packets, reply time and frame jitter. A dropped session can retry the same verified iPhone over USB or previously paired Wi-Fi. Recording and clipboard sync require a fresh start after recovery.
 - **Settings → Recording** shows time, size and audio activity. The recorder checks available space and tries to save early when storage runs low. PC speaker buffering adapts to late packets.
-- **Settings → General** lets you change shortcuts, open capture folders or minimize to the tray. In Phone only, hover at the top center to bring back the full viewer. The tray menu can restore the window, reconnect or stop viewing.
+- **Settings → General** lets you change shortcuts, open capture folders or minimize to the tray. In Phone only, click the expand icon on the navigation rail to restore the full viewer. The tray menu can restore the window, reconnect or stop viewing.
 - Display, connection and scrolling settings follow the selected phone. The scroll scheduler sends fewer outdated movements during a slow connection. See [measurements and hardware test limits](docs/VERIFICATION.md) for scrolling and decoder memory results.
 
 <p>
@@ -150,7 +164,7 @@ For an optional experiment, stop viewing, select **Settings → All tools → Pe
 | Tap, swipe, hold | Left-click, drag or right-click |
 | Scroll or pinch | Mouse wheel or two fingers, Ctrl + wheel to zoom |
 | Type | Click a text field. **More → Keyboard** releases the keyboard |
-| Move a phone-only window | **More → Phone only**, then drag the top handle |
+| Move a phone-only window | **Float**, then drag the six dots above the phone |
 | Keep the viewer on top | Click the pushpin next to the camera |
 | Open Control Center or Notification Center | **Controls** or **Alerts** |
 | Capture a screenshot or toggle MP4 recording | Camera or red record button, also in **Settings → Recording** |

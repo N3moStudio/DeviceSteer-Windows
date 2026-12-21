@@ -1,18 +1,23 @@
 //! Independent, non-activating owned windows. The phone owns the session,
 //! while the rails own their pointer capture and never forward a tap to iOS.
 use super::{
-    rail_layout::{Choice, Place, RAILS, layout},
+    rail_layout::{Choice, Place, RAILS, controls},
     *,
 };
 use serde_json::{Value, json};
 const CLASS: windows::core::PCWSTR = w!("DeviceSteer.FloatRail");
 const REFLOW: u32 = WM_APP + 65;
+// Slot 2 is independent of both customizable rails. It can always be
+// used to move the phone and restore the controls, even if both are hidden.
+const GRIP_SLOT: usize = RAILS.len();
+const RESET_PHONE: usize = 20;
 
 #[derive(Clone, Copy)]
 struct Host {
     hwnd: HWND,
     place: Place,
     over: Option<Action>,
+    hovering_grip: bool,
     wheel: i32,
 }
 
@@ -27,7 +32,7 @@ struct Press {
 
 thread_local! {
     static PREFS:Cell<[Choice;2]>=Cell::new([Choice::default();2]);
-    static WINDOWS:Cell<[Option<Host>;2]>=const{Cell::new([None;2])};
+    static WINDOWS:Cell<[Option<Host>;GRIP_SLOT+1]>=const{Cell::new([None;GRIP_SLOT+1])};
     static LAST:Cell<Option<Status>>=const{Cell::new(None)};
     static POSTED:Cell<bool>=const{Cell::new(false)};
     static PRESS:Cell<Option<Press>>=const{Cell::new(None)};
@@ -120,19 +125,17 @@ fn reflow(owner: HWND) {
     let places = show
         .then(|| owner_bounds(owner))
         .flatten()
-        .map(|(phone, work, dpi)| layout(prefs, phone, work, dpi));
+        .map(|(phone, work, dpi)| controls(prefs, phone, work, dpi))
+        .unwrap_or_default();
     let changed_session = old.map(|s| s.session) != next.map(|s| s.session);
     for (i, h) in WINDOWS.get().into_iter().enumerate() {
-        let active = places.is_some() && !prefs[i].hidden;
         if let Some(host) = h
-            && (changed_session || !active)
+            && (changed_session || places[i].is_none())
         {
             let _ = unsafe { DestroyWindow(host.hwnd) };
         }
-        if let Some(places) = places
-            && active
-        {
-            let _ = place(owner, i, places[i], old != next);
+        if let Some(target) = places[i] {
+            let _ = place(owner, i, target, old != next);
         }
     }
 }
@@ -148,10 +151,10 @@ fn place(owner: HWND, i: usize, p: Place, refresh: bool) -> Result<()> {
             CreateWindowExW(
                 WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW,
                 CLASS,
-                if i == 0 {
-                    w!("DeviceSteer navigation")
-                } else {
-                    w!("DeviceSteer tools")
+                match i {
+                    GRIP_SLOT => w!("Drag to move iPhone · Right-click for controls"),
+                    0 => w!("DeviceSteer navigation"),
+                    _ => w!("DeviceSteer tools"),
                 },
                 WS_POPUP,
                 r.left,
@@ -169,6 +172,7 @@ fn place(owner: HWND, i: usize, p: Place, refresh: bool) -> Result<()> {
             hwnd,
             place: p,
             over: None,
+            hovering_grip: false,
             wheel: 0,
         });
         host.place = p;
@@ -185,7 +189,8 @@ fn place(owner: HWND, i: usize, p: Place, refresh: bool) -> Result<()> {
             )?;
         }
         if resized {
-            let region = CreateRoundRectRgn(0, 0, width + 1, height + 1, width, width);
+            let d = width.min(height);
+            let region = CreateRoundRectRgn(0, 0, width + 1, height + 1, d, d);
             if !region.is_invalid() && SetWindowRgn(hwnd, Some(region), true) == 0 {
                 let _ = DeleteObject(region.into());
             }
@@ -293,6 +298,9 @@ fn choose(owner: HWND, selected: Option<usize>, status: Status) -> Result<usize>
             MF_ENABLED,
         )?;
         item(7, "Reset both rails", MF_ENABLED)?;
+        if !status.study {
+            item(RESET_PHONE, "Reset phone size", MF_ENABLED)?;
+        }
         separator()?;
         for (i, (a, name)) in SHORTCUTS.iter().enumerate() {
             item(
@@ -362,6 +370,17 @@ pub(super) fn menu(owner: HWND, selected: Option<usize>, status: Status) {
     {
         return;
     }
+    if id == RESET_PHONE {
+        // The menu can outlive a switch to Study. Its temporary bounds
+        // must never be persisted as the user's Float size.
+        if !status.study
+            && LAST.get().is_some_and(|s| !s.study)
+            && floating::reset_float_size(owner)
+        {
+            persist(owner);
+        }
+        return;
+    }
     let mut prefs = PREFS.get();
     if change(&mut prefs, selected, id) {
         PREFS.set(prefs);
@@ -373,7 +392,7 @@ pub(super) fn menu(owner: HWND, selected: Option<usize>, status: Status) {
 
 fn wheel(owner: HWND, i: usize, mut host: Host, wp: WPARAM) {
     const CONTROL: usize = 0x0008; // WM_MOUSEWHEEL, MK_CONTROL
-    if wp.0 & CONTROL == 0 || PRESS.get().is_some() {
+    if i == GRIP_SLOT || wp.0 & CONTROL == 0 || PRESS.get().is_some() {
         return;
     }
     let delta = host.wheel + (wp.0 >> 16) as i16 as i32;
@@ -496,6 +515,44 @@ fn pointer(owner: HWND, i: usize, mut h: Host, msg: u32, lp: LPARAM) {
     }
 }
 
+fn grip_pointer(owner: HWND, mut host: Host, msg: u32) {
+    unsafe {
+        if msg == WM_MOUSEMOVE {
+            if let Ok(cursor) = LoadCursorW(None, IDC_SIZEALL) {
+                let _ = SetCursor(Some(cursor));
+            }
+            if !host.hovering_grip && track(host.hwnd, TME_LEAVE) {
+                host.hovering_grip = true;
+                remember(GRIP_SLOT, Some(host));
+                let _ = InvalidateRect(Some(host.hwnd), None, false);
+            }
+        } else if msg == WM_LBUTTONDOWN
+            && GetCapture().is_invalid()
+            && floating::active()
+            && APP.with(|slot| {
+                slot.try_borrow().is_ok_and(|app| {
+                    app.as_ref().is_some_and(|a| {
+                        a.hwnd == owner
+                            && Status::of(a)
+                                .zip(LAST.get())
+                                .is_some_and(|(a, b)| a.session == b.session)
+                    })
+                })
+            })
+        {
+            // The native move loop handles snapping, DPI changes and
+            // capture cancellation. It can dispatch messages recursively.
+            // No App borrow or touchscreen press crosses this boundary.
+            let _ = SendMessageW(
+                owner,
+                WM_NCLBUTTONDOWN,
+                Some(WPARAM(HTCAPTION as usize)),
+                Some(LPARAM(GetMessagePos() as isize)),
+            );
+        }
+    }
+}
+
 unsafe extern "system" fn procedure(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
     unsafe {
         if msg == WM_MOUSEACTIVATE {
@@ -526,16 +583,23 @@ unsafe extern "system" fn procedure(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM
                     let (w, h) = (r.right - r.left, r.bottom - r.top);
                     if w > 0 && h > 0 {
                         let mut c = Canvas::new(w as u32, h as u32, host.place.scale);
-                        RAILS[i].paint(&mut c, status.pin, status.view_only, host.over);
+                        if i == GRIP_SLOT {
+                            phone_grip::paint(&mut c, host.hovering_grip);
+                        } else {
+                            RAILS[i].paint(&mut c, status.pin, status.view_only, host.over);
+                        }
                         App::blit(dc, &mut c, 0, 0, w, h);
                     }
                 }
                 let _ = EndPaint(hwnd, &ps);
             }
+            WM_LBUTTONDOWN | WM_MOUSEMOVE | WM_LBUTTONUP if i == GRIP_SLOT => {
+                grip_pointer(owner, host, msg)
+            }
             WM_LBUTTONDOWN | WM_MOUSEMOVE | WM_LBUTTONUP => pointer(owner, i, host, msg, lp),
             WM_RBUTTONUP if PRESS.get().is_none() => {
                 if let Some(status) = LAST.get() {
-                    menu(owner, Some(i), status);
+                    menu(owner, (i != GRIP_SLOT).then_some(i), status);
                 }
             }
             WM_CAPTURECHANGED | WM_CANCELMODE => {
@@ -548,6 +612,7 @@ unsafe extern "system" fn procedure(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM
             }
             LEAVE => {
                 host.over = None;
+                host.hovering_grip = false;
                 remember(i, Some(host));
                 let _ = InvalidateRect(Some(hwnd), None, false);
             }
@@ -562,6 +627,29 @@ unsafe extern "system" fn procedure(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn phone_grip_cannot_resize_hide_or_reset_an_individual_rail() {
+        let prefs = [Choice::default(); 2];
+        let mut candidate = prefs;
+        for id in [1, 2, 3, RESET_PHONE] {
+            assert!(!change(&mut candidate, None, id));
+            assert_eq!(candidate, prefs);
+        }
+        assert!(SHORTCUTS.get(RESET_PHONE - 8).is_none());
+        let original = PREFS.replace(prefs);
+        let host = Host {
+            hwnd: HWND_MESSAGE,
+            place: Place {
+                rect: RECT::default(),
+                scale: 1.,
+            },
+            over: None,
+            hovering_grip: false,
+            wheel: 0,
+        };
+        wheel(HWND_MESSAGE, GRIP_SLOT, host, WPARAM((120 << 16) | 8));
+        assert_eq!(PREFS.replace(original), prefs);
+    }
     #[test]
     fn rail_status_follows_the_phone_and_respects_privacy_and_minimize() {
         let mut a = App::new(HWND_MESSAGE, Preferences::read(&Value::Null), 1.);

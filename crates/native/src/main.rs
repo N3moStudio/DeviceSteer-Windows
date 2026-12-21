@@ -510,6 +510,8 @@ mod tests {
                     Controls,
                     Alerts,
                     More,
+                    FitWindow,
+                    Fullscreen,
                     Pin,
                     Shot,
                     Record(true),

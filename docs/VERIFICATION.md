@@ -1,6 +1,15 @@
-# Preview 23 verification
+# Preview 24 verification
 
 Local testing used Linux x86-64, a Windows x64 build under Wine, and Windows cross-compilers. No physical iPhone or Windows laptop was attached. See [GitHub Actions](https://github.com/N3moStudio/DeviceSteer-Windows/actions) for the native Windows jobs for each commit.
+
+## Preview 24 checks
+
+- The control repaint test compares the changed regions to a full render after Apps, Home, Alerts, leaving the controls, keyboard, Full screen, Fit and Settings. It requires that no partial repaint overlaps the mirror and that fewer than 20 percent of the window pixels are painted per transition. At 536 × 641, the Apps to Home transition painted 7,772 of 343,576 pixels. This measures the area drawn, not total CPU or screen latency.
+- The scroll tests cover reversal, queued input and interruptible stationary reports. Four 16 ms samples and the final interval now take about 80 ms of scheduled time. The earlier path waited 65 ms before four more 16 ms waits. Windows scheduling and iPhone processing can add delay.
+- Geometry tests exercise independent rail sizing, dots and hit areas, placement against work-area boundaries, centered edge drags and fixed opposite corners. Swipe tests cover the clock and battery, horizontal movement, taps, and the center of the screen. Other tests check the one-second menu trigger area and tab selection after focus changes.
+- The small-preview tests cover modest downscaling of 336 × 720 frames, flat colors, contrast on thin strokes, and preservation of straight edges and color channels. These tests exercise the CPU-backed filter.
+
+On a paired device, play a video while moving the mouse between the navigation buttons and the background. Try a trackpad reversal and a tap immediately after scrolling. Compare small text in Float with Study at several display scales. Pull down from each corner, then let the menu appear by holding the pointer over the battery. Check that moving the phone handle does not tap the display. Resize from all four edges, open Settings twice and check that the viewer stays open. Repeat over Wi-Fi and USB. These device checks require the laptop and iPhone.
 
 ## Preview 23 checks
 

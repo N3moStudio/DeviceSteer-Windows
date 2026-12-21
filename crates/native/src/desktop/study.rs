@@ -11,7 +11,7 @@ impl App {
         // or choosing a preview size. reset_stats calls update_limit.
         self.reset_stats();
         if self.ui.floating {
-            toolbar::introduce(self);
+            toolbar::sync(self);
         }
     }
 

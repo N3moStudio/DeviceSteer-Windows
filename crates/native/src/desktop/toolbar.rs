@@ -1,6 +1,7 @@
-//! Owned, non-activating controls for the borderless phone. Show them briefly
-//! on entry, then on demand above both GDI and composition video.
+//! The Float menu requires a deliberate hover over the battery corner.
+//! Keep it below the gesture area and out of the way during a pointer drag.
 use super::*;
+mod phone_grip;
 mod rail_layout;
 mod rail_style;
 mod rails;
@@ -10,7 +11,7 @@ use std::cell::Cell;
 use strip::*;
 const CLASS: windows::core::PCWSTR = w!("DeviceSteer.Hover");
 const UPDATE: u32 = WM_APP + 63;
-const INTRODUCE: u32 = WM_APP + 64;
+const DWELL_MS: u32 = 1000;
 const HIDE: usize = 1;
 const HINT_MS: u32 = 3000;
 // TrackMouseEvent notifications are declared under Common Controls in Win32.
@@ -46,37 +47,9 @@ thread_local! {
     static WAITING:Cell<bool>=const{Cell::new(false)};
 }
 
-impl Layout {
-    fn new(bounds: RECT, scale: f32) -> Self {
-        Self::at(bounds.left, bounds.top, bounds.right - bounds.left, scale)
-    }
-    fn trigger(self, pt: POINT) -> bool {
-        // The owner is already hit-tested. Accept its whole top strip,
-        // including the clock and battery, but never pop a button under a
-        // resting pointer. Allow for the gap above the drag grip.
-        let y = (pt.y - self.y) as f32 / self.scale;
-        (-2.5..GRIP).contains(&y)
-    }
-    fn under_button(self, pt: POINT) -> bool {
-        self.hit(
-            (pt.x - self.x) as f32 / self.scale,
-            (pt.y - self.y) as f32 / self.scale,
-        )
-        .is_some()
-    }
-}
-
-// Compact layout changes happen while App is borrowed. Let the move, DPI
-// and focus messages finish before creating the non-activating toolbar.
-pub(super) fn introduce(a: &App) {
-    unsafe {
-        let _ = PostMessageW(
-            Some(a.hwnd),
-            INTRODUCE,
-            WPARAM(a.generation),
-            LPARAM(a.epoch as isize),
-        );
-    }
+fn battery_corner(width: i32, x: i32, y: i32, scale: f32) -> bool {
+    let span = (width as f32 * 0.29).min(66. * scale).round() as i32;
+    (width - span..width).contains(&x) && (0..(26. * scale).round() as i32).contains(&y)
 }
 
 pub(super) fn register(instance: HINSTANCE) -> Result<()> {
@@ -118,12 +91,12 @@ fn track(hwnd: HWND, flags: TRACKMOUSEEVENT_FLAGS) -> bool {
         cbSize: size_of::<TRACKMOUSEEVENT>() as u32,
         dwFlags: flags,
         hwndTrack: hwnd,
-        dwHoverTime: 180,
+        dwHoverTime: DWELL_MS,
     };
     unsafe { TrackMouseEvent(&mut request).is_ok() }
 }
 
-fn eligible(owner: HWND, intro: bool) -> Option<Layout> {
+fn eligible(owner: HWND) -> Option<Layout> {
     unsafe {
         // Check actual cursor ownership as well as the queued message. A
         // delayed hover from a previous drag cannot take over a new contact.
@@ -135,25 +108,42 @@ fn eligible(owner: HWND, intro: bool) -> Option<Layout> {
         }
         let mut bounds = RECT::default();
         GetWindowRect(owner, &mut bounds).ok()?;
-        let layout = Layout::new(bounds, (GetDpiForWindow(owner) as f32 / 96.).max(1.));
+        let scale = (GetDpiForWindow(owner) as f32 / 96.).max(1.);
         let mut pt = POINT::default();
         GetCursorPos(&mut pt).ok()?;
-        if intro {
-            (!layout.under_button(pt)).then_some(layout)
-        } else {
-            (layout.trigger(pt) && WindowFromPoint(pt) == owner).then_some(layout)
+        let span = bounds.right - bounds.left;
+        if WindowFromPoint(pt) != owner
+            || !battery_corner(span, pt.x - bounds.left, pt.y - bounds.top, scale)
+        {
+            return None;
         }
+        let mut layout = Layout::at(bounds.left, bounds.top, span, scale);
+        // Even a short landscape phone can sit against the taskbar.
+        let mut info = MONITORINFO {
+            cbSize: size_of::<MONITORINFO>() as u32,
+            ..Default::default()
+        };
+        if GetMonitorInfoW(
+            MonitorFromWindow(owner, MONITOR_DEFAULTTONEAREST),
+            &mut info,
+        )
+        .as_bool()
+            && layout.y + (HEIGHT * scale).round() as i32 > info.rcWork.bottom
+        {
+            layout.y = bounds.top - ((HEIGHT + 5.) * scale).round() as i32;
+            if layout.y < info.rcWork.top {
+                return None;
+            }
+        }
+        Some(layout)
     }
 }
 
-fn show(owner: HWND, session: Option<(usize, usize)>) -> Result<()> {
+fn show(owner: HWND) -> Result<()> {
     let Some(status) = APP.with(|slot| Status::of(slot.try_borrow().ok()?.as_ref()?)) else {
         return Ok(());
     };
-    if session.is_some_and(|s| s != status.session) {
-        return Ok(());
-    }
-    let Some(layout) = eligible(owner, session.is_some()) else {
+    let Some(layout) = eligible(owner) else {
         return Ok(());
     };
     unsafe {
@@ -180,7 +170,7 @@ fn show(owner: HWND, session: Option<(usize, usize)>) -> Result<()> {
         if !rgn.is_invalid() && SetWindowRgn(hwnd, Some(rgn), false) == 0 {
             let _ = DeleteObject(rgn.into());
         }
-        // On entry and side hovers the pointer can be outside the toolbar.
+        // The pointer starts above the menu, outside all buttons.
         // TME_LEAVE would immediately close it. Arm that only upon entry.
         WAITING.set(true);
         if SetTimer(Some(hwnd), HIDE, HINT_MS, None) == 0 {
@@ -290,28 +280,9 @@ unsafe extern "system" fn procedure(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM
                 }
                 match msg {
                     WM_MOUSEMOVE => {
-                        let cursor = if hit.is_some() {
-                            IDC_HAND
-                        } else if y < GRIP {
-                            IDC_SIZEALL
-                        } else {
-                            IDC_ARROW
-                        };
+                        let cursor = if hit.is_some() { IDC_HAND } else { IDC_ARROW };
                         if let Ok(c) = LoadCursorW(None, cursor) {
                             let _ = SetCursor(Some(c));
-                        }
-                    }
-                    WM_LBUTTONDOWN if y < GRIP => {
-                        let owner = GetWindow(hwnd, GW_OWNER);
-                        let pt = GetMessagePos();
-                        let _ = DestroyWindow(hwnd);
-                        if let Ok(owner) = owner {
-                            let _ = SendMessageW(
-                                owner,
-                                WM_NCLBUTTONDOWN,
-                                Some(WPARAM(HTCAPTION as usize)),
-                                Some(LPARAM(pt as isize)),
-                            );
                         }
                     }
                     WM_LBUTTONDOWN if hit.is_some() => {
@@ -377,29 +348,21 @@ pub(super) fn message(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> Option<LR
             }
             _ => {}
         }
-    } else if matches!(
-        msg,
-        WM_MOUSEMOVE | WM_NCMOUSEMOVE | HOVER | WM_NCMOUSEHOVER | INTRODUCE
-    ) && floating::active()
-    {
-        // Don't query the monitor and actual cursor position on every move.
-        // Cheap client coordinates rule out motion below the top strip.
-        if msg == WM_MOUSEMOVE && wp.0 & 0x73 == 0 && (lp.0 >> 16) as u16 <= 128 {
-            let dpi = unsafe { GetDpiForWindow(hwnd) };
-            if u32::from((lp.0 >> 16) as u16) * 96 <= 26 * dpi {
-                track(hwnd, TME_HOVER);
+    } else if matches!(msg, WM_MOUSEMOVE | HOVER) && floating::active() && wp.0 & 0x73 == 0 {
+        if msg == HOVER {
+            let _ = show(hwnd);
+            return Some(LRESULT(0));
+        }
+        let (x, y) = (lp.0 as i16 as i32, (lp.0 >> 16) as i16 as i32);
+        if (0..=128).contains(&y) {
+            let mut client = RECT::default();
+            unsafe {
+                if GetClientRect(hwnd, &mut client).is_ok()
+                    && battery_corner(client.right, x, y, GetDpiForWindow(hwnd) as f32 / 96.)
+                {
+                    track(hwnd, TME_HOVER);
+                }
             }
-        } else if msg == WM_NCMOUSEMOVE && wp.0 == HTCAPTION as usize {
-            // The clock area doubles as the top-left window drag handle.
-            track(hwnd, TME_HOVER | TME_NONCLIENT);
-        } else if msg == INTRODUCE {
-            let _ = show(hwnd, Some((wp.0, lp.0 as usize)));
-            return Some(LRESULT(0));
-        } else if (msg == HOVER && wp.0 & 0x73 == 0)
-            || (msg == WM_NCMOUSEHOVER && wp.0 == HTCAPTION as usize)
-        {
-            let _ = show(hwnd, None);
-            return Some(LRESULT(0));
         }
     }
     None
@@ -450,62 +413,25 @@ mod tests {
         }
     }
     #[test]
-    fn hover_begins_on_grip_and_buttons_fit_small_windows() {
+    fn only_the_battery_corner_reveals_the_menu_and_it_never_covers_the_swipe_origin() {
+        assert_eq!(DWELL_MS, 1000);
         for scale in [1., 1.25, 1.5, 2., 3.] {
-            for width in [140., 340., 668.] {
-                let b = RECT {
-                    left: -1800,
-                    top: 80,
-                    right: -1800 + (width * scale) as i32,
-                    bottom: 80 + (90. * scale) as i32,
-                };
-                let layout = Layout::new(b, scale);
-                assert!(
-                    layout.x >= b.left
-                        && layout.x + (layout.width * scale).round() as i32 <= b.right
-                );
-                assert!(layout.y + (HEIGHT * scale).round() as i32 <= b.bottom);
-                let center = POINT {
-                    x: (b.left + b.right) / 2,
-                    y: b.top + (12. * scale).round() as i32,
-                };
-                assert!(layout.trigger(center));
-                for x in [b.left + 28, center.x, b.right - 28] {
-                    let top = POINT { x, ..center };
-                    assert!(layout.trigger(top));
-                    assert!(!layout.under_button(top));
-                }
-                let first = POINT {
-                    x: layout.x + (20. * scale).round() as i32,
-                    y: layout.y + ((GRIP + 10.) * scale).round() as i32,
-                };
-                assert!(layout.under_button(first));
-                assert!(!layout.trigger(first));
-                assert!(!layout.trigger(POINT {
-                    y: b.top + (40. * scale).round() as i32,
-                    ..center
-                }));
-                assert_eq!(
-                    layout.hit(
-                        (center.x - layout.x) as f32 / scale,
-                        (center.y - layout.y) as f32 / scale
-                    ),
-                    None
-                );
-                assert_eq!(BUTTONS[0].0, Action::Float);
-                assert_eq!(BUTTONS[1].0, Action::ViewOnly);
-                assert_eq!(layout.hit(layout.width - 15., GRIP + 15.), Some(1));
-                assert!(BUTTONS.iter().any(|(a, _, _)| *a == Action::Study));
-                for x in [8., layout.width / 2., layout.width - 40.] {
-                    assert_eq!(layout.hit(x, GRIP + 15.), Some(0));
-                }
+            for width in [140., 200., 340., 668.] {
+                let span = (width * scale) as i32;
+                let b = Layout::at(-1800, 80, span, scale);
+                assert!(b.x >= -1800 && b.x + (b.width * scale).round() as i32 <= -1800 + span);
+                let y = (12. * scale) as i32;
+                assert!(!battery_corner(span, 12, y, scale));
+                assert!(!battery_corner(span, span / 2, y, scale));
+                assert!(battery_corner(span, span - (18. * scale) as i32, y, scale));
+                assert!(!battery_corner(span, span - 6, (28. * scale) as i32, scale));
+                assert!(b.y - 80 > (26. * scale).round() as i32);
                 for i in 0..BUTTONS.len() {
-                    let Box2(x, y, w, h) = layout.button(i);
-                    assert!(w >= 30. && h >= 30.);
-                    assert_eq!(layout.hit(x + w / 2., y + h / 2.), Some(i));
+                    let Box2(x, y, w, h) = b.button(i);
+                    assert!(w >= 40. && h >= 40. && x + w <= b.width && y + h <= HEIGHT);
+                    assert_eq!(b.hit(x + w / 2., y + h / 2.), Some(i));
                 }
-                assert_eq!(layout.hit(-1., 32.), None);
-                assert_eq!(layout.hit(layout.width + 1., 32.), None);
+                assert_eq!(b.hit(-1., 20.), None);
             }
         }
     }

@@ -143,6 +143,7 @@ pub fn run() {
     for kind in [
         "work",
         "work-dark",
+        "work-typing",
         "work-more",
         "work-compact",
         "work-landscape",
@@ -287,6 +288,7 @@ pub fn run() {
                     ui.hidden = true;
                     ui.connected = Some(Transport::Usb);
                     ui.expanded = kind == "work-more";
+                    ui.keyboard = kind == "work-typing";
                     ui.output_status = "Receiver open";
                     match kind {
                         "work-compact" => (450, 595),
@@ -298,7 +300,7 @@ pub fn run() {
                         _ => (536, 641),
                     }
                 } else if ui.floating {
-                    (320, 695)
+                    (254, 550)
                 } else if ui.side {
                     (1016, 754)
                 } else {
@@ -351,8 +353,9 @@ pub fn run() {
         }
         c.p.save_png(format!("{root}/Rust-{kind}.png")).unwrap();
         if ui.floating {
-            preview_float(&root, &c);
+            preview_float(&root, &c, "float");
             preview_hover(&mut c);
+            preview_float(&root, &c, "float-menu");
             c.p.save_png(format!("{root}/Rust-return.png")).unwrap();
         }
     }
@@ -464,16 +467,20 @@ fn settings_panels(root: &str) {
 #[path = "desktop/toolbar/rail_style.rs"]
 mod rail_style;
 
-// The three HWNDs share no backing surface on Windows. For this fixture,
+#[path = "desktop/toolbar/phone_grip.rs"]
+mod phone_grip;
+
+// The four HWNDs share no backing surface on Windows. For this fixture,
 // compose their independent renders on a neutral desktop at 125% scaling.
-fn preview_float(root: &str, phone: &Canvas) {
+fn preview_float(root: &str, phone: &Canvas, name: &str) {
     use rail_style::Rail;
     use tiny_skia::{Color, PixmapPaint, Transform};
     let pad = 20;
     let dpi = 1.25;
+    let top = pad + ((phone_grip::HEIGHT + 5.) * dpi).round() as u32;
     let x = pad + phone.p.width() + (10_f32 * dpi).round() as u32;
     let width = (Rail::Navigation.width() * dpi).round() as u32;
-    let mut desktop = Canvas::new(x + width + pad, phone.p.height() + 2 * pad, 1.);
+    let mut desktop = Canvas::new(x + width + pad, phone.p.height() + top + pad, 1.);
     desktop.p.fill(Color::from_rgba8(229, 234, 242, 255));
     let mut place = |x: u32, y: u32, c: &Canvas| {
         desktop.p.draw_pixmap(
@@ -485,21 +492,29 @@ fn preview_float(root: &str, phone: &Canvas) {
             None,
         );
     };
-    place(pad, pad, phone);
+    place(pad, top, phone);
+    let mut grip = Canvas::new(
+        (phone_grip::WIDTH * dpi).round() as u32,
+        (phone_grip::HEIGHT * dpi).round() as u32,
+        dpi,
+    );
+    grip.p.fill(Color::TRANSPARENT);
+    phone_grip::paint(&mut grip, false);
+    place(pad + (phone.p.width() - grip.p.width()) / 2, pad, &grip);
     for rail in [Rail::Navigation, Rail::Tools] {
         let height = (rail.height() * dpi).round() as u32;
         let mut layer = Canvas::new(width, height, dpi);
         layer.p.fill(Color::TRANSPARENT);
         rail.paint(&mut layer, true, false, None);
         let y = match rail {
-            Rail::Navigation => pad,
-            Rail::Tools => pad + phone.p.height() - height,
+            Rail::Navigation => top,
+            Rail::Tools => top + phone.p.height() - height,
         };
         place(x, y, &layer);
     }
     desktop
         .p
-        .save_png(format!("{root}/Rust-float.png"))
+        .save_png(format!("{root}/Rust-{name}.png"))
         .unwrap();
 }
 
@@ -507,7 +522,7 @@ fn preview_float(root: &str, phone: &Canvas) {
 mod strip;
 
 fn preview_hover(phone: &mut Canvas) {
-    let bar = strip::Layout::at(0, 0, phone.p.width() as i32, phone.s);
+    let bar = strip::Layout::at(0, 0, phone.p.width() as i32, 1.25);
     let mut layer = Canvas::new(
         (bar.width * bar.scale).round() as u32,
         (strip::HEIGHT * bar.scale).round() as u32,

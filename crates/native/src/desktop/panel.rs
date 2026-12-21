@@ -2,7 +2,7 @@
 //! No nested event loop, and no timer when the graphs are out of sight.
 use super::{tools::Tool, *};
 use crate::settings::finder::{Finder, ROWS};
-use crate::settings::{Chart, Choice, H, Page, Panel, Targets, W};
+use crate::settings::{Chart, Choice, H, Page, Panel, TabState, Targets, W};
 use std::cell::Cell;
 const CLASS: windows::core::PCWSTR = w!("DeviceSteer.Settings");
 const STYLE: WINDOW_STYLE = WINDOW_STYLE(WS_CAPTION.0 | WS_SYSMENU.0);
@@ -30,6 +30,22 @@ struct State {
     session: Option<(usize, usize, Mode)>,
 }
 impl State {
+    fn tab_state(&self) -> TabState {
+        TabState {
+            motion: self
+                .slide
+                .map(|(page, start)| (page, start.elapsed().as_secs_f32() / DURATION)),
+            hover: self.hover,
+            focus: self.focus,
+            down: self.down,
+        }
+    }
+
+    fn clear_pointer(&mut self) {
+        self.down = None;
+        self.hover = None;
+    }
+
     fn panel<'a>(&'a self, app: &'a App) -> Panel<'a> {
         Panel {
             ui: &app.ui,
@@ -190,8 +206,44 @@ pub(super) fn register(instance: HINSTANCE) -> Result<()> {
     Ok(())
 }
 
+// A Settings click can otherwise open the red Windows close target right
+// under the cursor, so a second click closes the panel immediately. Keep
+// the original centering whenever the pointer is clear of that corner.
+fn avoid_close_target(r: RECT, work: RECT, dpi: u32, pointer: POINT) -> RECT {
+    let px = |dip: i32| (dip * dpi as i32 + 95) / 96;
+    let pad = px(6);
+    let left = r.right - px(60);
+    let bottom = r.top + px(40);
+    if !(left..r.right + pad).contains(&pointer.x) || !(r.top - pad..bottom).contains(&pointer.y) {
+        return r;
+    }
+    // Prefer moving down or sideways so the pointer also stays off the
+    // client controls. Never place a caption outside the monitor work area.
+    for (dx, dy) in [
+        (0, pointer.y + pad + 1 - r.top),
+        (pointer.x - r.right - pad, 0),
+        (pointer.x - left + 1, 0),
+        (0, pointer.y - bottom),
+    ] {
+        let moved = RECT {
+            left: r.left + dx,
+            right: r.right + dx,
+            top: r.top + dy,
+            bottom: r.bottom + dy,
+        };
+        if moved.left >= work.left
+            && moved.top >= work.top
+            && moved.right <= work.right
+            && moved.bottom <= work.bottom
+        {
+            return moved;
+        }
+    }
+    r
+}
+
 // Reduce the client scale on small screens so every control remains reachable.
-fn bounds(anchor: RECT, dpi: u32) -> Result<RECT> {
+fn bounds(anchor: RECT, dpi: u32, opening: bool) -> Result<RECT> {
     unsafe {
         let mut mi = MONITORINFO {
             cbSize: size_of::<MONITORINFO>() as u32,
@@ -215,12 +267,18 @@ fn bounds(anchor: RECT, dpi: u32) -> Result<RECT> {
         let top = ((anchor.top + anchor.bottom - height) / 2)
             .min(r.bottom - height)
             .max(r.top);
-        Ok(RECT {
+        let bounds = RECT {
             left,
             top,
             right: left + width,
             bottom: top + height,
-        })
+        };
+        let mut cursor = POINT::default();
+        if opening && GetCursorPos(&mut cursor).is_ok() {
+            Ok(avoid_close_target(bounds, r, dpi, cursor))
+        } else {
+            Ok(bounds)
+        }
     }
 }
 pub(super) fn theme_changed() {
@@ -241,12 +299,12 @@ pub(super) fn open(owner: HWND, page: Option<Page>) -> Result<()> {
         STATE.with_borrow_mut(|s| s.page = page.unwrap_or(Page::Quick));
         let mut anchor = RECT::default();
         GetWindowRect(owner, &mut anchor)?;
-        let r = bounds(anchor, GetDpiForWindow(owner))?;
+        let r = bounds(anchor, GetDpiForWindow(owner), true)?;
         let instance = HINSTANCE(GetModuleHandleW(None)?.0);
         let hwnd = CreateWindowExW(
             EX,
             CLASS,
-            w!("DeviceSteer"),
+            w!("DeviceSteer · Settings"),
             STYLE,
             r.left,
             r.top,
@@ -568,6 +626,9 @@ unsafe extern "system" fn procedure(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM
         match msg {
             WM_ERASEBKGND => return LRESULT(1),
             WM_SHOWWINDOW => {
+                if wp.0 == 0 {
+                    STATE.with_borrow_mut(State::clear_pointer);
+                }
                 VISIBLE.set(wp.0 != 0);
                 sync_timer(hwnd);
             }
@@ -578,7 +639,11 @@ unsafe extern "system" fn procedure(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM
                 STATE.replace(State::default());
             }
             WM_DPICHANGED => {
-                if let Ok(r) = bounds(*(lp.0 as *const RECT), wp.0 as u16 as u32) {
+                STATE.with_borrow_mut(|s| {
+                    s.clear_pointer();
+                    s.targets = Targets::default();
+                });
+                if let Ok(r) = bounds(*(lp.0 as *const RECT), wp.0 as u16 as u32, false) {
                     let _ = SetWindowPos(
                         hwnd,
                         None,
@@ -596,10 +661,10 @@ unsafe extern "system" fn procedure(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM
                 let (width, _, scale) = dimensions(hwnd);
                 let mut finished = true;
                 STATE.with_borrow_mut(|s| {
-                    let Some((prev, at)) = s.slide else {
+                    let tabs = s.tab_state();
+                    let Some((_, t)) = tabs.motion else {
                         return;
                     };
-                    let t = at.elapsed().as_secs_f32() / DURATION;
                     finished = t >= 1. || !VISIBLE.get() || width <= 0;
                     if finished {
                         s.slide = None;
@@ -611,7 +676,7 @@ unsafe extern "system" fn procedure(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM
                     let dc = GetDC(Some(hwnd));
                     if !dc.0.is_null() {
                         let mut c = Canvas::new(width as u32, h as u32, scale);
-                        s.page.draw_tabs(&mut c, 1., Some((prev, t)));
+                        s.page.draw_tabs(&mut c, 1., tabs);
                         App::blit(dc, &mut c, 0, (67. * scale).round() as i32, width, h);
                         let _ = ReleaseDC(Some(hwnd), dc);
                     }
@@ -641,7 +706,7 @@ unsafe extern "system" fn procedure(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM
                     read_app(|a| {
                         STATE.with_borrow_mut(|s| {
                             if s.session != Some(a.session_key()) {
-                                s.down = None;
+                                s.clear_pointer();
                                 s.focus = None;
                             }
                             let key = if s.page == Page::Audio && VISIBLE.get() && a.prefs.audio {
@@ -651,19 +716,16 @@ unsafe extern "system" fn procedure(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM
                             };
                             watch_copy(hwnd, key);
                             s.targets = s.panel(a).paint(&mut c, &s.finder);
-                            if let Some((prev, at)) = s.slide {
-                                s.page.draw_tabs(
-                                    &mut c,
-                                    68.,
-                                    Some((prev, at.elapsed().as_secs_f32() / DURATION)),
-                                );
+                            if s.slide.is_some() || s.hover.is_some_and(Choice::main_tab) {
+                                s.page.draw_tabs(&mut c, 68., s.tab_state());
                             }
-                            if let Some((b, _)) =
+                            if let Some((b, id)) =
                                 s.targets.0.iter().find(|(_, v)| Some(*v) == s.hover)
+                                && !id.main_tab()
                             {
                                 let y = b.1 + b.3 - 3.;
                                 let ink = if s.down == s.hover {
-                                    crate::draw::MINT
+                                    crate::draw::WHITE
                                 } else {
                                     crate::draw::DIM
                                 };
@@ -725,6 +787,7 @@ unsafe extern "system" fn procedure(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM
                     let hit = s.targets.hit(x, y);
                     s.focus = None;
                     if msg == WM_LBUTTONDOWN {
+                        s.hover = hit;
                         s.down = hit;
                         None
                     } else {
@@ -732,8 +795,12 @@ unsafe extern "system" fn procedure(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM
                     }
                 });
                 if msg == WM_LBUTTONDOWN {
+                    track_leave(hwnd);
                     SetCapture(hwnd);
-                } else {
+                    if GetCapture() != hwnd {
+                        STATE.with_borrow_mut(State::clear_pointer);
+                    }
+                } else if GetCapture() == hwnd {
                     let _ = ReleaseCapture();
                     if let Some(id) = id {
                         execute(hwnd, id);
@@ -743,7 +810,14 @@ unsafe extern "system" fn procedure(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM
                 return LRESULT(0);
             }
             WM_CAPTURECHANGED | WM_CANCELMODE | WM_KILLFOCUS => {
-                STATE.with_borrow_mut(|s| s.down = None)
+                STATE.with_borrow_mut(|s| {
+                    s.down = None;
+                    if msg != WM_CAPTURECHANGED {
+                        s.hover = None;
+                        s.focus = None;
+                    }
+                });
+                refresh();
             }
             WM_KEYDOWN | WM_SYSKEYDOWN
                 if msg == WM_KEYDOWN || (wp.0 == VK_F10.0 as usize && lp.0 & (1 << 29) == 0) =>
@@ -797,6 +871,55 @@ unsafe extern "system" fn procedure(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM
 mod tests {
     use super::*;
     #[test]
+    fn opening_settings_keeps_the_pointer_outside_the_close_button() {
+        let work = RECT {
+            left: -1920,
+            top: -240,
+            right: 0,
+            bottom: 840,
+        };
+        for dpi in [96, 120, 144, 192] {
+            for (right, top) in [(-350, -105), (0, -240), (-4, -50)] {
+                let r = RECT {
+                    left: right - 800,
+                    right,
+                    top,
+                    bottom: top + 890,
+                };
+                let cursor = POINT {
+                    x: right - 18,
+                    y: top + 12,
+                };
+                let next = avoid_close_target(r, work, dpi, cursor);
+                assert!(next.left >= work.left && next.right <= work.right);
+                assert!(next.top >= work.top && next.bottom <= work.bottom);
+                assert_eq!(next.right - next.left, 800);
+                assert_eq!(next.bottom - next.top, 890);
+                assert!(
+                    cursor.y < next.top
+                        || cursor.x >= next.right
+                        || cursor.x < next.right - 60 * dpi as i32 / 96
+                );
+                let center = POINT {
+                    x: right - 400,
+                    y: top + 445,
+                };
+                let same = avoid_close_target(r, work, dpi, center);
+                assert_eq!((same.left, same.top), (r.left, r.top));
+            }
+        }
+        // Even a tightly fitted display can use horizontal clearance.
+        let r = RECT {
+            left: -1500,
+            top: -240,
+            right: 0,
+            bottom: 840,
+        };
+        let cursor = POINT { x: -22, y: -224 };
+        assert!(avoid_close_target(r, work, 144, cursor).right < cursor.x);
+    }
+
+    #[test]
     fn panel_timers_follow_visibility_and_tab_and_close_cleanly() {
         // Use a message-only window so headless builders exercise our real WndProc.
         unsafe {
@@ -823,6 +946,33 @@ mod tests {
             let send = |msg, w| SendMessageW(hwnd, msg, Some(WPARAM(w)), Some(LPARAM(0)));
             send(WM_SHOWWINDOW, 1);
             assert!(watching());
+            for msg in [WM_CANCELMODE, WM_KILLFOCUS] {
+                STATE.with_borrow_mut(|s| {
+                    s.hover = Some(Choice::Tools);
+                    s.focus = Some(Choice::Tools);
+                    s.down = Some(Choice::Tools);
+                });
+                send(msg, 0);
+                send(WM_LBUTTONUP, 0);
+                assert!(
+                    STATE.with_borrow(|s| s.down.is_none()
+                        && s.focus.is_none()
+                        && s.hover.is_none())
+                );
+                assert_eq!(HANDLE.get(), Some(hwnd));
+            }
+            for page in [
+                Page::Quick,
+                Page::Performance,
+                Page::Sound,
+                Page::Audio,
+                Page::Connection,
+                Page::General,
+            ] {
+                execute(hwnd, Choice::Tab(page));
+                assert_eq!(STATE.with_borrow(|s| s.page), page);
+                assert_eq!(HANDLE.get(), Some(hwnd));
+            }
             execute(hwnd, Choice::Tab(Page::Search));
             assert!(!watching());
             for ch in "battery limit".chars() {

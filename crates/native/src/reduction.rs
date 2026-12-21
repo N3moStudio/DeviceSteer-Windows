@@ -6,11 +6,16 @@ use std::time::{Duration, Instant};
 
 const MAX_OUTPUT: usize = 650_000;
 const MAX_TAPS: usize = 16;
+// The default Study window is 420 logical pixels tall, usually 420–630
+// physical pixels. These previews have already passed through the decoder's
+// Fit scaler and commonly shrink a further 1.1–1.8× before reaching GDI.
+const COMPACT_EDGE: usize = 720;
 
 #[derive(Default)]
 pub struct Reduction {
     pixels: Vec<u32>,
     row: Vec<[u16; 4]>,
+    previous: Vec<u32>,
     columns: Vec<Span>,
     size: [usize; 4],
     ready: bool,
@@ -62,6 +67,38 @@ impl Span {
     }
 }
 
+// Recover some contrast in thin neutral strokes after averaging. Only a
+// local peak or trough between BOTH neighbors qualifies, so straight edges,
+// flat areas and gradients don't acquire a halo. Leave colored pixels alone.
+// Keep the original row for the next pass to avoid directional feedback.
+fn restore_strokes(pixels: &mut [u32], width: usize, previous: &mut [u32]) {
+    let green = |p: u32| ((p >> 8) & 255) as i32;
+    let contrast = |a: u32, c: i32, b: u32| {
+        let (lo, hi) = (green(a), green(b));
+        c - c.clamp(lo.min(hi), lo.max(hi))
+    };
+    previous.copy_from_slice(&pixels[..width]);
+    for y in 1..pixels.len() / width - 1 {
+        let (rows, next) = pixels.split_at_mut((y + 1) * width);
+        let line = &mut rows[y * width..];
+        previous[0] = line[0];
+        for x in 1..width - 1 {
+            let p = line[x];
+            let above = std::mem::replace(&mut previous[x], p);
+            let c = green(p);
+            if c == 0 || c == 255 || p & 0xffffff != c as u32 * 0x010101 {
+                continue;
+            }
+            let dx = contrast(previous[x - 1], c, line[x + 1]);
+            let dy = contrast(above, c, next[x]);
+            // Limit the correction to 12 levels. Keep all three channels
+            // equal and retain the original high byte.
+            let level = (c + ((dx + dy) / 8).clamp(-12, 12)).clamp(0, 255);
+            line[x] = (p & 0xff000000) | (level as u32 * 0x010101);
+        }
+    }
+}
+
 impl Reduction {
     pub fn matches(&self, size: [usize; 4]) -> bool {
         self.size == size
@@ -89,12 +126,14 @@ impl Reduction {
     ) -> Option<&[u32]> {
         // Beyond the pixel budget or for small reductions, let Windows
         // filter as before. The limit also bounds the tap count and memory.
+        let compact = width.max(height) <= COMPACT_EDGE && width >= 3 && height >= 3;
         if w > 4096
             || h > 4096
             || width == 0
             || height == 0
-            || width > w / 2
-            || height > h / 2
+            || width >= w
+            || height >= h
+            || (!compact && (width > w / 2 || height > h / 2))
             || width * height > MAX_OUTPUT
             || w > width * (MAX_TAPS - 1)
             || h > height * (MAX_TAPS - 1)
@@ -110,6 +149,7 @@ impl Reduction {
                 pixels: vec![0; width * height],
                 columns: (0..width).map(|x| Span::new(w, width, x)).collect(),
                 row: vec![[0; 4]; w],
+                previous: vec![0; if compact { width } else { 0 }],
                 ..Self::default()
             };
         }
@@ -140,6 +180,9 @@ impl Reduction {
                 for (p, span) in out.iter_mut().zip(&self.columns) {
                     *p = span.color(&self.row);
                 }
+            }
+            if compact {
+                restore_strokes(&mut self.pixels, width, &mut self.previous);
             }
             self.ready = true;
             self.account(started.elapsed());
@@ -208,10 +251,40 @@ mod tests {
         let output = down.get(&input, [9, 9], [3, 3]).unwrap();
         assert_eq!(pixels, output.as_ptr());
         assert_eq!(output, [0; 9]);
-        assert!(down.get(&input, [9, 9], [5, 5]).is_none());
+        assert!(down.get(&input, [9, 9], [9, 9]).is_none());
         assert!(down.pixels.is_empty());
         assert!(down.get(&input, [9, 9], [0, 0]).is_none());
         assert!(down.get(&input, [10, 10], [4, 4]).is_none());
+    }
+
+    #[test]
+    fn compact_viewers_use_coverage_even_with_fit_decoder_frames() {
+        let mut down = Reduction::default();
+        let input = vec![0xffc1713e; 336 * 720];
+        for target in [[193, 420], [241, 525], [290, 630]] {
+            let small = down.get(&input, [336, 720], target).unwrap();
+            assert!(small.iter().all(|&p| p == 0xffc1713e));
+        }
+        assert!(down.get(&input, [336, 720], [340, 735]).is_none());
+    }
+
+    #[test]
+    fn thin_gray_strokes_gain_contrast_but_flat_edges_and_colors_do_not_change() {
+        let mut image = [0xff242424; 5 * 5];
+        for row in image.as_chunks_mut::<5>().0 {
+            row[2] = 0xff808080;
+        }
+        image[7] = 0xff786696;
+        let mut scratch = [0; 5];
+        restore_strokes(&mut image, 5, &mut scratch);
+        assert_eq!(image[12], 0xff8b8b8b);
+        assert_eq!(image[7], 0xff786696);
+        assert_eq!(image[11], 0xff242424);
+        let mut edge = [0xff202020; 25];
+        edge[10..].fill(0xffdddddd);
+        let old = edge;
+        restore_strokes(&mut edge, 5, &mut scratch);
+        assert_eq!(edge, old);
     }
 
     #[test]

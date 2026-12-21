@@ -28,12 +28,15 @@ pub struct Edge {
     pub start: (f32, f32),
     pub phone: Option<Point>,
     distance: f32,
-    rising: bool,
+    moving_in: bool,
+    gesture: Choice,
 }
-#[derive(Debug, PartialEq)]
+#[derive(Debug, PartialEq, Clone, Copy)]
 pub enum Choice {
     Wait,
     Home,
+    Controls,
+    Alerts,
     Pass,
     Cancel,
 }
@@ -53,31 +56,58 @@ impl Edge {
             start: (x, y),
             phone: r.contains(x, y).then_some(p),
             distance: (r.3 * 0.065).clamp(24., 42.),
-            rising: false,
+            moving_in: false,
+            gesture: Choice::Home,
         })
     }
+    // Only pointer drags can start a top gesture. A mouse wheel in the
+    // status bar should still scroll, never invoke the app switcher.
+    pub fn touch(r: Box2, x: f32, y: f32, p: Point) -> Option<Self> {
+        if r.contains(x, y) && y - r.1 < (r.3 * 0.042).clamp(9., 26.) {
+            let zone = (x - r.0) / r.2;
+            let gesture = if zone >= 0.71 {
+                Choice::Controls
+            } else if zone < 0.38 {
+                Choice::Alerts
+            } else {
+                return None;
+            };
+            return Some(Self {
+                start: (x, y),
+                phone: Some(p),
+                distance: (r.3 * 0.06).clamp(18., 38.),
+                moving_in: false,
+                gesture,
+            });
+        }
+        Self::begin(r, x, y, p)
+    }
     pub fn hold(&self) -> bool {
-        !self.rising && self.phone.is_some()
+        !self.moving_in && self.phone.is_some()
     }
     pub fn check(&mut self, x: f32, y: f32, released: bool) -> Choice {
         let dx = (x - self.start.0).abs();
-        let up = self.start.1 - y;
-        if !self.rising && (up < -6. || (dx > 8. && dx > up)) {
+        let travel = if self.gesture == Choice::Home {
+            self.start.1 - y
+        } else {
+            y - self.start.1
+        };
+        if !self.moving_in && (travel < -6. || (dx > 8. && dx > travel)) {
             return if self.phone.is_some() {
                 Choice::Pass
             } else {
                 Choice::Cancel
             };
         }
-        if up > 8. && up > dx {
-            self.rising = true;
+        if travel > 8. && travel > dx {
+            self.moving_in = true;
         }
         if !released {
             return Choice::Wait;
         }
-        if up >= self.distance && up > dx * 1.2 {
-            Choice::Home
-        } else if !self.rising && self.phone.is_some() {
+        if travel >= self.distance && travel > dx * 1.2 {
+            self.gesture
+        } else if !self.moving_in && self.phone.is_some() {
             Choice::Pass
         } else {
             Choice::Cancel
@@ -220,8 +250,9 @@ pub enum Step {
 }
 impl Scroll {
     const MIN_DRAG: f64 = 14.;
-    // Longer than the 50 ms rest required by the HID still-sample path.
-    const REST: Duration = Duration::from_millis(65);
+    // Keep sub-threshold precision motion long enough to combine without a tap.
+    const ACCUMULATE: Duration = Duration::from_millis(65);
+    const SAMPLE_GAP: Duration = devicesteer_core::Input::SCROLL_SAMPLE_GAP;
     // Do all easing and edge handling in (across, along) coordinates.
     fn orient(&self, (x, y): Point) -> Point {
         if self.horizontal { (y, x) } else { (x, y) }
@@ -281,12 +312,22 @@ impl Scroll {
             (limit - y).abs() < 0.25
         })
     }
+    pub fn settling(&self) -> bool {
+        self.lift || self.at_edge() || (self.pos.is_some() && !self.moving())
+    }
+    pub fn after_sample(&mut self, done: Instant) -> Instant {
+        self.last_report = Some(done);
+        done + Self::SAMPLE_GAP
+    }
     // Rest before an edge/axis change as well as at the end of a gesture.
     // Additional input towards a blocked edge must not postpone lift forever.
     // Reversing away from that edge resumes the current contact immediately.
     pub fn ready_at(&self, now: Instant) -> Instant {
-        if self.lift || self.at_edge() || !self.moving() {
-            return now.max(self.last_report.unwrap_or(now) + Self::REST);
+        if self.settling() {
+            return now.max(self.last_report.unwrap_or(now) + Self::SAMPLE_GAP);
+        }
+        if !self.moving() {
+            return now + Self::ACCUMULATE;
         }
         self.last_step.map_or(now, |started| {
             now.max(Self::next_tick(
@@ -577,6 +618,30 @@ mod tests {
         assert!(batch.add((56., 78.)));
         assert_eq!(second.take(), None);
         assert_eq!(batch.take(), Some((56., 78.)));
+    }
+    #[test]
+    fn swiping_from_the_clock_or_battery_opens_only_the_intended_panel() {
+        for r in [
+            Box2(0., 0., 202., 440.),
+            Box2(20., 62., 310., 674.),
+            Box2(30., 97., 700., 320.),
+        ] {
+            let start = r.1 + 7.;
+            for (part, panel) in [(0.12, Choice::Alerts), (0.86, Choice::Controls)] {
+                let x = r.0 + part * r.2;
+                let edge = || Edge::touch(r, x, start, r.point(x, start, SIZE)).unwrap();
+                let mut e = edge();
+                assert!(e.hold());
+                assert_eq!(e.check(x, start + 16., false), Choice::Wait);
+                assert!(!e.hold());
+                assert_eq!(e.check(x + 4., start + 48., true), panel);
+                assert_eq!(edge().check(x, start, true), Choice::Pass);
+                assert_eq!(edge().check(x - 16., start + 1., false), Choice::Pass);
+                assert!(Edge::touch(r, x, start + 28., r.point(x, start + 28., SIZE)).is_none());
+            }
+            let x = r.0 + r.2 / 2.;
+            assert!(Edge::touch(r, x, start, r.point(x, start, SIZE)).is_none());
+        }
     }
     #[test]
     fn bottom_center_home_without_tapping() {
@@ -967,7 +1032,7 @@ mod tests {
                         now = next;
                     }
                     Step::Lift => {
-                        assert_eq!(next - done, Scroll::REST);
+                        assert_eq!(next - done, Scroll::SAMPLE_GAP);
                         assert!((origin - y - SIZE.1 * 0.13).abs() < 0.5);
                         return (now - t).as_millis();
                     }
@@ -1103,7 +1168,7 @@ mod tests {
                         match scroll.step(t) {
                             Step::Move(p) => end = p,
                             Step::Lift => {
-                                assert_eq!(t - done, Scroll::REST);
+                                assert_eq!(t - done, Scroll::SAMPLE_GAP);
                                 assert_eq!(scroll.after_step(t, t), None);
                                 break;
                             }
@@ -1116,6 +1181,33 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn still_reports_share_the_existing_rest_and_a_reversal_can_resume_the_contact() {
+        let t = Instant::now();
+        let mut s = Scroll::default();
+        let w = Wheel::new((200., 478.), false, -14.);
+        s.add(w, SIZE);
+        let Step::Begin(_, (_, y)) = s.step(t) else {
+            panic!()
+        };
+        let mut deadline = s.after_step(t, t).unwrap();
+        for i in 1..=4 {
+            assert!(s.settling());
+            assert_eq!(deadline - t, Scroll::SAMPLE_GAP * i);
+            let done = deadline;
+            deadline = s.after_sample(done);
+            assert_eq!(s.ready_at(done + Duration::from_millis(5)), deadline);
+        }
+        assert_eq!(deadline - t, Duration::from_millis(80));
+        let before_lift = deadline - Duration::from_millis(10);
+        s.add(Wheel::new(w.at, false, 16.), SIZE);
+        assert!(!s.settling());
+        assert_eq!(s.ready_at(before_lift), before_lift);
+        assert!(matches!(s.step(before_lift), Step::Move((_, z)) if z > y));
+        assert!(s.reset());
+        assert!(!s.settling());
     }
 
     #[test]
@@ -1135,8 +1227,8 @@ mod tests {
                 break;
             };
             if s.at_edge() {
-                assert_eq!(next - done, Scroll::REST);
-                for ms in 1..=50 {
+                assert_eq!(next - done, Scroll::SAMPLE_GAP);
+                for ms in 1..=15 {
                     s.add(Wheel::new(w.at, w.horizontal, -1.), SIZE);
                     assert_eq!(s.ready_at(done + Duration::from_millis(ms)), next);
                 }
@@ -1171,7 +1263,7 @@ mod tests {
         s.after_step(tick, done);
         s.add(Wheel::new(w.at, true, -120.), SIZE);
         let lift = s.ready_at(done + Duration::from_millis(4));
-        assert_eq!(lift - done, Scroll::REST);
+        assert_eq!(lift - done, Scroll::SAMPLE_GAP);
         assert_eq!(s.step(lift), Step::Lift);
         let next = s.after_step(lift, lift).unwrap();
         assert!(matches!(s.step(next), Step::Begin((x, y), (xx, yy)) if xx < x && yy == y));

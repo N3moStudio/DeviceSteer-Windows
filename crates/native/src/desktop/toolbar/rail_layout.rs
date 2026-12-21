@@ -163,6 +163,66 @@ pub(super) fn layout(prefs: [Choice; 2], phone: RECT, work: RECT, dpi: f32) -> [
     bars
 }
 
+// The grip is a separate popup. Keep the iOS status bar entirely usable,
+// including on a tall phone pushed against the edge of the desktop.
+pub(super) fn controls(
+    prefs: [Choice; 2],
+    phone: RECT,
+    work: RECT,
+    dpi: f32,
+) -> [Option<Place>; 3] {
+    let bars = layout(prefs, phone, work, dpi);
+    let nav = (!prefs[0].hidden).then_some(bars[0]);
+    let tools = (!prefs[1].hidden).then_some(bars[1]);
+    let grip = grip_at(phone, work, dpi, [nav, tools]);
+    [nav, tools, grip]
+}
+
+fn grip_at(phone: RECT, work: RECT, dpi: f32, bars: [Option<Place>; 2]) -> Option<Place> {
+    let width = (phone_grip::WIDTH * dpi).round() as i32;
+    let height = (phone_grip::HEIGHT * dpi).round() as i32;
+    if width > work.right - work.left || height > work.bottom - work.top {
+        return None;
+    }
+    let gap = (5. * dpi).round() as i32;
+    let mid = (phone.left + phone.right - width) / 2;
+    let test = |x, y| {
+        let rect = placed(x, y, width, height, work);
+        (!touches(rect, phone) && !bars.iter().flatten().any(|b| touches(rect, b.rect)))
+            .then_some(Place { rect, scale: dpi })
+    };
+    // Keep the grip immediately beside the screen. A custom rail parked
+    // above the phone can displace it left or right, never over the phone.
+    for y in [phone.top - gap - height, phone.bottom + gap] {
+        for x in [mid, phone.left, phone.right - width] {
+            if let Some(grip) = test(x, y) {
+                return Some(grip);
+            }
+        }
+    }
+    // A phone using the full desktop height needs a free side. Try the
+    // gap between the rails as well as space beyond their outer edges.
+    for y in [
+        phone.top,
+        (phone.top + phone.bottom - height) / 2,
+        phone.bottom - height,
+    ] {
+        for x in [phone.left - width - gap, phone.right + gap] {
+            if let Some(grip) = test(x, y) {
+                return Some(grip);
+            }
+        }
+        for bar in bars.iter().flatten() {
+            for x in [bar.rect.left - width - gap, bar.rect.right + gap] {
+                if let Some(grip) = test(x, y) {
+                    return Some(grip);
+                }
+            }
+        }
+    }
+    None
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -172,6 +232,60 @@ mod tests {
             top: y,
             right: x + w,
             bottom: y + h,
+        }
+    }
+    #[test]
+    fn grip_sits_above_the_phone_and_remains_available_after_hiding_the_rails() {
+        let work = rect(0, 0, 1366, 718);
+        let phone = rect(590, 130, 188, 405);
+        for rails in [[true, true], [true, false], [false, true], [false, false]] {
+            let prefs = rails.map(|hidden| Choice {
+                hidden,
+                ..Default::default()
+            });
+            let [nav, tools, grip] = controls(prefs, phone, work, 1.);
+            assert_eq!([nav.is_none(), tools.is_none()], rails);
+            let r = grip.unwrap().rect;
+            assert_eq!(r.bottom, phone.top - 5);
+            assert!((r.left + r.right - phone.left - phone.right).abs() <= 1);
+        }
+    }
+    #[test]
+    fn the_handle_avoids_taskbar_rails_and_phone_at_screen_boundaries() {
+        let work = rect(-1366, 25, 1366, 700);
+        for phone in [
+            rect(-240, 25, 210, 405),
+            rect(-1366, 25, 350, 700),
+            rect(-860, 25, 336, 700),
+            rect(-229, 290, 224, 430),
+        ] {
+            for dpi in [1., 1.25, 1.5, 2., 3.] {
+                for hidden in [true, false] {
+                    let [nav, tools, grip] = controls(
+                        [Choice {
+                            hidden,
+                            ..Default::default()
+                        }; 2],
+                        phone,
+                        work,
+                        dpi,
+                    );
+                    let r = grip.unwrap().rect;
+                    assert!(
+                        r.left >= work.left
+                            && r.top >= work.top
+                            && r.right <= work.right
+                            && r.bottom <= work.bottom
+                    );
+                    assert!(!touches(r, phone));
+                    assert!(
+                        [nav, tools]
+                            .into_iter()
+                            .flatten()
+                            .all(|bar| !touches(bar.rect, r))
+                    );
+                }
+            }
         }
     }
     #[test]
@@ -211,14 +325,17 @@ mod tests {
         let work = rect(0, 0, 1366, 718);
         let phone = rect(500, 100, 200, 420);
         let mut prefs = [Choice::default(); 2];
-        prefs[0].move_to(rect(747, 115, 46, 275), phone, 1.);
+        let custom = rect(
+            747,
+            115,
+            Rail::Navigation.width() as i32,
+            Rail::Navigation.height() as i32,
+        );
+        prefs[0].move_to(custom, phone, 1.);
         let edge = rect(1152, 100, 200, 420);
         let [a, b] = layout(prefs, edge, work, 1.);
         assert!(a.rect.right <= edge.left && !touches(a.rect, b.rect));
-        assert_eq!(
-            layout(prefs, phone, work, 1.)[0].rect,
-            rect(747, 115, 46, 275)
-        );
+        assert_eq!(layout(prefs, phone, work, 1.)[0].rect, custom);
     }
     #[test]
     fn drag_resize_and_hide_are_independent_and_round_trip() {
@@ -226,7 +343,16 @@ mod tests {
         let phone = rect(-920, 200, 250, 620);
         let mut prefs = [Choice::default(); 2];
         let [nav, tools] = layout(prefs, phone, work, 1.);
-        prefs[0].move_to(rect(-1040, 210, 46, 275), phone, 1.);
+        prefs[0].move_to(
+            rect(
+                -1040,
+                210,
+                Rail::Navigation.width() as i32,
+                Rail::Navigation.height() as i32,
+            ),
+            phone,
+            1.,
+        );
         let moved = layout(prefs, phone, work, 1.);
         assert_ne!(nav, moved[0]);
         assert_eq!(tools, moved[1]);

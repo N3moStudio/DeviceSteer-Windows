@@ -991,6 +991,12 @@ impl Gesture {
         self.scroll.reset() || right
     }
 
+    // Prioritize a queued key, tap or wheel reversal over a stationary sample.
+    // Keep advancing through a sustained stream at a screen edge, too.
+    fn defer_sample(&self, now: Instant) -> bool {
+        self.scroll.settling() && self.deadline.is_some_and(|due| now < due + Scroll::TICK)
+    }
+
     async fn step(&mut self, c: &mut Controller) -> Result<()> {
         use TouchPhase::{Down, Move, Up};
         self.deadline = None;
@@ -999,6 +1005,12 @@ impl Gesture {
                 c.touch(Up, None).await?;
                 self.right = None;
             }
+            return Ok(());
+        }
+        // Send at most one stationary sample per turn. A resumed scroll
+        // reuses the live contact and a tap can interrupt between samples.
+        if self.scroll.settling() && c.settle_scroll().await? {
+            self.deadline = Some(self.scroll.after_sample(Instant::now()));
             return Ok(());
         }
         let started = Instant::now();
@@ -1291,6 +1303,7 @@ async fn watch(
     use TouchPhase::{Down, Move, Up};
     let active = async {
         loop {
+            let defer_sample = !rx.is_empty() && gesture.defer_sample(Instant::now());
             tokio::select! {
                 // Invalidate stale input before polling the queue or advancing a gesture.
                 biased;
@@ -1377,7 +1390,7 @@ async fn watch(
                         let _ = timeout(Duration::from_millis(300), media.request_keyframe(ssrc)).await;
                     }
                 }
-                _ = deadline(gesture.deadline) => gesture.step(c).await?,
+                _ = deadline(gesture.deadline), if !defer_sample => gesture.step(c).await?,
                 cmd = rx.recv() => {
                     let Some((source, issued, cmd)) = cmd else { return Ok(End::Stop) };
                     if source != state.epoch || !cmd.current(issued,revision) {
@@ -1989,6 +2002,28 @@ mod tests {
         r.clean = Some(second);
         assert!(r.resume());
         assert!(r.deadline.is_none());
+    }
+
+    #[test]
+    fn queued_input_preempts_stationary_samples_but_cannot_starve_lift() {
+        use crate::{controls::Wheel, layout::Box2};
+        let mut g = Gesture::default();
+        let t = Instant::now();
+        let size = (440., 956.);
+        let wheel = Wheel::inside(Box2(0., 0., 440., 956.), 150., 400., size, false, 14.).unwrap();
+        g.scroll.add(wheel, size);
+        assert!(matches!(g.scroll.step(t), Step::Begin(..)));
+        g.deadline = g.scroll.after_step(t, t);
+        let due = g.deadline.unwrap();
+        assert!(g.defer_sample(due));
+        assert!(!g.defer_sample(due + Scroll::TICK));
+        // A key preserves the contact. A touch or release cancels the remaining timer.
+        g.deadline = Some(g.scroll.after_sample(due));
+        assert!(g.defer_sample(g.deadline.unwrap()));
+        assert!(g.reset());
+        assert!(g.deadline.is_none());
+        assert!(!g.defer_sample(due));
+        assert_eq!(g.scroll.step(due), Step::Idle);
     }
 
     #[test]

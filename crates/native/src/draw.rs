@@ -100,6 +100,8 @@ fn color(c: u32) -> Color {
 pub struct Canvas {
     pub p: Pixmap,
     pub s: f32,
+    // Physical offset into the host window for a small control repaint.
+    origin: [f32; 2],
     fonts: [FontRef<'static>; 2],
 }
 impl Canvas {
@@ -113,6 +115,7 @@ impl Canvas {
         Self {
             p,
             s,
+            origin: [0.; 2],
             fonts: [normal, bold],
         }
     }
@@ -128,10 +131,23 @@ impl Canvas {
         self.s = s;
         self
     }
+    #[cfg(any(windows, test))]
+    pub fn offset(&mut self, x: i32, y: i32) {
+        self.origin = [x as f32, y as f32];
+    }
     fn render(&mut self, path: &Path, c: u32, line: f32) {
+        let [x, y] = self.origin;
+        let b = path.bounds();
+        if (b.bottom() + line) * self.s < y
+            || (b.right() + line) * self.s < x
+            || (b.top() - line) * self.s > y + self.p.height() as f32
+            || (b.left() - line) * self.s > x + self.p.width() as f32
+        {
+            return;
+        }
         let mut p = Paint::default();
         p.set_color(color(c));
-        let t = Transform::from_scale(self.s, self.s);
+        let t = Transform::from_row(self.s, 0., 0., self.s, -x, -y);
         if line == 0. {
             self.p.fill_path(path, &p, FillRule::Winding, t, None);
         } else {
@@ -194,8 +210,11 @@ impl Canvas {
         let f = &self.fonts[bold as usize];
         let s = size * self.s * f.height_unscaled() / f.units_per_em().unwrap();
         let scaled = f.as_scaled(s);
-        let mut pen = x * self.s;
-        let base = (y * self.s + size * self.s * 0.36).round();
+        let mut pen = x * self.s - self.origin[0];
+        let base = (y * self.s + size * self.s * 0.36).round() - self.origin[1];
+        if base + s < 0. || base - s > self.p.height() as f32 || pen - s > self.p.width() as f32 {
+            return;
+        }
         let width = self.p.width() as i32;
         let height = self.p.height() as i32;
         let pixels = self.p.data_mut();
@@ -204,7 +223,12 @@ impl Canvas {
         for ch in text.chars() {
             let id = f.glyph_id(ch);
             let advance = scaled.h_advance(id);
-            if let Some(g) = f.outline_glyph(id.with_scale_and_position(s, point(pen, base))) {
+            if pen - s > width as f32 {
+                break;
+            }
+            if pen + advance + s >= 0.
+                && let Some(g) = f.outline_glyph(id.with_scale_and_position(s, point(pen, base)))
+            {
                 let b = g.px_bounds().min;
                 g.draw(|dx, dy, a| {
                     let i = b.x as i32 + dx as i32;
@@ -296,7 +320,14 @@ impl Canvas {
             0,
             img.as_ref(),
             &paint,
-            Transform::from_row(scale, 0., 0., scale, x * self.s, y * self.s),
+            Transform::from_row(
+                scale,
+                0.,
+                0.,
+                scale,
+                x * self.s - self.origin[0],
+                y * self.s - self.origin[1],
+            ),
             None,
         );
     }
@@ -403,6 +434,16 @@ impl Canvas {
             ],
             "next" => &[&[(-2, -4), (2, 0), (-2, 4)]],
             "back" => &[&[(3, -7), (-4, 0), (3, 7)]],
+            "fit" => &[
+                &[(-9, -8), (-9, 8)],
+                &[(9, -8), (9, 8)],
+                &[(-2, -4), (-6, 0), (-2, 4)],
+                &[(2, -4), (6, 0), (2, 4)],
+            ],
+            "phone-keys" => &[
+                &[(-6, -9), (6, -9), (6, 9), (-6, 9), (-6, -9)],
+                &[(-2, 6), (2, 6)],
+            ],
             "expand" => &[
                 &[(-3, -8), (-8, -8), (-8, -3)],
                 &[(3, -8), (8, -8), (8, -3)],

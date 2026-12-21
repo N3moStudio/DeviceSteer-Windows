@@ -10,6 +10,7 @@ use windows::Win32::{
 };
 mod fullscreen;
 mod history;
+mod sizing;
 mod study;
 mod workspace;
 pub use fullscreen::{enter_fullscreen, exit_fullscreen};
@@ -195,23 +196,30 @@ fn maximum_height(work: RECT, ratio: f32) -> f32 {
 // Retain the user's long side and center across rotation and view changes. Center on
 // first use or when the original monitor has been disconnected.
 fn compact_rect(ratio: f32, reference: Option<RECT>, work: RECT, scale: f32) -> RECT {
-    let max_h = maximum_height(work, ratio);
-    let preferred = reference.map_or(max_h * 0.88, |r| {
-        (r.right - r.left).max(r.bottom - r.top) as f32 / ratio.max(1.)
-    });
+    let preferred = reference.map(|r| (r.right - r.left).max(r.bottom - r.top) as f32);
     let anchor = reference
         .filter(|r| {
             r.left < work.right && r.right > work.left && r.top < work.bottom && r.bottom > work.top
         })
         .unwrap_or(work);
-    let (w, h) = dimensions(
-        ratio,
-        preferred.max(minimum_height(ratio, scale)).min(max_h),
-    );
-    let left = ((anchor.left + anchor.right - w) / 2)
+    compact_at(anchor, work, ratio, scale, preferred)
+}
+
+fn compact_at(anchor: RECT, work: RECT, ratio: f32, scale: f32, preferred: Option<f32>) -> RECT {
+    let long_side =
+        preferred.unwrap_or_else(|| (440. * scale).min(0.60 * (work.bottom - work.top) as f32));
+    let height = (long_side / ratio.max(1.))
+        .max(minimum_height(ratio, scale))
+        .min(maximum_height(work, ratio));
+    let (w, h) = dimensions(ratio, height);
+    centered_rect(anchor, work, w, h)
+}
+
+fn centered_rect(anchor: RECT, work: RECT, w: i32, h: i32) -> RECT {
+    let left = (anchor.left + (anchor.right - anchor.left - w) / 2)
         .max(work.left)
         .min(work.right - w);
-    let top = ((anchor.top + anchor.bottom - h) / 2)
+    let top = (anchor.top + (anchor.bottom - anchor.top - h) / 2)
         .max(work.top)
         .min(work.bottom - h);
     RECT {
@@ -234,6 +242,10 @@ fn place(hwnd: HWND, ratio: f32, reference: RECT, entering: bool, scale: f32) ->
         let work = work_area(saved.as_ref().unwrap_or(&reference));
         compact_rect(ratio, saved, work, scale)
     };
+    set_rect(hwnd, r, entering)
+}
+
+fn set_rect(hwnd: HWND, r: RECT, entering: bool) -> bool {
     let mut flags = SWP_NOACTIVATE | SWP_NOZORDER;
     if entering {
         flags |= SWP_FRAMECHANGED;
@@ -250,6 +262,25 @@ fn place(hwnd: HWND, ratio: f32, reference: RECT, entering: bool, scale: f32) ->
         )
         .is_ok()
     }
+}
+
+/// Reset only this phone on its current display. Leave its center, the rails,
+/// and any other saved layouts alone.
+pub fn reset_float_size(hwnd: HWND) -> bool {
+    let Some(f) = FLOAT.get() else { return false };
+    if study::temporary() || unsafe { IsIconic(hwnd) }.as_bool() {
+        return false;
+    }
+    let Some(anchor) = bounds(hwnd) else {
+        return false;
+    };
+    let work = work_area(&anchor);
+    let r = compact_at(anchor, work, f.ratio, dpi_scale(hwnd), None);
+    if !set_rect(hwnd, r, false) {
+        return false;
+    }
+    history::remember(hwnd);
+    true
 }
 
 pub fn toggle(hwnd: HWND, aspect: f32) {
@@ -299,6 +330,7 @@ pub fn restore(hwnd: HWND) {
         history::remember(hwnd);
     }
     let Some(mut f) = FLOAT.take() else { return };
+    sizing::clear();
     unsafe {
         // A stream can end while minimized. Preserve the minimized state,
         // previous bounds and restore-to-maximized flag.
@@ -343,6 +375,7 @@ pub fn aspect(hwnd: HWND, ratio: f32) {
         return;
     }
     if let Some(rect) = bounds(hwnd) {
+        sizing::clear();
         f.ratio = ratio;
         FLOAT.set(Some(f));
         place(hwnd, ratio, rect, false, dpi_scale(hwnd));
@@ -405,63 +438,12 @@ fn hit(hwnd: HWND, lp: LPARAM) -> Option<LRESULT> {
     let x = (lp.0 as i16) as i32 - r.left;
     let y = ((lp.0 >> 16) as i16) as i32 - r.top;
     let (w, h) = (r.right - r.left, r.bottom - r.top);
-    let edge = (4. * dpi_scale(hwnd)).round() as i32;
-    let near = (w.min(h) / 12).max(edge * 2);
     let area = if unsafe { GetKeyState(VK_MENU.0 as i32) } < 0 {
         HTCAPTION
-    } else if x < near && y < near {
-        HTTOPLEFT
-    } else if x >= w - near && y < near {
-        HTTOPRIGHT
-    } else if x < near && y >= h - near {
-        HTBOTTOMLEFT
-    } else if x >= w - near && y >= h - near {
-        HTBOTTOMRIGHT
-    } else if x < edge {
-        HTLEFT
-    } else if x >= w - edge {
-        HTRIGHT
-    } else if y < edge {
-        HTTOP
-    } else if y >= h - edge {
-        HTBOTTOM
-    } else if y < edge * 5 && x < w / 3 {
-        HTCAPTION
     } else {
-        HTCLIENT
+        sizing::hit_area(x, y, w, h, CORNERS.get(), dpi_scale(hwnd))
     };
     Some(LRESULT(area as isize))
-}
-
-// Side handles preserve the opposite edge and center the perpendicular axis.
-// Project corner drags onto the aspect line, keeping the opposite corner fixed.
-fn resize(r: &mut RECT, side: u32, ratio: f32, scale: f32) {
-    let (width, height) = ((r.right - r.left) as f32, (r.bottom - r.top) as f32);
-    let requested = match side {
-        WMSZ_LEFT | WMSZ_RIGHT => width / ratio,
-        WMSZ_TOP | WMSZ_BOTTOM => height,
-        _ => (width * ratio + height) / (1. + ratio * ratio),
-    };
-    // A wide horizontal drag on a portrait phone mustn't hide the drag strip.
-    let work = work_area(r);
-    let height = requested
-        .max(minimum_height(ratio, scale))
-        .min(maximum_height(work, ratio));
-    let (w, h) = dimensions(ratio, height);
-    r.left = match side {
-        WMSZ_LEFT | WMSZ_TOPLEFT | WMSZ_BOTTOMLEFT => r.right - w,
-        WMSZ_TOP | WMSZ_BOTTOM => (r.left + r.right - w) / 2,
-        _ => r.left,
-    };
-    r.top = match side {
-        WMSZ_TOP | WMSZ_TOPLEFT | WMSZ_TOPRIGHT => r.bottom - h,
-        WMSZ_LEFT | WMSZ_RIGHT => (r.top + r.bottom - h) / 2,
-        _ => r.top,
-    };
-    r.left = r.left.max(work.left).min(work.right - w);
-    r.top = r.top.max(work.top).min(work.bottom - h);
-    r.right = r.left + w;
-    r.bottom = r.top + h;
 }
 
 /// Called before the main procedure borrows App. The lParam pointers are
@@ -505,6 +487,12 @@ pub fn message(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> Option<LRESULT> 
         }
         return None;
     };
+    if matches!(
+        msg,
+        WM_ENTERSIZEMOVE | WM_EXITSIZEMOVE | WM_DPICHANGED | WM_DISPLAYCHANGE | WM_CANCELMODE
+    ) {
+        sizing::clear();
+    }
     match msg {
         WM_NCCALCSIZE => Some(LRESULT(0)),
         WM_NCHITTEST => hit(hwnd, lp),
@@ -516,9 +504,9 @@ pub fn message(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> Option<LRESULT> 
             }
             Some(LRESULT(0))
         }
-        WM_SIZING => {
+        WM_SIZING if lp.0 != 0 => {
             let r = unsafe { &mut *(lp.0 as *mut RECT) };
-            resize(r, wp.0 as u32, f.ratio, dpi_scale(hwnd));
+            sizing::resize(hwnd, r, wp.0 as u32, f.ratio);
             Some(LRESULT(1))
         }
         WM_DPICHANGED => {

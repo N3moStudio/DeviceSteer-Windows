@@ -13,13 +13,16 @@ pub enum Rail {
 }
 
 const GRIP: f32 = 18.;
-const ROW: f32 = 34.;
-const GAP: f32 = 7.;
-const FOOT: f32 = 5.;
+const ROW: f32 = 24.;
+const GAP: f32 = 5.;
+const FOOT: f32 = 4.;
+const RADIUS: f32 = 11.;
+const GRIP_X: [f32; 3] = [-5.5, 0., 5.5];
+const GRIP_Y: [f32; 2] = [7., 12.5];
 
 impl Rail {
     pub fn width(self) -> f32 {
-        46.
+        32.
     }
 
     fn items(self) -> &'static [(Action, &'static str)] {
@@ -68,14 +71,14 @@ impl Rail {
         set_light(false);
         let mid = self.width() / 2.;
         c.rect(Box2(0., 0., self.width(), self.height()), mid, 0x242538);
-        for y in [8., 12.] {
-            for dx in [-5., 0., 5.] {
-                c.circle(mid + dx, y, 1.1, 0xa9a9bf, 0.);
+        for y in GRIP_Y {
+            for dx in GRIP_X {
+                c.circle(mid + dx, y, 1.45, 0xd6ccff, 0.);
             }
         }
         for (action, icon, Box2(_, y, _, h)) in self.rows() {
             if divider(action) {
-                c.rect(Box2(mid - 10., y - GAP / 2. - 0.5, 20., 1.), 0., 0x4c4c62);
+                c.rect(Box2(mid - 7., y - GAP / 2. - 0.5, 14., 1.), 0., 0x57596d);
             }
             let cy = y + h / 2.;
             let active = action == Action::Float || (pinned && action == Action::Pin);
@@ -90,17 +93,28 @@ impl Rail {
                 );
             let hover = !disabled && over == Some(action);
             let ink = if active {
-                c.circle(mid, cy, 16.5, if hover { 0xe3dcff } else { 0xc9bcff }, 0.);
+                c.circle(mid, cy, RADIUS, if hover { 0xe3dcff } else { 0xc9bcff }, 0.);
                 0x211742
             } else if disabled {
                 0x85869b
             } else {
                 if hover {
-                    c.circle(mid, cy, 16.5, 0x44465f, 0.);
+                    c.circle(mid, cy, RADIUS, 0x44465f, 0.);
                 }
                 0xf9f8ff
             };
-            c.icon(mid, cy, icon, ink);
+            // Rasterize the vectors at their final size without touching the
+            // hit target. Keep strokes near one pixel even at minimum zoom.
+            // The long diagonal pin needs more clearance inside its disk.
+            let dpi = c.s;
+            let factor = if action == Action::Pin {
+                0.67
+            } else {
+                (0.64 / dpi).clamp(0.72, 0.8)
+            };
+            c.s = dpi * factor;
+            c.icon(mid / factor, cy / factor, icon, ink);
+            c.s = dpi;
         }
         set_light(restore);
     }
@@ -117,7 +131,8 @@ mod tests {
     #[test]
     fn both_rails_fit_study_and_only_visible_buttons_activate() {
         use Action::*;
-        assert_eq!(Rail::Navigation.height() + Rail::Tools.height(), 400.);
+        assert_eq!(Rail::Navigation.height(), 200.);
+        assert_eq!(Rail::Tools.height(), 94.);
         for (rail, expected) in [
             (
                 Rail::Navigation,
@@ -126,15 +141,47 @@ mod tests {
             (Rail::Tools, &[Pin, AudioPanel, Shot][..]),
         ] {
             let x = rail.width() / 2.;
+            assert_eq!(rail.width(), 32.);
+            assert_eq!(rail.rows().count(), expected.len());
             assert_eq!(rail.hit(x, GRIP / 2.), None);
             assert_eq!(rail.hit(x, rail.height() - 1.), None);
             for ((_, _, rect), action) in rail.rows().zip(expected) {
+                assert!(rect.2 >= 24. && rect.3 >= 24.);
                 let cy = rect.1 + rect.3 / 2.;
                 assert_eq!(rail.hit(x, cy), Some(*action));
                 assert_eq!(rail.hit(0., cy), None);
                 assert_eq!(rail.hit(rail.width(), cy), None);
                 if divider(*action) {
                     assert_eq!(rail.hit(x, rect.1 - GAP / 2.), None);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn six_grip_dots_stay_separate_and_outside_the_action_rows() {
+        for rail in [Rail::Navigation, Rail::Tools] {
+            let mid = rail.width() / 2.;
+            for scale in [0.75, 0.875, 1., 1.25, 1.375, 1.5, 2.] {
+                let mut c = Canvas::new(
+                    (rail.width() * scale).round() as u32,
+                    (rail.height() * scale).round() as u32,
+                    scale,
+                );
+                rail.paint(&mut c, false, false, None);
+                let red = |x: f32, y: f32| {
+                    let i = (y * scale) as usize * c.p.width() as usize + (x * scale) as usize;
+                    c.p.pixels()[i].red()
+                };
+                for y in GRIP_Y {
+                    for dx in GRIP_X {
+                        assert_eq!(rail.hit(mid + dx, y), None);
+                        assert!(red(mid + dx, y) > 135);
+                        assert!(red(mid + dx, (GRIP_Y[0] + GRIP_Y[1]) / 2.) < 90);
+                    }
+                    for pair in GRIP_X.windows(2) {
+                        assert!(red(mid + (pair[0] + pair[1]) / 2., y) < 90);
+                    }
                 }
             }
         }
@@ -156,6 +203,7 @@ mod tests {
                     c.p.fill(tiny_skia::Color::TRANSPARENT);
                     rail.paint(&mut c, true, false, None);
                     assert_eq!(light(), theme);
+                    assert_eq!(c.s, scale);
                     assert_eq!(
                         baseline
                             .get_or_insert_with(|| c.p.data().to_vec())
@@ -164,14 +212,16 @@ mod tests {
                     );
                     for (action, _, rect) in rail.rows() {
                         let cy = rect.1 + rect.3 / 2.;
-                        let y0 = ((cy - 7.) * scale) as usize;
-                        let y1 = ((cy + 7.) * scale) as usize;
+                        // Stay inside the lavender disk. Its edges alone
+                        // must not count as a visible expand or pin glyph.
+                        let y0 = ((cy - 5.) * scale) as usize;
+                        let y1 = ((cy + 5.) * scale) as usize;
                         let width = c.p.width() as usize;
                         let lines = &c.p.pixels()[y0 * width..y1 * width];
                         assert!(
                             lines.chunks_exact(width).any(|row| {
                                 let mid = width / 2;
-                                let r = (10. * scale) as usize;
+                                let r = (7. * scale) as usize;
                                 let band = &row[mid - r..mid + r];
                                 let min = band.iter().map(|v| v.red()).min().unwrap();
                                 let max = band.iter().map(|v| v.red()).max().unwrap();

@@ -205,6 +205,20 @@ struct Held {
     /// Where it went down (screen points), and whether it has left [`TAP_SLOP`] around there.
     origin: (f64, f64),
     moved: bool,
+    /// Samples already sent by the interruptible wheel scheduler, reset by real motion.
+    still: u32,
+}
+
+impl Held {
+    fn next_still(&mut self) -> Option<(u16, u16)> {
+        if !self.moved || self.still >= STILL_SAMPLES {
+            return None;
+        }
+        let (x, y) = self.at;
+        let x = if self.still.is_multiple_of(2) { x.saturating_add(STILL_WOBBLE) } else { x };
+        self.still += 1;
+        Some((x, y))
+    }
 }
 
 /// An open HID connection, ready for touches.
@@ -346,6 +360,19 @@ impl Input {
         self.held.is_some() || self.pinching.is_some()
     }
 
+    /// Minimum interval between the wheel scheduler's stationary samples.
+    pub const SCROLL_SAMPLE_GAP: Duration = DRAG_STEP;
+
+    /// Send one anti-fling sample without sleeping or lifting the contact.
+    pub(crate) async fn settle_scroll(&mut self) -> Result<bool> {
+        let Some(mut finger) = self.held else { return Ok(false) };
+        let Some((x, y)) = finger.next_still() else { return Ok(false) };
+        self.report(TOUCHSCREEN_STATE_CONTACT, x, y).await?;
+        finger.reported = Instant::now();
+        self.held = Some(finger);
+        Ok(true)
+    }
+
     /// One step of a live touch, at `at` in screen points. `Up` may leave out the point: the finger
     /// lifts where it is.
     ///
@@ -369,21 +396,22 @@ impl Input {
                 self.report(TOUCHSCREEN_STATE_CONTACT, at.0, at.1).await?;
                 let (since, origin, moved) = held.map_or((Instant::now(), point, false), |h| (h.since, h.origin, h.moved));
                 let moved = moved || (point.0 - origin.0).hypot(point.1 - origin.1) > TAP_SLOP;
-                self.held = Some(Held { at, since, reported: Instant::now(), origin, moved });
+                self.held = Some(Held { at, since, reported: Instant::now(), origin, moved, still: 0 });
                 Ok(())
             }
             (TouchPhase::Up, None) => Ok(()),
-            (TouchPhase::Up, Some(h)) => {
+            (TouchPhase::Up, Some(mut h)) => {
                 let at = at.unwrap_or(h.at);
                 if at != h.at {
                     self.report(TOUCHSCREEN_STATE_CONTACT, at.0, at.1).await?;
-                } else if h.moved && h.reported.elapsed() >= RESTING {
+                } else if h.still == 0 && h.moved && h.reported.elapsed() >= RESTING {
+                    // An interrupted wheel settles one sample per worker turn. Never
+                    // make a waiting tap or release repeat that sequence here.
                     // The device takes the speed of the last reports that moved, however long
                     // ago: a finger that rested and then lifted would fling the list. Show it
                     // still, with samples that move by a pixel (PITFALLS #17).
-                    for i in 0..STILL_SAMPLES {
-                        let x = if i % 2 == 0 { at.0.saturating_add(STILL_WOBBLE) } else { at.0 };
-                        self.report(TOUCHSCREEN_STATE_CONTACT, x, at.1).await?;
+                    while let Some((x, y)) = h.next_still() {
+                        self.report(TOUCHSCREEN_STATE_CONTACT, x, y).await?;
                         tokio::time::sleep(DRAG_STEP).await;
                     }
                 }
@@ -730,6 +758,20 @@ mod tests {
 
     fn surface(service_id: u64, product: &str) -> HidSurface {
         HidSurface { service_id, product: Some(product.into()), primary_usage: None, primary_usage_page: None }
+    }
+
+    #[test]
+    fn wheel_settling_uses_the_same_four_reports_and_never_moves_a_tap() {
+        let now = Instant::now();
+        let mut finger = Held {
+            at: (12000, 19000), since: now, reported: now, origin: (70., 90.), moved: false, still: 0,
+        };
+        assert_eq!(finger.next_still(), None);
+        finger.moved = true;
+        let reports: Vec<_> = std::iter::from_fn(|| finger.next_still()).collect();
+        let offset = (12000 + STILL_WOBBLE, 19000);
+        assert_eq!(reports, [offset, finger.at, offset, finger.at]);
+        assert_eq!(finger.next_still(), None);
     }
 
     #[test]

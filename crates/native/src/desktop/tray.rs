@@ -19,6 +19,7 @@ const STOP: i32 = 4;
 const TO_TRAY: i32 = 5;
 const EXIT: i32 = 6;
 const FULL_VIEWER: i32 = 7;
+const SHOW_RAILS: i32 = 8;
 thread_local! {
     static OWNER: Cell<Option<HWND>> = const { Cell::new(None) };
     static RESTART: Cell<u32> = const { Cell::new(0) };
@@ -147,6 +148,7 @@ struct Snapshot {
     tray: bool,
     settings: bool,
     phone_only: bool,
+    show_rails: bool,
     stop: bool,
 }
 
@@ -160,6 +162,7 @@ impl Snapshot {
             tray: a.prefs.tray,
             settings: a.ui.tools_available(),
             phone_only: a.ui.live() && a.ui.floating,
+            show_rails: a.ui.live() && a.ui.floating && toolbar::has_hidden(),
             stop: matches!(a.ui.mode, Mode::Starting | Mode::Live),
         }
     }
@@ -179,6 +182,9 @@ fn menu(hwnd: HWND, pos: POINT, state: Snapshot) -> Result<i32> {
             add(SHOW, "Show DeviceSteer", true)?;
             if state.phone_only {
                 add(FULL_VIEWER, "Show full viewer", true)?;
+            }
+            if state.show_rails {
+                add(SHOW_RAILS, "Show both rails", true)?;
             }
             add(SETTINGS_ITEM, "Settings…", state.settings)?;
             AppendMenuW(menu, MF_SEPARATOR, 0, None)?;
@@ -253,8 +259,10 @@ fn popup(hwnd: HWND, pos: POINT) {
         }
         return;
     }
-    if matches!(choice, SHOW | RECONNECT | SETTINGS_ITEM | FULL_VIEWER)
-        || (choice == TO_TRAY && state.tray && HIDDEN.get())
+    if matches!(
+        choice,
+        SHOW | RECONNECT | SETTINGS_ITEM | FULL_VIEWER | SHOW_RAILS
+    ) || (choice == TO_TRAY && state.tray && HIDDEN.get())
     {
         show(hwnd);
     }
@@ -269,6 +277,7 @@ fn popup(hwnd: HWND, pos: POINT) {
             return;
         }
         match choice {
+            SHOW_RAILS if state.show_rails => toolbar::show_both(a),
             FULL_VIEWER if state.phone_only => a.activate(Action::Float),
             SETTINGS_ITEM if state.settings => a.activate(Action::Tools),
             RECONNECT if state.reconnect => a.activate(Action::View),
@@ -373,7 +382,12 @@ mod tests {
         a.ui.floating = true;
         let menu = Snapshot::from_app(&a);
         assert!(menu.phone_only);
+        let saved = toolbar::save();
+        toolbar::load(&serde_json::json!({"tools": {"hidden":true,"size":2}}));
+        assert!(Snapshot::from_app(&a).show_rails);
         a.ui.floating = false;
+        assert!(!Snapshot::from_app(&a).show_rails);
+        toolbar::load(&saved);
         assert!(!Snapshot::from_app(&a).phone_only);
         a.ui.floating = true;
         a.ui.mode = Mode::Closing;

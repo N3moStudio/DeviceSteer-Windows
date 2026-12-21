@@ -7,9 +7,6 @@ use super::{
 use serde_json::{Value, json};
 const CLASS: windows::core::PCWSTR = w!("DeviceSteer.FloatRail");
 const REFLOW: u32 = WM_APP + 65;
-// Slot 2 is independent of both customizable rails. It can always be
-// used to move the phone and restore the controls, even if both are hidden.
-const GRIP_SLOT: usize = RAILS.len();
 const RESET_PHONE: usize = 20;
 
 #[derive(Clone, Copy)]
@@ -17,7 +14,6 @@ struct Host {
     hwnd: HWND,
     place: Place,
     over: Option<Action>,
-    hovering_grip: bool,
     wheel: i32,
 }
 
@@ -32,7 +28,7 @@ struct Press {
 
 thread_local! {
     static PREFS:Cell<[Choice;2]>=Cell::new([Choice::default();2]);
-    static WINDOWS:Cell<[Option<Host>;GRIP_SLOT+1]>=const{Cell::new([None;GRIP_SLOT+1])};
+    static WINDOWS:Cell<[Option<Host>;RAILS.len()]>=const{Cell::new([None;RAILS.len()])};
     static LAST:Cell<Option<Status>>=const{Cell::new(None)};
     static POSTED:Cell<bool>=const{Cell::new(false)};
     static PRESS:Cell<Option<Press>>=const{Cell::new(None)};
@@ -46,7 +42,7 @@ pub(in crate::desktop) fn save() -> Value {
     json!({"navigation":n.save(),"tools":t.save()})
 }
 
-pub(super) fn register(instance: HINSTANCE) -> Result<()> {
+pub(in crate::desktop) fn register(instance: HINSTANCE) -> Result<()> {
     unsafe {
         let cls = WNDCLASSW {
             lpfnWndProc: Some(procedure),
@@ -60,6 +56,21 @@ pub(super) fn register(instance: HINSTANCE) -> Result<()> {
         }
     }
     Ok(())
+}
+
+pub(in crate::desktop) fn has_hidden() -> bool {
+    PREFS.get().iter().any(|rail| rail.hidden)
+}
+
+// Restoring from the Windows tray must leave each rail's size and location intact.
+pub(in crate::desktop) fn show_both(a: &App) {
+    let mut prefs = PREFS.get();
+    for rail in &mut prefs {
+        rail.hidden = false;
+    }
+    PREFS.set(prefs);
+    a.save();
+    schedule(a.hwnd);
 }
 
 fn remember(i: usize, h: Option<Host>) {
@@ -84,7 +95,7 @@ fn schedule(owner: HWND) {
     }
 }
 
-pub(super) fn sync(a: &App) {
+pub(in crate::desktop) fn sync(a: &App) {
     let next = Status::rail(a);
     if LAST.get() != next {
         schedule(a.hwnd);
@@ -152,7 +163,6 @@ fn place(owner: HWND, i: usize, p: Place, refresh: bool) -> Result<()> {
                 WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW,
                 CLASS,
                 match i {
-                    GRIP_SLOT => w!("Drag to move iPhone · Right-click for controls"),
                     0 => w!("DeviceSteer navigation"),
                     _ => w!("DeviceSteer tools"),
                 },
@@ -172,7 +182,6 @@ fn place(owner: HWND, i: usize, p: Place, refresh: bool) -> Result<()> {
             hwnd,
             place: p,
             over: None,
-            hovering_grip: false,
             wheel: 0,
         });
         host.place = p;
@@ -245,7 +254,7 @@ const SHORTCUTS: [(Action, &str); 5] = [
     (Action::Stop, "Stop viewing"),
 ];
 
-fn choose(owner: HWND, selected: Option<usize>, status: Status) -> Result<usize> {
+fn choose(owner: HWND, selected: usize, status: Status) -> Result<usize> {
     let prefs = PREFS.get();
     unsafe {
         let menu = Popup(CreatePopupMenu()?);
@@ -253,7 +262,8 @@ fn choose(owner: HWND, selected: Option<usize>, status: Status) -> Result<usize>
             AppendMenuW(menu.0, MF_STRING | flags, id, &HSTRING::from(name))
         };
         let separator = || AppendMenuW(menu.0, MF_SEPARATOR, 0, None);
-        if let Some(i) = selected {
+        {
+            let i = selected;
             item(
                 0,
                 if i == 0 {
@@ -328,10 +338,10 @@ fn choose(owner: HWND, selected: Option<usize>, status: Status) -> Result<usize>
     }
 }
 
-fn change(p: &mut [Choice; 2], selected: Option<usize>, id: usize) -> bool {
+fn change(p: &mut [Choice; 2], selected: usize, id: usize) -> bool {
     match id {
         1..=3 => {
-            let Some(entry) = selected.and_then(|i| p.get_mut(i)) else {
+            let Some(entry) = p.get_mut(selected) else {
                 return false;
             };
             if id == 3 {
@@ -353,7 +363,7 @@ fn change(p: &mut [Choice; 2], selected: Option<usize>, id: usize) -> bool {
     true
 }
 
-pub(super) fn menu(owner: HWND, selected: Option<usize>, status: Status) {
+fn menu(owner: HWND, selected: usize, status: Status) {
     // TrackPopupMenu pumps messages. Take no App borrow across it, and
     // never deliver commands to a replacement session after the menu.
     let Ok(id) = choose(owner, selected, status) else {
@@ -392,7 +402,7 @@ pub(super) fn menu(owner: HWND, selected: Option<usize>, status: Status) {
 
 fn wheel(owner: HWND, i: usize, mut host: Host, wp: WPARAM) {
     const CONTROL: usize = 0x0008; // WM_MOUSEWHEEL, MK_CONTROL
-    if i == GRIP_SLOT || wp.0 & CONTROL == 0 || PRESS.get().is_some() {
+    if wp.0 & CONTROL == 0 || PRESS.get().is_some() {
         return;
     }
     let delta = host.wheel + (wp.0 >> 16) as i16 as i32;
@@ -407,7 +417,12 @@ fn wheel(owner: HWND, i: usize, mut host: Host, wp: WPARAM) {
     }
 }
 
-pub(super) fn message(owner: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> Option<LRESULT> {
+pub(in crate::desktop) fn message(
+    owner: HWND,
+    msg: u32,
+    wp: WPARAM,
+    lp: LPARAM,
+) -> Option<LRESULT> {
     if msg == REFLOW {
         POSTED.set(false);
         reflow(owner);
@@ -468,7 +483,7 @@ fn pointer(owner: HWND, i: usize, mut h: Host, msg: u32, lp: LPARAM) {
             return;
         }
         if msg == WM_MOUSEMOVE {
-            track(hwnd, TME_LEAVE);
+            track_leave(hwnd);
             let grip = PRESS.get().is_some_and(|p| p.moved) || hit.is_none();
             if let Ok(c) = LoadCursorW(None, if grip { IDC_SIZEALL } else { IDC_HAND }) {
                 let _ = SetCursor(Some(c));
@@ -506,49 +521,11 @@ fn pointer(owner: HWND, i: usize, mut h: Host, msg: u32, lp: LPARAM) {
                 && let Some(status) = LAST.get()
             {
                 if cmd == Action::More {
-                    menu(owner, Some(i), status);
+                    menu(owner, i, status);
                 } else {
                     action(status, cmd);
                 }
             }
-        }
-    }
-}
-
-fn grip_pointer(owner: HWND, mut host: Host, msg: u32) {
-    unsafe {
-        if msg == WM_MOUSEMOVE {
-            if let Ok(cursor) = LoadCursorW(None, IDC_SIZEALL) {
-                let _ = SetCursor(Some(cursor));
-            }
-            if !host.hovering_grip && track(host.hwnd, TME_LEAVE) {
-                host.hovering_grip = true;
-                remember(GRIP_SLOT, Some(host));
-                let _ = InvalidateRect(Some(host.hwnd), None, false);
-            }
-        } else if msg == WM_LBUTTONDOWN
-            && GetCapture().is_invalid()
-            && floating::active()
-            && APP.with(|slot| {
-                slot.try_borrow().is_ok_and(|app| {
-                    app.as_ref().is_some_and(|a| {
-                        a.hwnd == owner
-                            && Status::of(a)
-                                .zip(LAST.get())
-                                .is_some_and(|(a, b)| a.session == b.session)
-                    })
-                })
-            })
-        {
-            // The native move loop handles snapping, DPI changes and
-            // capture cancellation. It can dispatch messages recursively.
-            // No App borrow or touchscreen press crosses this boundary.
-            let _ = SendMessageW(
-                owner,
-                WM_NCLBUTTONDOWN,
-                Some(WPARAM(HTCAPTION as usize)),
-                Some(LPARAM(GetMessagePos() as isize)),
-            );
         }
     }
 }
@@ -583,23 +560,16 @@ unsafe extern "system" fn procedure(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM
                     let (w, h) = (r.right - r.left, r.bottom - r.top);
                     if w > 0 && h > 0 {
                         let mut c = Canvas::new(w as u32, h as u32, host.place.scale);
-                        if i == GRIP_SLOT {
-                            phone_grip::paint(&mut c, host.hovering_grip);
-                        } else {
-                            RAILS[i].paint(&mut c, status.pin, status.view_only, host.over);
-                        }
+                        RAILS[i].paint(&mut c, status.pin, status.view_only, host.over);
                         App::blit(dc, &mut c, 0, 0, w, h);
                     }
                 }
                 let _ = EndPaint(hwnd, &ps);
             }
-            WM_LBUTTONDOWN | WM_MOUSEMOVE | WM_LBUTTONUP if i == GRIP_SLOT => {
-                grip_pointer(owner, host, msg)
-            }
             WM_LBUTTONDOWN | WM_MOUSEMOVE | WM_LBUTTONUP => pointer(owner, i, host, msg, lp),
             WM_RBUTTONUP if PRESS.get().is_none() => {
                 if let Some(status) = LAST.get() {
-                    menu(owner, (i != GRIP_SLOT).then_some(i), status);
+                    menu(owner, i, status);
                 }
             }
             WM_CAPTURECHANGED | WM_CANCELMODE => {
@@ -610,9 +580,8 @@ unsafe extern "system" fn procedure(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM
                     }
                 }
             }
-            LEAVE => {
+            MOUSE_LEAVE => {
                 host.over = None;
-                host.hovering_grip = false;
                 remember(i, Some(host));
                 let _ = InvalidateRect(Some(hwnd), None, false);
             }
@@ -628,27 +597,27 @@ unsafe extern "system" fn procedure(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM
 mod tests {
     use super::*;
     #[test]
-    fn phone_grip_cannot_resize_hide_or_reset_an_individual_rail() {
-        let prefs = [Choice::default(); 2];
-        let mut candidate = prefs;
-        for id in [1, 2, 3, RESET_PHONE] {
-            assert!(!change(&mut candidate, None, id));
-            assert_eq!(candidate, prefs);
-        }
-        assert!(SHORTCUTS.get(RESET_PHONE - 8).is_none());
-        let original = PREFS.replace(prefs);
-        let host = Host {
-            hwnd: HWND_MESSAGE,
-            place: Place {
-                rect: RECT::default(),
-                scale: 1.,
-            },
-            over: None,
-            hovering_grip: false,
-            wheel: 0,
+    fn float_never_consumes_motion_or_hover_near_the_phone_edges() {
+        let status = Status {
+            session: (1, 1),
+            pin: false,
+            study: false,
+            view_only: false,
         };
-        wheel(HWND_MESSAGE, GRIP_SLOT, host, WPARAM((120 << 16) | 8));
-        assert_eq!(PREFS.replace(original), prefs);
+        let previous = LAST.replace(Some(status));
+        const MOUSE_HOVER: u32 = 0x02A1;
+        for y in [1, 25, 460, 949] {
+            for x in [7, 220, 409] {
+                for msg in [WM_MOUSEMOVE, MOUSE_HOVER, MOUSE_LEAVE] {
+                    assert_eq!(
+                        message(HWND_MESSAGE, msg, WPARAM(0), LPARAM((y << 16) | x)),
+                        None
+                    );
+                }
+            }
+        }
+        assert!(WINDOWS.get().iter().all(Option::is_none));
+        LAST.set(previous);
     }
     #[test]
     fn rail_status_follows_the_phone_and_respects_privacy_and_minimize() {
@@ -675,20 +644,20 @@ mod tests {
     fn menus_resize_hide_reveal_and_reset_without_changing_the_other_rail() {
         let mut p = [Choice::default(); 2];
         for _ in 0..20 {
-            assert!(change(&mut p, Some(0), 1));
-            assert!(change(&mut p, Some(1), 2));
+            assert!(change(&mut p, 0, 1));
+            assert!(change(&mut p, 1, 2));
         }
         assert_eq!((p[0].step, p[1].step), (3, -2));
-        assert!(change(&mut p, None, 4));
+        assert!(change(&mut p, 0, 4));
         assert!(p[0].hidden && !p[1].hidden);
-        assert!(change(&mut p, None, 6));
+        assert!(change(&mut p, 0, 6));
         assert!(p[0].hidden && p[1].hidden);
-        assert!(change(&mut p, None, 6));
+        assert!(change(&mut p, 0, 6));
         assert!(!p[0].hidden && !p[1].hidden);
-        assert!(change(&mut p, Some(0), 3));
+        assert!(change(&mut p, 0, 3));
         assert_eq!((p[0].step, p[1].step), (0, -2));
-        assert!(!change(&mut p, None, 1));
-        assert!(change(&mut p, None, 7));
+        assert!(!change(&mut p, RAILS.len(), 1));
+        assert!(change(&mut p, 0, 7));
         assert_eq!(p, [Choice::default(); 2]);
     }
 }

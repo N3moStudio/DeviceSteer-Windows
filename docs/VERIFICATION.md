@@ -1,15 +1,21 @@
-# Preview 24 verification
+# Preview 25 verification
 
 Local testing used Linux x86-64, a Windows x64 build under Wine, and Windows cross-compilers. No physical iPhone or Windows laptop was attached. See [GitHub Actions](https://github.com/N3moStudio/DeviceSteer-Windows/actions) for the native Windows jobs for each commit.
+
+## Preview 25 checks
+
+The Windows tests exercise the two rail slots in every visibility combination. They check that the rails leave pointer movement and hover messages on the phone alone, and that the tray offers to restore hidden rails in a floating session. The offline renderer draws the phone and two optional rails.
+
+On a paired device, hover along the top and bottom of Float and Study for several seconds. Both edges should stay clear. Drag down from the clock and battery, then up from the bottom center. Hold Alt and drag the window. Hide both rails, then use **Show both rails** from the Windows tray icon. Confirm that rail positions and sizes survive. Return to Workspace with the expand button and repeat with Esc.
 
 ## Preview 24 checks
 
 - The control repaint test compares the changed regions to a full render after Apps, Home, Alerts, leaving the controls, keyboard, Full screen, Fit and Settings. It requires that no partial repaint overlaps the mirror and that fewer than 20 percent of the window pixels are painted per transition. At 536 × 641, the Apps to Home transition painted 7,772 of 343,576 pixels. This measures the area drawn, not total CPU or screen latency.
 - The scroll tests cover reversal, queued input and interruptible stationary reports. Four 16 ms samples and the final interval now take about 80 ms of scheduled time. The earlier path waited 65 ms before four more 16 ms waits. Windows scheduling and iPhone processing can add delay.
-- Geometry tests exercise independent rail sizing, dots and hit areas, placement against work-area boundaries, centered edge drags and fixed opposite corners. Swipe tests cover the clock and battery, horizontal movement, taps, and the center of the screen. Other tests check the one-second menu trigger area and tab selection after focus changes.
+- Geometry tests exercise independent rail sizing, dots and hit areas, placement against work-area boundaries, centered edge drags and fixed opposite corners. Swipe tests cover the clock and battery, horizontal movement, taps, and the center of the screen. Other tests check tab selection after focus changes.
 - The small-preview tests cover modest downscaling of 336 × 720 frames, flat colors, contrast on thin strokes, and preservation of straight edges and color channels. These tests exercise the CPU-backed filter.
 
-On a paired device, play a video while moving the mouse between the navigation buttons and the background. Try a trackpad reversal and a tap immediately after scrolling. Compare small text in Float with Study at several display scales. Pull down from each corner, then let the menu appear by holding the pointer over the battery. Check that moving the phone handle does not tap the display. Resize from all four edges, open Settings twice and check that the viewer stays open. Repeat over Wi-Fi and USB. These device checks require the laptop and iPhone.
+On a paired device, play a video while moving the mouse between the navigation buttons and the background. Try a trackpad reversal and a tap immediately after scrolling. Compare small text in Float with Study at several display scales. Pull down from each corner. Check that moving the phone with Alt held does not tap the display. Resize from all four edges, open Settings twice and check that the viewer stays open. Repeat over Wi-Fi and USB. These device checks require the laptop and iPhone.
 
 ## Preview 23 checks
 
@@ -18,7 +24,7 @@ On a paired device, play a video while moving the mouse between the navigation b
 - Connection tests cover diagnostic subscription changes, fresh sampling windows, cancellation, visibility, offline discovery and deferred USB scans. History tests cover explicit consent, old entries, report filtering, crash recovery and skipping unnecessary writes.
 - Synthetic image tests check thin lines, color averages, cached output and the slow-filter fallback. The high-quality filter is limited to 650,000 output pixels. It falls back after four slow frames of at least 6 ms each, with faster samples reducing the counter.
 
-For a hardware check, try a dense text page on a real phone over both USB and Wi-Fi. Compare stationary text, scrolling and taps in Workspace, Float and a maximized window. Check **Fit**, move each rail, hide both and restore them from **Rails**. Minimize and restore on a scaled secondary display. Confirm that manual reconnect can time out without entering a continuous search. Use **Settings → Connection** for a short diagnostic sample, then close it and compare idle CPU use. Synthetic renderings cannot establish live latency, device-specific power usage or display clarity.
+For a hardware check, try a dense text page on a real phone over both USB and Wi-Fi. Compare stationary text, scrolling and taps in Workspace, Float and a maximized window. Check **Fit**, move each rail, hide both and restore them from the tray icon. Minimize and restore on a scaled secondary display. Confirm that manual reconnect can time out without entering a continuous search. Use **Settings → Connection** for a short diagnostic sample, then close it and compare idle CPU use. Synthetic renderings cannot establish live latency, device-specific power usage or display clarity.
 
 ## Preview 22 checks
 
@@ -181,10 +187,10 @@ Motion time runs from the first movement to the last scheduled movement. It excl
 
 9. During a live session try Full, Fit and Full again at a fixed window size while scrolling. Compare working set and FPS in the Performance tab. Try Smooth, then resize and move to another display. Confirm the entire screen remains visible and a Calculator tap lands correctly.
 10. With both transports ready and USB active, disconnect the cable. Confirm the same phone returns over Wi-Fi, check the transport label and verify that any recording and clipboard sharing stay stopped. Repeat with switching off. Verify that a different phone cannot take over the session.
-11. Hover over the phone-only grip, restore the viewer, set a shortcut, then minimize to the tray and restore. Repeat after an Explorer restart.
+11. Return from Float using the navigation rail, set a shortcut, then minimize to the tray and restore. Repeat after an Explorer restart.
 12. Choose the paired iPhone in **Settings → Audio**. Verify the selected media destination on the phone, reconnect the viewer and check that no extra copy plays. Test with the phone out of range, then return and explicitly retry. Switch to iPhone to confirm the viewer releases its receiver. In Both mode, unplug the active audio output and check recovery.
 13. With a saved pairing, join the nearby phone's hotspot. Refresh first. Check the suggested address under Hotspot help against Windows network properties. Cancel first, then test with your own phone and verify Calculator taps. Repeat with Bluetooth audio enabled. Record whether the phone offered developer services on that network.
-14. In a compact window use **Apps**, **Controls** and **Alerts**. Open **More**, choose **Side** and confirm the full phone stays visible. Try **Phone only** and return using the hover button and the tray menu in separate runs. Repeat on a display with different scaling.
+14. In a compact window use **Apps**, **Controls** and **Alerts**. Open **More**, choose **Side** and confirm the full phone stays visible. Try **Phone only** and return using the navigation rail and the tray menu in separate runs. Repeat on a display with different scaling.
 15. Put the laptop to sleep while viewing, then wake it. Check discovery, pairing, audio destination and input focus. Confirm a paused session cannot send clicks or start a capture.
 
 Direct GPU display is experimental and disabled by default. The software fallback check does not exercise a hardware swap chain. No end-to-end CPU, memory, battery, input latency or audio routing improvement has been measured on a Snapdragon laptop.

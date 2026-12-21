@@ -630,7 +630,7 @@ impl Panel<'_> {
                     );
                 }
                 if u.study {
-                    "Hover over the battery for a second, then choose Viewer or Full view."
+                    "Press Esc or click the expand button on the rail to return to Workspace."
                 } else if u.live() {
                     "Study pins a small window. View only turns off phone input."
                 } else {
@@ -685,7 +685,7 @@ impl Panel<'_> {
                             (
                                 "study",
                                 "Try Study mode",
-                                "Drag the dots above the phone to move it. Hover over the battery for a second to open the menu.",
+                                "Hold Alt and drag the phone to move it. Press Esc to return to Workspace.",
                             ),
                             (
                                 "vol+",

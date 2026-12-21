@@ -19,7 +19,7 @@ parser = argparse.ArgumentParser(description=__doc__)
 parser.add_argument('arch', nargs='?', choices=architectures, default='arm64')
 arch = parser.parse_args().arch
 triple, label, machine = architectures[arch]
-name = f'DeviceSteer-Preview24-{label}'
+name = f'DeviceSteer-Preview25-{label}'
 
 
 def windows_binary(path):

@@ -1,7 +1,6 @@
 use devicesteer_core::Rotation;
 
-// The status bar scales with the displayed image. Use the same boundary
-// for the pointer gesture, menu activation and menu placement.
+// Scale the start area for notification and Control Center swipes with the phone image.
 pub fn status_height(height: f32) -> f32 {
     (height * 0.052).max(12.)
 }

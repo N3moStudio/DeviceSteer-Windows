@@ -353,10 +353,7 @@ pub fn run() {
         }
         c.p.save_png(format!("{root}/Rust-{kind}.png")).unwrap();
         if ui.floating {
-            preview_float(&root, &c, "float");
-            preview_hover(&mut c);
-            preview_float(&root, &c, "float-menu");
-            c.p.save_png(format!("{root}/Rust-return.png")).unwrap();
+            preview_float(&root, &c);
         }
     }
 }
@@ -467,17 +464,14 @@ fn settings_panels(root: &str) {
 #[path = "desktop/toolbar/rail_style.rs"]
 mod rail_style;
 
-#[path = "desktop/toolbar/phone_grip.rs"]
-mod phone_grip;
-
-// The four HWNDs share no backing surface on Windows. For this fixture,
-// compose their independent renders on a neutral desktop at 125% scaling.
-fn preview_float(root: &str, phone: &Canvas, name: &str) {
+// The phone and its two side rails use separate windows on Windows.
+// For this fixture, compose their independent renders on a neutral desktop at 125% scaling.
+fn preview_float(root: &str, phone: &Canvas) {
     use rail_style::Rail;
     use tiny_skia::{Color, PixmapPaint, Transform};
     let pad = 20;
     let dpi = 1.25;
-    let top = pad + ((phone_grip::HEIGHT + 5.) * dpi).round() as u32;
+    let top = pad;
     let x = pad + phone.p.width() + (10_f32 * dpi).round() as u32;
     let width = (Rail::Navigation.width() * dpi).round() as u32;
     let mut desktop = Canvas::new(x + width + pad, phone.p.height() + top + pad, 1.);
@@ -493,14 +487,6 @@ fn preview_float(root: &str, phone: &Canvas, name: &str) {
         );
     };
     place(pad, top, phone);
-    let mut grip = Canvas::new(
-        (phone_grip::WIDTH * dpi).round() as u32,
-        (phone_grip::HEIGHT * dpi).round() as u32,
-        dpi,
-    );
-    grip.p.fill(Color::TRANSPARENT);
-    phone_grip::paint(&mut grip, false);
-    place(pad + (phone.p.width() - grip.p.width()) / 2, pad, &grip);
     for rail in [Rail::Navigation, Rail::Tools] {
         let height = (rail.height() * dpi).round() as u32;
         let mut layer = Canvas::new(width, height, dpi);
@@ -514,38 +500,6 @@ fn preview_float(root: &str, phone: &Canvas, name: &str) {
     }
     desktop
         .p
-        .save_png(format!("{root}/Rust-{name}.png"))
+        .save_png(format!("{root}/Rust-float.png"))
         .unwrap();
-}
-
-#[path = "desktop/toolbar/strip.rs"]
-mod strip;
-
-fn preview_hover(phone: &mut Canvas) {
-    let bar = strip::Layout::at(0, 0, phone.p.width() as i32, phone.p.height() as i32, 1.25);
-    let mut layer = Canvas::new(
-        (bar.width * bar.scale).round() as u32,
-        (strip::HEIGHT * bar.scale).round() as u32,
-        bar.scale,
-    );
-    layer.p.fill(tiny_skia::Color::TRANSPARENT);
-    bar.paint(
-        &mut layer,
-        strip::Status {
-            pin: false,
-            study: false,
-            view_only: false,
-            recording: false,
-            waiting: false,
-        },
-        None,
-    );
-    phone.p.draw_pixmap(
-        bar.x,
-        bar.y,
-        layer.p.as_ref(),
-        &tiny_skia::PixmapPaint::default(),
-        tiny_skia::Transform::identity(),
-        None,
-    );
 }

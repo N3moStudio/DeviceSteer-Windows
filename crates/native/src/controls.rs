@@ -63,7 +63,7 @@ impl Edge {
     // Only pointer drags can start a top gesture. A mouse wheel in the
     // status bar should still scroll, never invoke the app switcher.
     pub fn touch(r: Box2, x: f32, y: f32, p: Point) -> Option<Self> {
-        if r.contains(x, y) && y - r.1 < (r.3 * 0.042).clamp(9., 26.) {
+        if r.contains(x, y) && y - r.1 < crate::layout::status_height(r.3) {
             let zone = (x - r.0) / r.2;
             let gesture = if zone >= 0.71 {
                 Choice::Controls
@@ -625,8 +625,9 @@ mod tests {
             Box2(0., 0., 202., 440.),
             Box2(20., 62., 310., 674.),
             Box2(30., 97., 700., 320.),
+            Box2(13., 68., 556., 1208.),
         ] {
-            let start = r.1 + 7.;
+            let start = r.1 + r.3 * 0.042;
             for (part, panel) in [(0.12, Choice::Alerts), (0.86, Choice::Controls)] {
                 let x = r.0 + part * r.2;
                 let edge = || Edge::touch(r, x, start, r.point(x, start, SIZE)).unwrap();

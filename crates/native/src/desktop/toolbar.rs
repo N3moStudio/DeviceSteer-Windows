@@ -47,9 +47,12 @@ thread_local! {
     static WAITING:Cell<bool>=const{Cell::new(false)};
 }
 
-fn battery_corner(width: i32, x: i32, y: i32, scale: f32) -> bool {
-    let span = (width as f32 * 0.29).min(66. * scale).round() as i32;
-    (width - span..width).contains(&x) && (0..(26. * scale).round() as i32).contains(&y)
+fn battery_corner(width: i32, height: i32, x: i32, y: i32, scale: f32) -> bool {
+    let edge = crate::layout::status_height(height as f32 / scale) * scale;
+    let span = (width as f32 * 0.26)
+        .min((height as f32 * 0.12).max(50. * scale))
+        .round() as i32;
+    (width - span..width).contains(&x) && (0..edge.ceil() as i32).contains(&y)
 }
 
 pub(super) fn register(instance: HINSTANCE) -> Result<()> {
@@ -113,11 +116,23 @@ fn eligible(owner: HWND) -> Option<Layout> {
         GetCursorPos(&mut pt).ok()?;
         let span = bounds.right - bounds.left;
         if WindowFromPoint(pt) != owner
-            || !battery_corner(span, pt.x - bounds.left, pt.y - bounds.top, scale)
+            || !battery_corner(
+                span,
+                bounds.bottom - bounds.top,
+                pt.x - bounds.left,
+                pt.y - bounds.top,
+                scale,
+            )
         {
             return None;
         }
-        let mut layout = Layout::at(bounds.left, bounds.top, span, scale);
+        let mut layout = Layout::at(
+            bounds.left,
+            bounds.top,
+            span,
+            bounds.bottom - bounds.top,
+            scale,
+        );
         // Even a short landscape phone can sit against the taskbar.
         let mut info = MONITORINFO {
             cbSize: size_of::<MONITORINFO>() as u32,
@@ -354,11 +369,17 @@ pub(super) fn message(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> Option<LR
             return Some(LRESULT(0));
         }
         let (x, y) = (lp.0 as i16 as i32, (lp.0 >> 16) as i16 as i32);
-        if (0..=128).contains(&y) {
+        if (0..=512).contains(&y) {
             let mut client = RECT::default();
             unsafe {
                 if GetClientRect(hwnd, &mut client).is_ok()
-                    && battery_corner(client.right, x, y, GetDpiForWindow(hwnd) as f32 / 96.)
+                    && battery_corner(
+                        client.right,
+                        client.bottom,
+                        x,
+                        y,
+                        GetDpiForWindow(hwnd) as f32 / 96.,
+                    )
                 {
                     track(hwnd, TME_HOVER);
                 }
@@ -418,14 +439,16 @@ mod tests {
         for scale in [1., 1.25, 1.5, 2., 3.] {
             for width in [140., 200., 340., 668.] {
                 let span = (width * scale) as i32;
-                let b = Layout::at(-1800, 80, span, scale);
+                let height = (width * 2.17 * scale) as i32;
+                let b = Layout::at(-1800, 80, span, height, scale);
                 assert!(b.x >= -1800 && b.x + (b.width * scale).round() as i32 <= -1800 + span);
-                let y = (12. * scale) as i32;
-                assert!(!battery_corner(span, 12, y, scale));
-                assert!(!battery_corner(span, span / 2, y, scale));
-                assert!(battery_corner(span, span - (18. * scale) as i32, y, scale));
-                assert!(!battery_corner(span, span - 6, (28. * scale) as i32, scale));
-                assert!(b.y - 80 > (26. * scale).round() as i32);
+                let y = (height as f32 * 0.042).round() as i32;
+                assert!(!battery_corner(span, height, 12, y, scale));
+                assert!(!battery_corner(span, height, span / 2, y, scale));
+                assert!(battery_corner(span, height, span * 85 / 100, y, scale));
+                assert!(!battery_corner(span, height, span - 6, height / 13, scale));
+                assert!(b.y - 80 > y);
+                assert!(!battery_corner(span, height, span - 6, b.y - 80, scale));
                 for i in 0..BUTTONS.len() {
                     let Box2(x, y, w, h) = b.button(i);
                     assert!(w >= 40. && h >= 40. && x + w <= b.width && y + h <= HEIGHT);

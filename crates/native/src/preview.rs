@@ -522,7 +522,7 @@ fn preview_float(root: &str, phone: &Canvas, name: &str) {
 mod strip;
 
 fn preview_hover(phone: &mut Canvas) {
-    let bar = strip::Layout::at(0, 0, phone.p.width() as i32, 1.25);
+    let bar = strip::Layout::at(0, 0, phone.p.width() as i32, phone.p.height() as i32, 1.25);
     let mut layer = Canvas::new(
         (bar.width * bar.scale).round() as u32,
         (strip::HEIGHT * bar.scale).round() as u32,

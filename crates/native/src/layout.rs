@@ -1,4 +1,10 @@
 use devicesteer_core::Rotation;
+
+// The status bar scales with the displayed image. Use the same boundary
+// for the pointer gesture, menu activation and menu placement.
+pub fn status_height(height: f32) -> f32 {
+    (height * 0.052).max(12.)
+}
 #[derive(Clone, Copy, Default, Debug, PartialEq)]
 pub struct Box2(pub f32, pub f32, pub f32, pub f32);
 impl Box2 {

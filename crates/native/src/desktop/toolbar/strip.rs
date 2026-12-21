@@ -31,13 +31,15 @@ pub(super) struct Layout {
     pub(super) y: i32,
 }
 impl Layout {
-    pub(super) fn at(left: i32, top: i32, span: i32, scale: f32) -> Self {
+    pub(super) fn at(left: i32, top: i32, span: i32, height: i32, scale: f32) -> Self {
         let width = (span as f32 / scale - 8.).clamp(132., 206.);
         Self {
             scale,
             width,
             x: left + span - ((width + 4.) * scale).round() as i32,
-            y: top + (28. * scale).round() as i32,
+            y: top
+                + ((crate::layout::status_height(height as f32 / scale) + 5.) * scale).round()
+                    as i32,
         }
     }
     pub(super) fn button(self, index: usize) -> Box2 {

@@ -409,6 +409,8 @@ struct Queue {
     force_repaint: bool,
     compare_after: Option<Instant>,
     target: Option<(u32, Instant)>,
+    // Budget starts when we encounter a real backlog, even after a stall.
+    catch_up: Option<(Instant, Instant)>,
 }
 impl Queue {
     fn interacting(&self, now: Instant) -> bool {
@@ -473,21 +475,25 @@ impl Queue {
         };
         let deadline = origin + interval;
         if now >= deadline {
-            // During a gesture prefer the freshest buffered image over a
-            // stale one. recv() is already ready, so this doesn't sleep to
-            // collect another frame. Stop catching up as soon as the queue
-            // empties or we've spent a small part of this frame interval.
-            if buffered
-                && self.pacing.adaptive
-                && self.pacing.fps == 0
-                && self.interacting(now)
-                && !self.moving
-            {
-                let bound = deadline + (interval / 4).min(Duration::from_millis(2));
-                if now < bound {
-                    return bound;
+            // Process ready HEVC references before paying to transfer and
+            // display a stale picture. Starting the budget at the nominal
+            // deadline used to disable catch-up completely after a stall.
+            // A buffered frame is immediately receivable by this sole reader.
+            // Never delay a final frame or keep extending the same budget.
+            if buffered && self.pacing.adaptive && self.pacing.fps == 0 && !self.moving {
+                let until = match self.catch_up {
+                    Some((origin, until)) if origin == last => until,
+                    _ => {
+                        let until = now + (interval / 2).min(Duration::from_millis(8));
+                        self.catch_up = Some((last, until));
+                        until
+                    }
+                };
+                if now < until {
+                    return until;
                 }
             }
+            self.catch_up = None;
             self.target = Some((fps, deadline));
         }
         deadline
@@ -1210,35 +1216,64 @@ mod tests {
     }
 
     #[test]
-    fn active_input_catches_up_only_on_ready_frames_within_a_bounded_budget() {
+    fn auto_drains_only_ready_references_with_a_fixed_budget_after_stalls() {
         let last = Instant::now();
-        let mut q = Queue {
-            pacing: AUTO,
-            boost_until: Some(last + Duration::from_secs(1)),
-            ..Default::default()
-        };
         let period = Duration::from_secs_f64(1. / 60.);
         let due = last + period;
-        let bound = due + Duration::from_millis(2);
-        // No waiting for a new packet once the queue has drained.
-        assert_eq!(q.deadline(due, last, true), bound);
-        assert_eq!(q.target, None);
-        assert_eq!(q.deadline(due, last, false), due);
-        // An always-ready receiver cannot starve presentation.
-        assert_eq!(q.deadline(bound, last, true), due);
-        q.boost_until = None;
-        assert_eq!(q.deadline(due, last, true), due);
-        q.boost_until = Some(last + Duration::from_secs(1));
-        q.pacing.fps = 60;
-        assert_eq!(q.deadline(due, last, true), due);
-        q.pacing = Pacing {
-            refresh: 240,
-            smooth: true,
-            ..AUTO
+        for interacting in [false, true] {
+            for lag in [0, 5, 85] {
+                let mut q = Queue {
+                    pacing: AUTO,
+                    boost_until: interacting.then_some(last + Duration::from_secs(1)),
+                    ..Default::default()
+                };
+                let now = due + Duration::from_millis(lag);
+                let bound = now + Duration::from_millis(8);
+                assert_eq!(q.deadline(now, last, true), bound);
+                assert_eq!(
+                    q.deadline(now + Duration::from_millis(3), last, true),
+                    bound
+                );
+                assert_eq!(q.target, None);
+                assert_eq!(q.deadline(bound, last, true), due);
+                assert_eq!(q.deadline(now, last, false), due);
+                q.pacing.fps = 60;
+                assert_eq!(q.deadline(now, last, true), due);
+            }
+        }
+        let mut q = Queue {
+            pacing: Pacing {
+                refresh: 240,
+                smooth: true,
+                ..AUTO
+            },
+            ..Default::default()
         };
         let period = Duration::from_secs_f64(1. / 240.);
         let due = last + period;
-        assert_eq!(q.deadline(due, last, true), due + period / 4);
+        assert_eq!(q.deadline(due, last, true), due + period / 2);
+        assert_eq!(q.deadline(due, last, false), due);
+    }
+
+    #[tokio::test]
+    async fn a_late_auto_preview_skips_stale_conversions_and_paints_the_final_frame() {
+        let (tx, mut rx) = tokio::sync::broadcast::channel(8);
+        let mailbox = Mailbox::default();
+        mailbox.set_pacing(AUTO);
+        for frame in 1..=4 {
+            tx.send(frame).unwrap();
+        }
+        let last = Some(Instant::now() - Duration::from_millis(120));
+        for frame in 1..=4 {
+            assert_eq!(
+                mailbox.next(&mut rx, last, Adaptive::default()).await,
+                Ok(Some(frame))
+            );
+        }
+        assert_eq!(
+            mailbox.next(&mut rx, last, Adaptive::default()).await,
+            Ok(None)
+        );
     }
 
     fn quiet_image() -> Picture {

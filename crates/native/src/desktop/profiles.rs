@@ -64,9 +64,9 @@ fn apply_preview(p: &mut Preferences, advice: Advice) {
 impl App {
     pub(super) fn profile_pacing(&self, mailbox: &Mailbox) -> Pacing {
         let p = &self.prefs;
-        let ceiling = if self.ui.study || (p.profiles && self.inactive) {
+        let ceiling = if p.profiles && self.inactive {
             15
-        } else if p.profiles && self.profile17.battery {
+        } else if self.ui.study || (p.profiles && self.profile17.battery) {
             30
         } else {
             0
@@ -263,13 +263,19 @@ mod tests {
         a.prefs.profiles = false;
         a.scale = 2.;
         a.update_pacing();
-        assert_eq!((m.current_cap(), m.edge()), (15, 960));
+        assert_eq!((m.current_cap(), m.edge()), (30, 960));
         a.prefs.edge = 720;
         a.prefs.fps = 24;
         a.update_pacing();
-        assert_eq!((m.current_cap(), m.edge()), (15, 720));
-        a.ui.study = false;
+        assert_eq!((m.current_cap(), m.edge()), (24, 720));
+        a.inactive = true;
+        a.update_pacing();
+        assert_eq!((m.current_cap(), m.edge()), (24, 720));
         a.prefs.profiles = true;
+        a.update_pacing();
+        assert_eq!((m.current_cap(), m.edge()), (15, 720));
+        a.inactive = false;
+        a.ui.study = false;
         a.profile17.battery = true;
         a.update_pacing();
         assert_eq!((m.current_cap(), m.edge()), (24, 720));

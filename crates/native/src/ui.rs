@@ -4,6 +4,8 @@ use serde_json::Value;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Action {
+    Recover,
+    DismissRecovery,
     ManagePairings,
     OnReturn,
     WifiSettings,
@@ -165,8 +167,15 @@ impl Playback {
         }
     }
 }
+// The recovery prompt sits in the idle viewer. Keyboard focus starts on
+// neither action so a stray Enter cannot start a mirror.
+#[derive(Default)]
+pub struct RecoveryOffer {
+    pub focus: Option<Action>,
+}
 #[derive(Default)]
 pub struct Ui {
+    pub recovery_offer: Option<RecoveryOffer>,
     pub fullscreen: bool,
     pub audio_only: bool,
     pub recommendation: Option<&'static str>,
@@ -286,6 +295,73 @@ impl View {
         c.text(x + off, y, text, size, fg, true);
     }
 }
+impl View {
+    fn recovery_card(
+        &mut self,
+        c: &mut Canvas,
+        Box2(x, y, width, height): Box2,
+        phone: &str,
+        link: &str,
+        offer: &RecoveryOffer,
+    ) {
+        let w = (width - 40.).min(380.);
+        let cx = x + width / 2.;
+        let left = cx - w / 2.;
+        let top = y + (height - 350.) / 2.;
+        c.rect(Box2(left, top, w, 350.), 22., LINE);
+        c.rect(Box2(left + 1., top + 1., w - 2., 348.), 21., SIDE);
+
+        // Echo the phone artwork from the regular connection screen.
+        let mid = top + 85.;
+        c.circle(cx, mid, 61., 0x172f32, 0.);
+        c.phone(Box2(cx - 23., mid - 50., 46., 100.));
+        c.circle(cx + 23., mid + 34., 21., SIDE, 0.);
+        c.circle(cx + 23., mid + 34., 18., MINT, 0.);
+        c.icon(cx + 23., mid + 34., "refresh", 0x06221e);
+
+        c.center(cx, top + 179., "Resume mirroring?", 23., WHITE, true);
+        let suffix = format!("  ·  {link}");
+        let suffix_w = c.width(&suffix, 14., false);
+        let name_w = c.width(phone, 14., true).min(w - 44. - suffix_w);
+        let start = cx - (name_w + suffix_w) / 2.;
+        c.fit(Box2(start, top + 211., name_w, 0.), phone, 14., WHITE, true);
+        c.text(start + name_w, top + 211., &suffix, 14., DIM, false);
+        c.center(
+            cx,
+            top + 242.,
+            "Your last session was interrupted.",
+            13.,
+            DIM,
+            false,
+        );
+        c.center(
+            cx,
+            top + 262.,
+            "Recording and clipboard sync stay off.",
+            13.,
+            DIM,
+            false,
+        );
+
+        let secondary = (w - 54.) * 0.41;
+        for (action, label, x, bw) in [
+            (Action::DismissRecovery, "Dismiss", left + 22., secondary),
+            (
+                Action::Recover,
+                "Reconnect",
+                left + 32. + secondary,
+                w - 54. - secondary,
+            ),
+        ] {
+            let r = Box2(x, top + 285., bw, 43.);
+            if offer.focus == Some(action) {
+                c.rect(Box2(x - 4., r.1 - 4., bw + 8., r.3 + 8.), 15., MINT);
+                c.rect(Box2(x - 2., r.1 - 2., bw + 4., r.3 + 4.), 13., SIDE);
+            }
+            self.button(c, r, action, label, "", action == Action::Recover);
+        }
+    }
+}
 #[derive(Clone)]
 pub struct Catalog(Value);
 impl Catalog {
@@ -345,6 +421,8 @@ impl Ui {
             AudioOnly => {
                 self.live() && (self.audio_only || (access && !self.recording && !self.floating))
             }
+            Recover | DismissRecovery => self.recovery_offer.is_some() && self.mode == Mode::Idle,
+            View | OnReturn if self.recovery_offer.is_some() => false,
             ManagePairings | Pair => self.idle(),
             OnReturn => self.mode == Mode::Idle && self.can_wait(),
             WifiSettings => self.mode == Mode::Pair && self.pin.is_empty(),
@@ -1537,6 +1615,18 @@ impl Ui {
                     false,
                 );
             }
+        } else if self.mode == Mode::Idle
+            && let Some(offer) = &self.recovery_offer
+        {
+            let footer = if sw == 0. { 62. } else { 0. };
+            let stage = Box2(sw, 62., width, h - 62. - footer);
+            view.recovery_card(
+                c,
+                stage,
+                name,
+                if saved { "Saved Wi-Fi" } else { link },
+                offer,
+            );
         } else if self.mode == Mode::Idle && saved && unsupported.is_none() {
             let y = cy - 135.;
             c.discovery(cx, y, 0.1);
@@ -1883,6 +1973,61 @@ mod toolbar_tests {
                     assert!(!buttons[..i].contains(action));
                 }
                 assert_eq!(Toolbar::read(&json!(bar.write())), bar);
+            }
+        }
+    }
+
+    #[test]
+    fn recovery_choices_fit_the_smallest_window_and_do_not_cover_other_controls() {
+        let mut u = Ui {
+            recovery_offer: Some(RecoveryOffer {
+                focus: Some(Action::DismissRecovery),
+            }),
+            ..Default::default()
+        };
+        u.devices.push(DeviceInfo {
+            udid: "test".into(),
+            transports: vec![Transport::Usb],
+            name: Some("A very long and distinctive device name ".repeat(6)),
+            product_type: None,
+            model_name: None,
+            device_class: None,
+            os_version: None,
+            build_version: None,
+            setup: None,
+            unsupported: None,
+            error: None,
+        });
+        u.devices.push(u.devices[0].clone());
+        let lang = Catalog::load("en");
+        for (w, h, scale) in [
+            (365, 595, 1.),
+            (550, 895, 1.5),
+            (760, 595, 1.),
+            (1536, 960, 1.),
+        ] {
+            let mut c = Canvas::new(w, h, scale);
+            let v = u.render(&mut c, &lang);
+            assert!(v.targets.iter().all(|(_, a)| *a != Action::View));
+            for id in [
+                Action::Recover,
+                Action::DismissRecovery,
+                Action::Pair,
+                Action::Refresh,
+                Action::Next,
+                Action::Tools,
+            ] {
+                let (r, _) = v.targets.iter().find(|(_, a)| *a == id).unwrap();
+                assert_eq!(v.hit(r.0 + r.2 / 2., r.1 + r.3 / 2.), Some(id));
+                if matches!(id, Action::Recover | Action::DismissRecovery) {
+                    assert!(r.0 >= 0. && r.0 + r.2 <= w as f32 / scale);
+                    assert!(r.1 >= 62. && r.1 + r.3 <= h as f32 / scale - 62.);
+                    assert!(v.targets.iter().all(|(b, a)| *a == id
+                        || b.0 + b.2 <= r.0
+                        || b.0 >= r.0 + r.2
+                        || b.1 + b.3 <= r.1
+                        || b.1 >= r.1 + r.3));
+                }
             }
         }
     }

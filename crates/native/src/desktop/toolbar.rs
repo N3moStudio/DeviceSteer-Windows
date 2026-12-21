@@ -1,11 +1,14 @@
-//! Owned, non-activating controls for the borderless phone. The window exists
-//! only during a hover, so it can sit above both GDI and composition video.
+//! Owned, non-activating controls for the borderless phone. Show them briefly
+//! on entry, then on demand above both GDI and composition video.
 use super::*;
 mod strip;
 use std::cell::Cell;
 use strip::*;
 const CLASS: windows::core::PCWSTR = w!("DeviceSteer.Hover");
 const UPDATE: u32 = WM_APP + 63;
+const INTRODUCE: u32 = WM_APP + 64;
+const HIDE: usize = 1;
+const HINT_MS: u32 = 3000;
 // TrackMouseEvent notifications are declared under Common Controls in Win32.
 const HOVER: u32 = 0x02A1;
 const LEAVE: u32 = 0x02A3;
@@ -35,6 +38,7 @@ thread_local! {
     static STATE:Cell<Option<Status>>=const{Cell::new(None)};
     static OVER:Cell<Option<usize>>=const{Cell::new(None)};
     static DOWN:Cell<Option<usize>>=const{Cell::new(None)};
+    static WAITING:Cell<bool>=const{Cell::new(false)};
 }
 
 impl Layout {
@@ -42,11 +46,31 @@ impl Layout {
         Self::at(bounds.left, bounds.top, bounds.right - bounds.left, scale)
     }
     fn trigger(self, pt: POINT) -> bool {
-        // A hover appears beneath the pointer on a drag grip, never on a
-        // button. The original top-left drag strip stays usable.
-        let x = (pt.x - self.x) as f32 / self.scale;
+        // The owner is already hit-tested. Accept its whole top strip,
+        // including the clock and battery, but never pop a button under a
+        // resting pointer. Allow for the gap above the drag grip.
         let y = (pt.y - self.y) as f32 / self.scale;
-        (0.12 * self.width..0.88 * self.width).contains(&x) && (1.0..GRIP - 1.).contains(&y)
+        (-2.5..GRIP).contains(&y)
+    }
+    fn under_button(self, pt: POINT) -> bool {
+        self.hit(
+            (pt.x - self.x) as f32 / self.scale,
+            (pt.y - self.y) as f32 / self.scale,
+        )
+        .is_some()
+    }
+}
+
+// Compact layout changes happen while App is borrowed. Let the move, DPI
+// and focus messages finish before creating the non-activating toolbar.
+pub(super) fn introduce(a: &App) {
+    unsafe {
+        let _ = PostMessageW(
+            Some(a.hwnd),
+            INTRODUCE,
+            WPARAM(a.generation),
+            LPARAM(a.epoch as isize),
+        );
     }
 }
 
@@ -87,16 +111,19 @@ fn track(hwnd: HWND, flags: TRACKMOUSEEVENT_FLAGS) -> bool {
         cbSize: size_of::<TRACKMOUSEEVENT>() as u32,
         dwFlags: flags,
         hwndTrack: hwnd,
-        dwHoverTime: 220,
+        dwHoverTime: 180,
     };
     unsafe { TrackMouseEvent(&mut request).is_ok() }
 }
 
-fn eligible(owner: HWND, wp: WPARAM) -> Option<Layout> {
+fn eligible(owner: HWND, intro: bool) -> Option<Layout> {
     unsafe {
         // Check actual cursor ownership as well as the queued message. A
         // delayed hover from a previous drag cannot take over a new contact.
-        if wp.0 & 0x73 != 0 || !GetCapture().0.is_null() || IsIconic(owner).as_bool() {
+        if !GetCapture().0.is_null()
+            || IsIconic(owner).as_bool()
+            || !IsWindowVisible(owner).as_bool()
+        {
             return None;
         }
         let mut bounds = RECT::default();
@@ -104,12 +131,22 @@ fn eligible(owner: HWND, wp: WPARAM) -> Option<Layout> {
         let layout = Layout::new(bounds, (GetDpiForWindow(owner) as f32 / 96.).max(1.));
         let mut pt = POINT::default();
         GetCursorPos(&mut pt).ok()?;
-        (layout.trigger(pt) && WindowFromPoint(pt) == owner).then_some(layout)
+        if intro {
+            (!layout.under_button(pt)).then_some(layout)
+        } else {
+            (layout.trigger(pt) && WindowFromPoint(pt) == owner).then_some(layout)
+        }
     }
 }
 
-fn show(owner: HWND, layout: Layout) -> Result<()> {
+fn show(owner: HWND, session: Option<(usize, usize)>) -> Result<()> {
     let Some(status) = APP.with(|slot| Status::of(slot.try_borrow().ok()?.as_ref()?)) else {
+        return Ok(());
+    };
+    if session.is_some_and(|s| s != status.session) {
+        return Ok(());
+    }
+    let Some(layout) = eligible(owner, session.is_some()) else {
         return Ok(());
     };
     unsafe {
@@ -136,9 +173,13 @@ fn show(owner: HWND, layout: Layout) -> Result<()> {
         if !rgn.is_invalid() && SetWindowRgn(hwnd, Some(rgn), false) == 0 {
             let _ = DeleteObject(rgn.into());
         }
-        let _ = ShowWindow(hwnd, SW_SHOWNOACTIVATE);
-        if !track(hwnd, TME_LEAVE) {
+        // On entry and side hovers the pointer can be outside the toolbar.
+        // TME_LEAVE would immediately close it. Arm that only upon entry.
+        WAITING.set(true);
+        if SetTimer(Some(hwnd), HIDE, HINT_MS, None) == 0 {
             let _ = DestroyWindow(hwnd);
+        } else {
+            let _ = ShowWindow(hwnd, SW_SHOWNOACTIVATE);
         }
     }
     Ok(())
@@ -176,10 +217,24 @@ unsafe extern "system" fn procedure(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM
             WM_MOUSEACTIVATE => return LRESULT(MA_NOACTIVATE as isize),
             WM_ERASEBKGND => return LRESULT(1),
             WM_DESTROY => {
+                WAITING.set(false);
                 BAR.set(None);
                 STATE.set(None);
                 OVER.set(None);
                 DOWN.set(None);
+            }
+            WM_TIMER if wp.0 == HIDE => {
+                let _ = KillTimer(Some(hwnd), HIDE);
+                if WAITING.replace(false) {
+                    let mut pt = POINT::default();
+                    if GetCursorPos(&mut pt).is_err()
+                        || WindowFromPoint(pt) != hwnd
+                        || !track(hwnd, TME_LEAVE)
+                    {
+                        let _ = DestroyWindow(hwnd);
+                    }
+                }
+                return LRESULT(0);
             }
             UPDATE => {
                 if STATE.get().is_none() {
@@ -206,6 +261,13 @@ unsafe extern "system" fn procedure(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM
                 return LRESULT(0);
             }
             WM_MOUSEMOVE | WM_LBUTTONDOWN | WM_LBUTTONUP => {
+                if WAITING.replace(false) {
+                    let _ = KillTimer(Some(hwnd), HIDE);
+                    if !track(hwnd, TME_LEAVE) {
+                        let _ = DestroyWindow(hwnd);
+                        return LRESULT(0);
+                    }
+                }
                 let b = local(hwnd);
                 let x = lp.0 as i16 as f32 / b.scale;
                 let y = (lp.0 >> 16) as i16 as f32 / b.scale;
@@ -282,7 +344,8 @@ unsafe extern "system" fn procedure(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM
 pub(super) fn message(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> Option<LRESULT> {
     if let Some(bar) = BAR.get() {
         match msg {
-            WM_MOVE | WM_SIZE | WM_ENTERSIZEMOVE | WM_KILLFOCUS | WM_DPICHANGED | WM_CANCELMODE => unsafe {
+            WM_MOVE | WM_SIZE | WM_ENTERSIZEMOVE | WM_KILLFOCUS | WM_DPICHANGED | WM_CANCELMODE
+            | WM_LBUTTONDOWN | WM_RBUTTONDOWN => unsafe {
                 let _ = PostMessageW(Some(bar), WM_CLOSE, WPARAM(0), LPARAM(0));
             },
             // Wheel messages may go to the focused owner despite the pointer
@@ -298,7 +361,11 @@ pub(super) fn message(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> Option<LR
             }
             _ => {}
         }
-    } else if matches!(msg, WM_MOUSEMOVE | HOVER) && floating::active() {
+    } else if matches!(
+        msg,
+        WM_MOUSEMOVE | WM_NCMOUSEMOVE | HOVER | WM_NCMOUSEHOVER | INTRODUCE
+    ) && floating::active()
+    {
         // Don't query the monitor and actual cursor position on every move.
         // Cheap client coordinates rule out motion below the top strip.
         if msg == WM_MOUSEMOVE && wp.0 & 0x73 == 0 && (lp.0 >> 16) as u16 <= 128 {
@@ -306,10 +373,16 @@ pub(super) fn message(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> Option<LR
             if u32::from((lp.0 >> 16) as u16) * 96 <= 26 * dpi {
                 track(hwnd, TME_HOVER);
             }
-        } else if msg == HOVER {
-            if let Some(layout) = eligible(hwnd, wp) {
-                let _ = show(hwnd, layout);
-            }
+        } else if msg == WM_NCMOUSEMOVE && wp.0 == HTCAPTION as usize {
+            // The clock area doubles as the top-left window drag handle.
+            track(hwnd, TME_HOVER | TME_NONCLIENT);
+        } else if msg == INTRODUCE {
+            let _ = show(hwnd, Some((wp.0, lp.0 as usize)));
+            return Some(LRESULT(0));
+        } else if (msg == HOVER && wp.0 & 0x73 == 0)
+            || (msg == WM_NCMOUSEHOVER && wp.0 == HTCAPTION as usize)
+        {
+            let _ = show(hwnd, None);
             return Some(LRESULT(0));
         }
     }
@@ -324,27 +397,40 @@ mod tests {
         unsafe {
             let instance = HINSTANCE(GetModuleHandleW(None).unwrap().0);
             register(instance).unwrap();
-            let hwnd = CreateWindowExW(
-                WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW,
-                CLASS,
-                None,
-                WINDOW_STYLE::default(),
-                0,
-                0,
-                188,
-                HEIGHT as i32,
-                Some(HWND_MESSAGE),
-                None,
-                Some(instance),
-                None,
-            )
-            .unwrap();
+            let create = || {
+                CreateWindowExW(
+                    WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW,
+                    CLASS,
+                    None,
+                    WINDOW_STYLE::default(),
+                    0,
+                    0,
+                    188,
+                    HEIGHT as i32,
+                    Some(HWND_MESSAGE),
+                    None,
+                    Some(instance),
+                    None,
+                )
+                .unwrap()
+            };
+            let hwnd = create();
             BAR.set(Some(hwnd));
             let result = SendMessageW(hwnd, WM_MOUSEACTIVATE, None, None);
             assert_eq!(result, LRESULT(MA_NOACTIVATE as isize));
             DOWN.set(Some(3));
             let _ = SendMessageW(hwnd, WM_CANCELMODE, None, None);
             assert!(BAR.get().is_none() && DOWN.get().is_none() && STATE.get().is_none());
+
+            let hwnd = create();
+            BAR.set(Some(hwnd));
+            // A queued timer after the user's pointer arrived is harmless.
+            let _ = SendMessageW(hwnd, WM_TIMER, Some(WPARAM(HIDE)), None);
+            assert_eq!(BAR.get(), Some(hwnd));
+            // With no pointer and no interaction the hint closes itself.
+            WAITING.set(true);
+            let _ = SendMessageW(hwnd, WM_TIMER, Some(WPARAM(HIDE)), None);
+            assert!(BAR.get().is_none() && !WAITING.get());
         }
     }
     #[test]
@@ -368,6 +454,17 @@ mod tests {
                     y: b.top + (12. * scale).round() as i32,
                 };
                 assert!(layout.trigger(center));
+                for x in [b.left + 28, center.x, b.right - 28] {
+                    let top = POINT { x, ..center };
+                    assert!(layout.trigger(top));
+                    assert!(!layout.under_button(top));
+                }
+                let first = POINT {
+                    x: layout.x + (20. * scale).round() as i32,
+                    y: layout.y + ((GRIP + 10.) * scale).round() as i32,
+                };
+                assert!(layout.under_button(first));
+                assert!(!layout.trigger(first));
                 assert!(!layout.trigger(POINT {
                     y: b.top + (40. * scale).round() as i32,
                     ..center

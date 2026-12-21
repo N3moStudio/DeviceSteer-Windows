@@ -184,12 +184,17 @@ impl App {
         // Also offer the viewer toggle in the fallback menu.
         // Keep both commands above the fold even on a small, high-DPI display.
         if u.live() {
-            let label = if u.floating {
-                "p6.showViewer"
+            if u.floating {
+                add(
+                    m,
+                    Float,
+                    &format!("{}\tEsc", t("p6.showViewer")),
+                    false,
+                    true,
+                )?;
             } else {
-                "native.phoneOnly"
-            };
-            add(m, Float, t(label), false, !u.audio_only)?;
+                add(m, Float, t("native.phoneOnly"), false, !u.audio_only)?;
+            }
         }
         add(m, Pin, t("p4.pin"), floating::pinned(self.hwnd), true)?;
         add(m, Settings, t("bar.settings"), false, true)?;
@@ -434,7 +439,18 @@ impl App {
             add(m, RemoteDesktop, t("p4.desktop"), false, true)?;
         }
         if u.live() {
-            add(m, Stop, &format!("{}\tEsc", t("session.stop")), false, true)?;
+            let hint = if u.floating || u.keyboard || u.fullscreen || u.audio_only {
+                ""
+            } else {
+                "\tEsc"
+            };
+            add(
+                m,
+                Stop,
+                &format!("{}{hint}", t("session.stop")),
+                false,
+                true,
+            )?;
         }
         Ok(Popup {
             menu: root,

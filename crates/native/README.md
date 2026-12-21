@@ -1,28 +1,32 @@
-# DeviceSteer Native · Preview 21 · Windows 11 ARM64 and x64
+# DeviceSteer Native · Preview 22 · Windows 11 ARM64 and x64
 
 ## Install or update
 
 Close all copies of DeviceSteer. Choose one package. The viewer can reuse your existing DeviceSteer Wi-Fi pairing on the same Windows account.
 
-- **ARM64 setup for Windows on Arm** — Run `DeviceSteer-Preview21-Setup-ARM64.exe`, then open DeviceSteer from Start.
-- **x64 setup for Intel and AMD** — Run `DeviceSteer-Preview21-Setup-x64.exe`.
+- **ARM64 setup for Windows on Arm** — Run `DeviceSteer-Preview22-Setup-ARM64.exe`, then open DeviceSteer from Start.
+- **x64 setup for Intel and AMD** — Run `DeviceSteer-Preview22-Setup-x64.exe`.
 
   Both installers update the app for your Windows account in
   `%LOCALAPPDATA%\Programs\DeviceSteer`. For future updates, close the app and run the new Setup.
-- **Portable ZIP** — Use Extract All on `DeviceSteer-Preview21-ARM64.zip` in a new folder on ARM64.
-  Use `DeviceSteer-Preview21-x64.zip` on an Intel or AMD PC.
+- **Portable ZIP** — Use Extract All on `DeviceSteer-Preview22-ARM64.zip` in a new folder on ARM64.
+  Use `DeviceSteer-Preview22-x64.zip` on an Intel or AMD PC.
   Run `devicesteer-native.exe` with its matching `DeviceSteerHEVC.dll` beside it.
 
-Check that the title says Preview 21. This prototype is unsigned. Keep Windows protections enabled.
+Check that the title says Preview 22. This prototype is unsigned. Keep Windows protections enabled.
 
 **Settings → Quick → Updates** checks GitHub for a newer public release with the matching
 Windows installer. **Check for updates on startup** is off by default. The automatic prompt
 waits for the idle viewer. Choose **Get installer** and confirm the download. DeviceSteer checks the GitHub SHA-256 digest, size and installer metadata, then saves the file in `Downloads\DeviceSteer`. Close DeviceSteer and run Setup yourself. Downloads never run automatically.
 Source commits, draft releases and prereleases do not trigger notifications.
 
-## What's new in Preview 21
+## What's new in Preview 22
 
-Saved phones appear while discovery runs. You can retry verification, wait for a phone to come back, see time left for a new pairing and check live reply time.
+- The standard Windows viewer filters the iPhone picture when it scales to your display, including in maximized and compact windows. Full resolution and recordings keep their source detail.
+- Auto skips extra display conversions when video frames arrive in a burst. It still decodes each frame the next one depends on.
+- **Full viewer** appears briefly when you enter Study mode or Phone only. Move the pointer to the top to show it again. Escape returns to the main window in one press.
+- **Back** uses the app's keyboard shortcut. It no longer swipes a row. When switching between **Controls** and **Alerts**, the viewer tries to dismiss the previous panel first.
+- After an interruption, the viewer offers **Reconnect** or **Dismiss** inside the app. Recording and clipboard sync stay off on recovery.
 
 ## Reconnect a saved iPhone
 
@@ -42,7 +46,7 @@ Click the reply time and lost packet count or open **Settings → Connection**. 
 
 If the PC shows a six-digit code, the phone has already reached DeviceSteer. Dismiss the message on the iPhone and click **Cancel** on the PC if the code is still visible. Leave your saved pairings and network settings alone.
 
-1. Close older copies of DeviceSteer and open Preview 21. Keep both devices on the same trusted Wi-Fi.
+1. Close older copies of DeviceSteer and open Preview 22. Keep both devices on the same trusted Wi-Fi.
 2. Choose **Pair over Wi-Fi** on the PC, or **Try Again** on the pairing error screen. On the iPhone, open **Settings → Privacy & Security → Developer Mode → Other Devices**, select **DeviceSteer** and tap **Pair**.
 3. Enter your iPhone passcode only on the iPhone. Wait for the separate pairing prompt there, then enter the new six digits shown on the PC. A previous code will no longer work.
 4. If interrupted again, note the Windows error title or whether the PC still displays the code. Keep both codes private. Once pairing succeeds, use **Reconnect** for later sessions.
@@ -84,7 +88,7 @@ The three-page tour opens the first time you use this version. Choose **Skip tou
 ### Choose your workspace
 
 - Open **Quick → Customize**. All four automatic behaviors start off. **Edit toolbar** lets you assign five favorites. Select a position and a command. A command already on the toolbar swaps places with the one you replace. Click **Finish** when done. **More** keeps the other tools available.
-- Choose **Study mode** to pin a compact viewer at the lower right. Its native preview uses Fit with a 960-pixel ceiling and a maximum of 15 fps. Hover at the top and click the book to restore the previous layout and pin state, or choose **Full viewer** for the regular window.
+- Choose **Study mode** to pin a compact viewer at the lower right. Its native preview uses Fit with a 960-pixel ceiling and a maximum of 30 fps. Hover at the top and click the book to restore the previous layout and pin state, or choose **Full viewer** for the regular window.
 - **Snap to screen edges** attracts a dragged window to the current work area within 12 logical pixels. Hold Shift while dragging to bypass it.
 - **View only** releases phone controls and turns off clipboard sync. Audio and recording can continue. The keyboard indicator shows **Windows**, **iPhone** or **View only**. Click it to switch typing or to leave View only. Click the eye in the phone-only toolbar to toggle input. Verify your destination before typing.
 - Hover over the DeviceSteer button on the Windows taskbar for Settings, Phone only or Full viewer, Pin, Screenshot and Stop. The available buttons follow the active session. Windows controls thumbnail availability.
@@ -188,11 +192,12 @@ Waking an idle viewer only restarts discovery.
 
 ## Window and controls
 
-- **Back**, **Home** and **Apps** go back, show the Home Screen and open App Switcher.
-  **Controls** opens Control Center. **Alerts** opens Notification Center.
+- **Back** sends Command + [ to the iPhone. It works in apps that support the shortcut. On a list with no previous screen there may be nothing to go back to. Use the app’s own back arrow if needed.
+- **Home** shows the Home Screen. **Apps** opens App Switcher.
+- **Controls** opens Control Center. **Alerts** opens Notification Center. If you select the other panel within five seconds, DeviceSteer sends Home to dismiss the first panel and then opens the second. DeviceSteer cannot read which panel iOS actually shows. After a manual dismissal on the phone this can return you to Home. If the switch fails, choose Home, then the panel you want.
 - Click **More** for volume, Sleep or Wake, Keyboard and Phone only. Choose **Side** to move
   the buttons beside the screen or **Bottom** to bring them back. Click **Less** to hide the extra buttons.
-- **More → Phone only** hides the window frame. Hover near the top center of the phone and
+- **More → Phone only** hides the window frame. Hover across the top of the phone and
   click **Full viewer** to return. You can also right-click the DeviceSteer icon near the Windows
   clock and choose **Show full viewer**, or use **Settings → General → Full viewer**.
   Drag the top handle to move the phone. Drag an edge or corner to resize it.
@@ -227,7 +232,7 @@ Waking an idle viewer only restarts discovery.
   note, click **Keyboard** to release input, then check that typing in a Windows editor stays there.
   The viewer forwards Page Up, Page Down, End and numeric keypad arithmetic keys.
   Individual apps decide how to interpret those keys.
-- **Escape** first releases the keyboard, then leaves Phone only, then stops viewing.
+- **Escape** returns from Study mode or Phone only in one press, releasing phone typing. In the regular window it releases typing first. When typing is off it can stop viewing.
 
 ## Move files and copied content
 
@@ -463,5 +468,5 @@ Settings are in `%LOCALAPPDATA%\local.devicesteer.viewer\preview-settings.json`.
 folder private because it also holds pairing data. Uninstalling via Windows Settings →
 Apps → Installed apps leaves settings, pairings and captures in place.
 
-See `DeviceSteer-Preview21-Source.zip` for source and build scripts and `Licenses\FFmpeg.txt`
+See `DeviceSteer-Preview22-Source.zip` for source and build scripts and `Licenses\FFmpeg.txt`
 for library licensing and rebuild instructions.

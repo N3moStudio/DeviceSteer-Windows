@@ -398,6 +398,7 @@ impl App {
                 self.leave_viewer();
             } else if self.ui.floating {
                 floating::aspect(self.hwnd, self.ui.aspect);
+                toolbar::introduce(self);
             }
             self.reset_stats();
         }
@@ -457,6 +458,7 @@ impl App {
     // the idle, foreground viewer without interrupting a live session.
     fn offer_when_idle(&mut self) {
         if self.offer_on_idle
+            && self.ui.recovery_offer.is_none()
             && !self.exiting
             && self.ui.idle()
             && !self.inactive
@@ -573,6 +575,7 @@ impl App {
         }
     }
     fn leave_viewer(&mut self) {
+        self.clear_recovery_focus();
         let typing = self.focus.is_some();
         // A switch in the middle of a drag can consume the matching button-up.
         // Return capture to Windows before sending any cleanup to the phone.
@@ -692,6 +695,7 @@ impl App {
         if self.worker.is_some() || self.exiting {
             return;
         }
+        self.dismiss_previous();
         self.ui.return_to = None;
         self.prepare_connection(&mut job);
         if let Job::Watch(id, ..) = &job {
@@ -1450,6 +1454,8 @@ impl App {
             self.disarm();
         }
         match a {
+            Recover => self.resume_previous(),
+            DismissRecovery => self.dismiss_previous(),
             Quick | AudioPanel | LinkPanel if !self.finger && !self.right => {
                 self.disarm();
                 self.cut_wheel();
@@ -1533,6 +1539,7 @@ impl App {
                 self.watch_saved();
             }
             Next if self.ui.idle() && !self.ui.devices.is_empty() => {
+                self.dismiss_previous();
                 self.ui.return_to = None;
                 self.wake_watch.take();
                 self.ui.last_failure = None;
@@ -1649,6 +1656,7 @@ impl App {
     }
     fn pointer(&mut self, msg: u32, p: LPARAM) {
         if matches!(msg, WM_LBUTTONDOWN | WM_RBUTTONDOWN) {
+            self.clear_recovery_focus();
             self.pan = Pan::default();
         }
         let x = (p.0 as i16) as f32 / self.scale;
@@ -1807,6 +1815,9 @@ impl App {
         }
         let vk = self.prefs.shortcuts.resolve(vk);
         let ctrl = unsafe { GetKeyState(VK_CONTROL.0 as i32) < 0 };
+        if !ctrl && down && !repeat && self.recovery_key(vk) {
+            return;
+        }
         if !ctrl && vk == 0x79 {
             if down && !repeat {
                 self.toggle_pin();
@@ -1857,10 +1868,13 @@ impl App {
                 self.exit_fullscreen();
             } else if self.ui.audio_only {
                 self.toggle_audio_only();
+            } else if self.ui.floating {
+                // A phone tap arms typing automatically. Leave compact mode
+                // on the first Esc even after typing or starting a drag.
+                self.leave_viewer();
+                self.activate(Action::Float)
             } else if self.ui.keyboard {
                 self.activate(Action::Keyboard)
-            } else if self.ui.floating {
-                self.activate(Action::Float)
             } else if !self.ui.idle() {
                 self.stop()
             }
@@ -1921,8 +1935,16 @@ impl App {
         // Cache the rounded clip until the viewport changes. Preserve the paint
         // region and avoid allocating a texture-sized mask on every frame.
         unsafe {
-            let mut saved = 0;
-            if !self.ui.floating {
+            // Full resolution still has to fit inside a maximized window. The
+            // default GDI BLACKONWHITE mode combines pixels with bitwise AND
+            // during a reduction. Even 127 and 128 can turn into black.
+            let scaled = (px(screen.2), px(screen.3)) != (w as i32, h as i32);
+            let saved = if scaled || !self.ui.floating {
+                SaveDC(dc)
+            } else {
+                0
+            };
+            if !self.ui.floating && saved != 0 {
                 let [x, y, w, h] = [screen.0, screen.1, screen.2, screen.3].map(px);
                 let radius = ((w.min(h) as f32) * 0.154).round() as i32;
                 let geometry = [x, y, w, h, radius];
@@ -1931,11 +1953,19 @@ impl App {
                     self.corners = (!region.is_invalid()).then_some(Rounded { region, geometry });
                 }
                 if let Some(c) = &self.corners {
-                    saved = SaveDC(dc);
-                    if saved != 0 {
-                        let _ = ExtSelectClipRgn(dc, Some(c.region), RGN_AND);
-                    }
+                    let _ = ExtSelectClipRgn(dc, Some(c.region), RGN_AND);
                 }
+            }
+            // HALFTONE filters continuous-tone content. Reset the brush
+            // origin as required by GDI, scoped to this one blit. A device
+            // rejecting the filter can still copy individual color pixels.
+            let mut previous = 0;
+            if scaled
+                && (saved == 0
+                    || SetStretchBltMode(dc, HALFTONE) == 0
+                    || !SetBrushOrgEx(dc, 0, 0, None).as_bool())
+            {
+                previous = SetStretchBltMode(dc, COLORONCOLOR);
             }
             StretchDIBits(
                 dc,
@@ -1954,6 +1984,8 @@ impl App {
             );
             if saved != 0 {
                 let _ = RestoreDC(dc, saved);
+            } else if previous != 0 {
+                SetStretchBltMode(dc, STRETCH_BLT_MODE(previous));
             }
         }
     }
@@ -2107,10 +2139,6 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> 
             return result;
         }
         match msg {
-            recovery::OFFER => {
-                recovery::offer(hwnd);
-                return LRESULT(0);
-            }
             recovery::HISTORY | recovery::EXPORT => {
                 recovery::report(hwnd, msg == recovery::EXPORT);
                 return LRESULT(0);
@@ -2229,8 +2257,10 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> 
                     let _ = PostMessageW(Some(hwnd), APP_FOCUS, wp, LPARAM(0));
                 }
                 if matches!(msg, WAKE | SPEAKERS | UPDATE_READY | WM_CLOSE) {
-                    // Preserve audio-test completion when a modal call re-enters.
+                    // DefWindowProc would destroy the window on WM_CLOSE
+                    // before the deferred clean shutdown could run.
                     let _ = PostMessageW(Some(hwnd), msg, wp, lp);
+                    return true;
                 }
                 return false;
             };
@@ -2372,6 +2402,10 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> 
                         || GetCapture() == hwnd
                     {
                         a.leave_viewer();
+                    } else {
+                        // Cancel a queued Controls ↔ Alerts transition on Alt-Tab
+                        // even when the mouse and keyboard have been released.
+                        a.send(Input::Release);
                     }
                     return false;
                 }
@@ -2529,7 +2563,7 @@ pub fn run() -> Result<()> {
         let hwnd = CreateWindowExW(
             WINDOW_EX_STYLE::default(),
             class,
-            w!("DeviceSteer · Preview 21"),
+            w!("DeviceSteer · Preview 22"),
             WS_OVERLAPPEDWINDOW,
             CW_USEDEFAULT,
             CW_USEDEFAULT,
@@ -2573,7 +2607,13 @@ pub fn run() -> Result<()> {
             let _ = TranslateMessage(&m);
             DispatchMessageW(&m);
         }
-        APP.with(|s| s.replace(None));
+        // The system can end the message loop without a WM_CLOSE.
+        // A clean quit must not look like a crash at the next launch.
+        if let Some(mut app) = APP.with(|s| s.take())
+            && m.message == WM_QUIT
+        {
+            app.session_closed();
+        }
         drop(_queue);
         windows::Win32::System::Ole::OleUninitialize();
         RoUninitialize();
@@ -2594,6 +2634,97 @@ pub fn report(e: windows::core::Error) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn scaled_mirror_preserves_midtones_and_restores_the_host_dc() {
+        use devicesteer_core::Rotation;
+        let mut app = App::new(
+            HWND_MESSAGE,
+            Preferences::read(&serde_json::Value::Null),
+            1.,
+        );
+        app.ui.mode = Mode::Live;
+        app.display = Some(Display {
+            unique_id: String::new(),
+            display_id: None,
+            panel: (440., 956.),
+            scale: 3.,
+            rotation: Rotation::R0,
+            touch_rotation: Rotation::R0,
+            foldable: false,
+        });
+        // Every patch straddles two binary boundaries. A monochrome
+        // reduction would leave dark outlines or shift the hue.
+        let mut pixels = Vec::with_capacity(1320 * 2868);
+        for y in 0..2868 {
+            for x in 0..1320 {
+                pixels.push(if (x + y) % 2 == 0 {
+                    0xff7f3fbf
+                } else {
+                    0xff8040c0
+                });
+            }
+        }
+        app.picture = Some(Picture {
+            w: 1320,
+            h: 2868,
+            pixels,
+            ..Default::default()
+        });
+        unsafe {
+            let dc = CreateCompatibleDC(None);
+            assert!(!dc.is_invalid());
+            let info = BITMAPINFO {
+                bmiHeader: BITMAPINFOHEADER {
+                    biSize: size_of::<BITMAPINFOHEADER>() as u32,
+                    biWidth: 1320,
+                    biHeight: -2868,
+                    biPlanes: 1,
+                    biBitCount: 32,
+                    biCompression: BI_RGB.0,
+                    ..Default::default()
+                },
+                ..Default::default()
+            };
+            let mut bits = std::ptr::null_mut();
+            let bmp =
+                CreateDIBSection(Some(dc), &info, DIB_RGB_COLORS, &mut bits, None, 0).unwrap();
+            let old = SelectObject(dc, bmp.into());
+            assert_ne!(SetStretchBltMode(dc, BLACKONWHITE), 0);
+            assert!(SetBrushOrgEx(dc, 4, 6, None).as_bool());
+            for (width, height, floating) in [
+                (436, 945, false),
+                (312, 678, true),
+                (210, 456, true),
+                (1320, 2868, false),
+            ] {
+                app.ui.floating = floating;
+                app.view.screen = Some(Box2(0., 0., width as f32, height as f32));
+                let _ = PatBlt(dc, 0, 0, width, height, BLACKNESS);
+                app.present(dc);
+                for (x, y) in [
+                    (width / 2, height / 2),
+                    (width / 5, height / 3),
+                    (width - 15, height / 4),
+                ] {
+                    let color = GetPixel(dc, x, y).0;
+                    for (channel, target) in [(0, 128u32), (8, 64), (16, 192)] {
+                        assert!(
+                            ((color >> channel) & 255).abs_diff(target) <= 2,
+                            "{width}×{height} at {x},{y}: {color:08x}"
+                        );
+                    }
+                }
+                assert_eq!(GetStretchBltMode(dc), BLACKONWHITE.0);
+                let mut point = POINT::default();
+                assert!(GetBrushOrgEx(dc, &mut point).as_bool());
+                assert_eq!((point.x, point.y), (4, 6));
+            }
+            SelectObject(dc, old);
+            let _ = DeleteObject(bmp.into());
+            let _ = DeleteDC(dc);
+        }
+    }
 
     #[test]
     fn automatic_audio_never_interrupts_a_hidden_locked_or_manually_changed_session() {

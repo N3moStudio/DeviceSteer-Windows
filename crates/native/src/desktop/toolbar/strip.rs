@@ -94,7 +94,20 @@ impl Layout {
                     8.,
                     if over { 0x89f3df } else { MINT },
                 );
-                c.center(x + w / 2., y + h / 2., BUTTONS[i].2, 12.5, 0x101d1b, true);
+                let label = BUTTONS[i].2;
+                let text_w = c.width(label, 12.5, true);
+                let cy = y + h / 2.;
+                let cx = x + w / 2.;
+                if w >= text_w + 48. {
+                    // Keep the escape hatch visible without shrinking the
+                    // click target or crowding the narrowest phone windows.
+                    c.center(cx - 17., cy, label, 12.5, 0x101d1b, true);
+                    let key_x = cx + text_w / 2. + 4.;
+                    c.rect(Box2(key_x - 13., cy - 8., 26., 16.), 4., 0x233f3c);
+                    c.center(key_x, cy, "Esc", 10., MINT, true);
+                } else {
+                    c.center(cx, cy, label, 12.5, 0x101d1b, true);
+                }
                 continue;
             }
             let selected = (*action == Action::Pin && status.pin)

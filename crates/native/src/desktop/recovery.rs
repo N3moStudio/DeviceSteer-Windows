@@ -14,7 +14,6 @@ use windows::Win32::{
     UI::Shell::{FOLDERID_Downloads, KF_FLAG_CREATE, SHGetKnownFolderPath},
 };
 
-pub(super) const OFFER: u32 = WM_APP + 101;
 pub(super) const HISTORY: u32 = WM_APP + 102;
 pub(super) const EXPORT: u32 = WM_APP + 103;
 const LIMIT: usize = 24;
@@ -193,14 +192,21 @@ impl State {
         let path = dir.join(FILE);
         let bytes = json!({"active":self.active.as_ref().map(Marker::write),"events":self.history})
             .to_string();
-        // Never follow a pre-existing temporary file into a separate location.
-        let tmp = path.with_extension(format!("{}.tmp", std::process::id()));
-        if let Ok(mut file) = File::create_new(&tmp) {
+        // PID reuse after a crash can leave an occupied temporary name.
+        // Skip collisions without opening or removing a pre-existing file.
+        for n in 0..8 {
+            let tmp = path.with_extension(format!("{}.{n}.tmp", std::process::id()));
+            let mut file = match File::create_new(&tmp) {
+                Ok(file) => file,
+                Err(e) if e.kind() == io::ErrorKind::AlreadyExists => continue,
+                Err(_) => return,
+            };
             let ok = file.write_all(bytes.as_bytes()).is_ok();
             drop(file);
-            if !ok || fs::rename(&tmp, path).is_err() {
+            if !ok || fs::rename(&tmp, &path).is_err() {
                 let _ = fs::remove_file(tmp);
             }
+            return;
         }
     }
 
@@ -337,29 +343,92 @@ impl App {
             self.note("Automatic launch unavailable in this window.".into());
             return true;
         }
-        if let Some(i) = self.recovery_target() {
+        if let Some(i) = self.recovery_target()
+            && self.ui.private.is_none()
+            && !self.exiting
+            && self.ui.mode == Mode::Idle
+        {
             self.ui.selected = i;
             self.apply_phone_profile();
-            if !self.exiting && !self.inactive && !self.minimized && self.ui.mode == Mode::Idle {
-                let _ = unsafe { PostMessageW(Some(self.hwnd), OFFER, WPARAM(0), LPARAM(0)) };
-            }
+            // No window activation or nested modal loop. If discovery finished
+            // behind another window the offer waits here for the user.
+            self.ui.recovery_offer = Some(RecoveryOffer::default());
         } else {
-            self.note("Previous session ended. Reconnect manually.".into());
+            self.note("Choose an iPhone to reconnect.".into());
         }
         true
     }
 
-    fn allow_offer(&self, hwnd: HWND) -> bool {
-        self.hwnd == hwnd
-            && self.generation == 1
-            && self.worker.is_none()
-            && !self.exiting
-            && !self.minimized
-            && !self.inactive
-            && self.ui.mode == Mode::Idle
-            && self.ui.private.is_none()
-            && self.recovery_target() == Some(self.ui.selected)
-            && unsafe { GetForegroundWindow() == hwnd }
+    pub(super) fn dismiss_previous(&mut self) {
+        // The very first list request runs before an offer can be shown.
+        // Never consume its pending journal entry.
+        if self.ui.recovery_offer.take().is_some() {
+            self.recovery.pending = None;
+            self.view = View::default();
+        }
+    }
+
+    pub(super) fn clear_recovery_focus(&mut self) {
+        if let Some(offer) = &mut self.ui.recovery_offer
+            && offer.focus.take().is_some()
+        {
+            self.redraw();
+        }
+    }
+
+    pub(super) fn recovery_key(&mut self, vk: usize) -> bool {
+        let Some(offer) = &mut self.ui.recovery_offer else {
+            return false;
+        };
+        match vk {
+            9 => {
+                offer.focus = Some(if offer.focus == Some(Action::DismissRecovery) {
+                    Action::Recover
+                } else {
+                    Action::DismissRecovery
+                });
+                self.redraw();
+            }
+            27 => self.activate(Action::DismissRecovery),
+            13 | 32 => {
+                if let Some(action) = offer.focus {
+                    self.activate(action);
+                }
+            }
+            _ => return false,
+        }
+        true
+    }
+
+    // Selection or connectivity can change between drawing the card and
+    // accepting it. Recheck the exact target at dispatch, never by name.
+    fn recovery_job(&mut self, foreground: bool) -> Option<Job> {
+        if !foreground
+            || self.ui.recovery_offer.is_none()
+            || self.recovery.owner.is_none()
+            || self.generation != 1
+            || self.worker.is_some()
+            || self.exiting
+            || self.minimized
+            || self.inactive
+            || self.ui.mode != Mode::Idle
+            || self.ui.private.is_some()
+            || self.recovery_target() != Some(self.ui.selected)
+        {
+            return None;
+        }
+        let id = self.ui.device()?.udid.clone();
+        let mut prefs = self.preferences();
+        prefs.auto = false;
+        self.recovery.restoring = self.recovery.pending.take();
+        self.dismiss_previous();
+        Some(Job::Watch(id, prefs, None, None))
+    }
+
+    pub(super) fn resume_previous(&mut self) {
+        if let Some(job) = self.recovery_job(unsafe { GetForegroundWindow() == self.hwnd }) {
+            self.begin(job);
+        }
     }
 
     fn report_text(&self) -> String {
@@ -430,41 +499,6 @@ impl App {
             self.recovery.rows(LIMIT)
         )
     }
-}
-
-// A modal dialog can run a nested message loop. Resolve the exact same
-// target again after confirmation without retaining any borrow across it.
-pub(super) fn offer(hwnd: HWND) {
-    if !APP.with(|s| {
-        s.try_borrow()
-            .is_ok_and(|a| a.as_ref().is_some_and(|a| a.allow_offer(hwnd)))
-    }) {
-        return;
-    }
-    let yes = unsafe {
-        MessageBoxW(
-            Some(hwnd),
-            w!(
-                "The last session ended unexpectedly. Reconnect to that iPhone and restore the saved window?\n\nRecording and clipboard sync stay off."
-            ),
-            w!("DeviceSteer · Recover session"),
-            MB_YESNO | MB_ICONQUESTION | MB_DEFBUTTON2,
-        ) == IDYES
-    };
-    APP.with_borrow_mut(|slot| {
-        let Some(a) = slot.as_mut() else {
-            return;
-        };
-        let approved = yes && a.allow_offer(hwnd);
-        let pending = a.recovery.pending.take();
-        if approved {
-            let id = a.ui.devices[a.ui.selected].udid.clone();
-            let mut prefs = a.preferences();
-            prefs.auto = false;
-            a.recovery.restoring = pending;
-            a.begin(Job::Watch(id, prefs, None, None));
-        }
-    });
 }
 
 fn save_diagnostics(text: &str) -> anyhow::Result<String> {
@@ -608,6 +642,56 @@ mod tests {
     }
 
     #[test]
+    fn a_stale_temp_file_cannot_keep_a_cleanly_closed_session_active() {
+        let dir = Temp::new();
+        let mut a = app();
+        a.recovery = State::open(&dir.0).unwrap();
+        a.recovery.active = Some(mark());
+        a.recovery.persist();
+        let occupied = dir
+            .0
+            .join(FILE)
+            .with_extension(format!("{}.0.tmp", std::process::id()));
+        fs::write(&occupied, b"untouched").unwrap();
+        a.session_closed();
+        drop(a);
+        assert_eq!(fs::read(&occupied).unwrap(), b"untouched");
+        fs::remove_file(occupied).unwrap();
+        let reopened = State::open(&dir.0).unwrap();
+        assert!(reopened.pending.is_none());
+        assert_eq!(reopened.history.front().unwrap().1, STOPPED);
+    }
+
+    #[test]
+    fn reentrant_close_leaves_the_window_alive_for_clean_shutdown() {
+        unsafe {
+            let hwnd = CreateWindowExW(
+                WINDOW_EX_STYLE::default(),
+                w!("STATIC"),
+                None,
+                WINDOW_STYLE::default(),
+                0,
+                0,
+                1,
+                1,
+                Some(HWND_MESSAGE),
+                None,
+                None,
+                None,
+            )
+            .unwrap();
+            APP.with_borrow_mut(|_| {
+                proc(hwnd, WM_CLOSE, WPARAM(0), LPARAM(0));
+            });
+            assert!(IsWindow(Some(hwnd)).as_bool());
+            let mut m = MSG::default();
+            assert!(PeekMessageW(&mut m, Some(hwnd), WM_CLOSE, WM_CLOSE, PM_REMOVE).as_bool());
+            assert_eq!(m.message, WM_CLOSE);
+            DestroyWindow(hwnd).unwrap();
+        }
+    }
+
+    #[test]
     fn interrupted_view_is_offered_once_and_only_to_the_exact_device() {
         let dir = Temp::new();
         let mut s = State::open(&dir.0).unwrap();
@@ -626,6 +710,77 @@ mod tests {
         assert_eq!(a.recovery_target(), None);
         drop(a);
         assert!(State::open(&dir.0).unwrap().pending.is_none());
+    }
+
+    fn offered(dir: &Temp) -> App {
+        let mut a = app();
+        a.generation = 1;
+        a.recovery = State::open(&dir.0).unwrap();
+        a.recovery.pending = Some(mark());
+        a.prefs.launch = true;
+        a.prefs.auto = true;
+        assert!(!a.launch_previous());
+        assert!(a.ui.recovery_offer.is_some() && a.worker.is_none());
+        assert_eq!(a.ui.selected, 1);
+        a
+    }
+
+    #[test]
+    fn recovery_is_explicit_one_shot_and_never_restarts_recording() {
+        let dir = Temp::new();
+        let mut a = offered(&dir);
+        assert!(!a.ui.can_activate(Action::View));
+        assert!(!a.ui.can_activate(Action::OnReturn));
+        assert!(a.recovery_key(13) && a.worker.is_none());
+        assert!(a.recovery_job(false).is_none());
+        a.minimized = true;
+        assert!(a.recovery_job(true).is_none());
+        a.minimized = false;
+        a.ui.selected = 0;
+        assert!(a.recovery_job(true).is_none());
+        a.ui.selected = 1;
+        a.ui.devices[1].setup = Some(SetupStep::Trust);
+        assert!(a.recovery_job(true).is_none());
+        a.ui.devices[1].setup = None;
+        let Some(Job::Watch(id, prefs, None, None)) = a.recovery_job(true) else {
+            panic!("expected a user-approved recovery");
+        };
+        assert_eq!(id, "wanted");
+        assert!(!prefs.auto && a.prefs.auto && !a.sync);
+        assert!(
+            a.recovery
+                .restoring
+                .as_ref()
+                .is_some_and(|m| m.view_only && m.compact)
+        );
+        assert!(a.ui.recovery_offer.is_none() && a.recovery_job(true).is_none());
+    }
+
+    #[test]
+    fn tab_focus_is_local_and_escape_dismisses_without_starting_a_worker() {
+        let dir = Temp::new();
+        let mut a = offered(&dir);
+        for action in [Action::DismissRecovery, Action::Recover] {
+            assert!(a.recovery_key(9));
+            assert_eq!(a.ui.recovery_offer.as_ref().unwrap().focus, Some(action));
+        }
+        a.clear_recovery_focus();
+        assert!(a.recovery_key(32) && a.worker.is_none());
+        assert!(a.recovery_key(27));
+        assert!(a.ui.recovery_offer.is_none() && a.recovery.pending.is_none());
+        assert!(a.recovery.restoring.is_none() && a.worker.is_none());
+        assert!(a.ui.can_activate(Action::View));
+        assert!(!a.ui.can_activate(Action::Recover));
+    }
+
+    #[test]
+    fn switching_phones_cancels_the_offer_and_invalidates_old_buttons() {
+        let dir = Temp::new();
+        let mut a = offered(&dir);
+        a.activate(Action::Next);
+        assert_eq!(a.ui.selected, 0);
+        assert!(!a.ui.can_activate(Action::Recover));
+        assert!(a.recovery.pending.is_none() && a.recovery_job(true).is_none());
     }
 
     #[test]

@@ -142,6 +142,8 @@ pub fn run() {
         .unwrap();
     for kind in [
         "ready",
+        "recovery",
+        "recovery-dark",
         "live",
         "oled",
         "audio-only",
@@ -222,6 +224,15 @@ pub fn run() {
                     Some(std::time::Instant::now() + std::time::Duration::from_secs(122));
                 (378, 792)
             }
+            "recovery" | "recovery-dark" => {
+                ui.recovery_offer = Some(RecoveryOffer::default());
+                if kind == "recovery" {
+                    ui.devices[0].transports = vec![Transport::Usb];
+                    (365, 595)
+                } else {
+                    (1016, 754)
+                }
+            }
             "ready" => (378, 792),
             "empty" => {
                 ui.devices.clear();
@@ -284,7 +295,7 @@ pub fn run() {
         }
         ui.audio_only = kind == "audio-only";
         set_accent(if kind == "oled" { 2 } else { 0 }, kind == "oled");
-        set_light(kind == "light");
+        set_light(matches!(kind, "light" | "recovery"));
         let mut c = Canvas::new(w, h, 1.);
         let v = ui.render(&mut c, &lang);
         set_light(false);

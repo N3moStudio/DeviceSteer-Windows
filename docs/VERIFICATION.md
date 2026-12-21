@@ -1,6 +1,14 @@
-# Preview 21 verification
+# Preview 22 verification
 
 Local testing used Linux x86-64, a Windows x64 build under Wine, and Windows cross-compilers. No physical iPhone or Windows laptop was attached. See [GitHub Actions](https://github.com/N3moStudio/DeviceSteer-Windows/actions) for the native Windows jobs for each commit.
+
+## Preview 22 checks
+
+The Windows renderer test paints alternating colors into an offscreen 32-bit bitmap. It checks both regular and floating layouts and verifies that the caller’s scaling mode and brush origin survive the draw. In a separate Wine comparison of the two GDI modes, a 1320 × 2868 test pattern reduced to 436 × 945 exceeded a two-level channel tolerance at every pixel with BLACKONWHITE and at zero pixels with HALFTONE. The same result held at 312 × 678. Both passed at 1:1. These measurements cover a synthetic pattern and do not estimate iPhone image quality or frame rate.
+
+Auto pacing tests cover backlogs after missed deadlines, an always-ready receiver and the final frame after a burst. Navigation tests check the shortcut and the timing and cancellation of pending panel switches. Recovery tests cover intentional shutdown, keyboard focus, identity and a stale temporary file.
+
+For a hardware check, use the bundled decoder over USB first. Look at Calculator and scroll a long Settings list in the maximized viewer, then compare Study mode. Use **Full viewer** or Escape to exit. Check **Back** in a nested Settings screen, then at a list root. Try **Controls → Alerts** and the reverse a second apart. Repeat over Wi-Fi. If a problem remains, report the viewer version and decoder label together with **Settings → Connection** and a 30-second scrolling benchmark. Avoid messages, pairing codes and other personal information in screenshots.
 
 ## Preview 21 checks
 

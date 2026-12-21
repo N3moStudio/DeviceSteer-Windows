@@ -131,6 +131,7 @@ fn minimize(hwnd: HWND) {
 
 fn can_reconnect(u: &Ui) -> bool {
     u.idle()
+        && u.recovery_offer.is_none()
         && u.private.is_none()
         && u.paired()
         && u.device()

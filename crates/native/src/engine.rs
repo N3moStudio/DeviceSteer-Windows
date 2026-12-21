@@ -22,6 +22,9 @@ use tokio::{
     sync::{mpsc, oneshot},
     time::timeout,
 };
+mod navigation;
+use navigation::{Panel, Panels};
+
 pub type Notify = Arc<dyn Fn(Event) + Send + Sync>;
 pub enum Event {
     Located(std::net::Ipv4Addr, Box<ds::DeviceInfo>),
@@ -1221,6 +1224,7 @@ async fn watch(
         }
     }));
     let mut gesture = Gesture::default();
+    let mut panels = Panels::default();
     let mut cable = CableProbe::default();
     let mut startup = Some(Instant::now() + Duration::from_secs(9));
     let mut recovery = Recovery::default();
@@ -1241,6 +1245,7 @@ async fn watch(
                         None => bail!("Video connection closed"),
                         Some(VideoChange::Lost) => {
                             if recovery.lost() {
+                                panels = Panels::Idle;
                                 battery.take();
                                 cable.0.take();
                                 state.epoch += 1;
@@ -1263,6 +1268,9 @@ async fn watch(
                     let Some(status) = status else { bail!("Device connection closed") };
                     // A missing reply cannot unlock a previously locked phone.
                     let next = status.unwrap_or(locked);
+                    if next != locked || status.is_none() {
+                        panels = Panels::Idle;
+                    }
                     if next != locked {
                         revision += 1;
                     }
@@ -1276,6 +1284,7 @@ async fn watch(
                 }
                 d = turns.recv() => {
                     let Some(d) = d else { bail!("Display connection closed") };
+                    panels = Panels::Idle;
                     gesture.reset();
                     if c.touching() { c.touch(Up, None).await?; }
                     size = d.size();
@@ -1310,6 +1319,7 @@ async fn watch(
                         cmd.discard();
                         continue;
                     }
+                    panels.observe(&cmd);
                     // A cancelled or balanced zoom must not lift an unrelated touch.
                     let cmd = match cmd {
                         Input::Zoom(batch) => {
@@ -1388,8 +1398,8 @@ async fn watch(
                                 }
                             }
                             Input::ControlCenter | Input::Notifications => {
-                                let x = size.0 * if matches!(cmd, Input::ControlCenter) { 0.86 } else { 0.14 };
-                                c.drag((x, 1.), (x, size.1 * 0.60), Duration::from_millis(290), ds::Motion::Place).await?;
+                                let panel = if matches!(cmd, Input::ControlCenter) { Panel::Controls } else { Panel::Alerts };
+                                panels.request(c, panel, size).await?;
                             }
                             Input::Pinch(p, factor) => {
                                 if c.pinch_at(p, factor).await.is_err() {
@@ -1427,10 +1437,7 @@ async fn watch(
                                     gesture.long_press(p);
                                 }
                             }
-                            Input::Back => {
-                                let y = size.1 * 0.5;
-                                c.drag((1., y), (size.0 * 0.78, y), Duration::from_millis(255), ds::Motion::Place).await?;
-                            }
+                            Input::Back => navigation::back(c).await?,
                             Input::Switcher => {
                                 c.button(Button::Home).await?;
                                 tokio::time::sleep(Duration::from_millis(70)).await;
@@ -1443,6 +1450,15 @@ async fn watch(
                             }
                             Input::Release => { c.release_keys().await?; c.touch(Up, None).await?; }
                         }
+                    }
+                }
+                // Drain intervening input and lock/rotation notices before
+                // completing a switch between iOS system panels.
+                _ = deadline(panels.deadline()) => {
+                    if let Some(panel) = panels.due(Instant::now())
+                        && !locked && recovery.deadline.is_none() && !c.touching()
+                    {
+                        panels.request(c, panel, size).await?;
                     }
                 }
                 // Process queued commands before considering a handoff. In

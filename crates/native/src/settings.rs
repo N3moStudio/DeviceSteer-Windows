@@ -569,8 +569,10 @@ impl Panel<'_> {
                         },
                     );
                 }
-                if u.live() {
-                    "Study uses a small pinned window. View only turns off phone input."
+                if u.study {
+                    "Hover at the top of the phone and click Full viewer to return."
+                } else if u.live() {
+                    "Study pins a small window. View only turns off phone input."
                 } else {
                     "Open your iPhone to use Study mode, View only and Quick share."
                 }
@@ -623,7 +625,7 @@ impl Panel<'_> {
                             (
                                 "study",
                                 "Try Study mode",
-                                "Open Customize for a compact pinned window. Hover at the top and choose Full viewer to return.",
+                                "Pin a small window from Customize. To return, hover at the top and click Full viewer or press Esc.",
                             ),
                             (
                                 "vol+",
@@ -1177,8 +1179,8 @@ impl Panel<'_> {
                 );
                 if !u.benchmark.is_empty() {
                     &u.benchmark
-                } else if u.study {
-                    "Study mode uses Fit up to 960 px and limits the preview to 15 fps."
+                } else if u.study && u.backend != Playback::Windows {
+                    "Study mode fits the window at up to 960 px and 30 fps."
                 } else if p.profiles && u.backend != Playback::Windows {
                     "Profiles limit battery use to 30 fps and background viewing to 15 fps."
                 } else if u.backend == Playback::Windows {

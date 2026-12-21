@@ -1,7 +1,11 @@
 //! Owned, non-activating controls for the borderless phone. Show them briefly
 //! on entry, then on demand above both GDI and composition video.
 use super::*;
+mod rail_layout;
+mod rail_style;
+mod rails;
 mod strip;
+pub(super) use rails::{load, save};
 use std::cell::Cell;
 use strip::*;
 const CLASS: windows::core::PCWSTR = w!("DeviceSteer.Hover");
@@ -14,14 +18,15 @@ const HOVER: u32 = 0x02A1;
 const LEAVE: u32 = 0x02A3;
 impl Status {
     fn of(a: &App) -> Option<Self> {
+        Self::rail(a).filter(|_| !a.moving && !a.finger && !a.right)
+    }
+    fn rail(a: &App) -> Option<Self> {
         (a.ui.live()
             && a.ui.floating
             && !a.exiting
             && !a.covered()
             && !a.minimized
-            && !a.moving
-            && !a.finger
-            && !a.right)
+            && !a.ui.audio_only)
             .then_some(Self {
                 session: (a.generation, a.epoch),
                 pin: a.ui.pinned,
@@ -75,6 +80,7 @@ pub(super) fn introduce(a: &App) {
 }
 
 pub(super) fn register(instance: HINSTANCE) -> Result<()> {
+    rails::register(instance)?;
     unsafe {
         let cls = WNDCLASSW {
             lpfnWndProc: Some(procedure),
@@ -91,6 +97,7 @@ pub(super) fn register(instance: HINSTANCE) -> Result<()> {
 }
 
 pub(super) fn sync(a: &App) {
+    rails::sync(a);
     if let Some(hwnd) = BAR.get() {
         let next = Status::of(a);
         let old = STATE.get();
@@ -200,6 +207,12 @@ fn local(hwnd: HWND) -> Layout {
 }
 
 fn click(id: usize, status: Status) {
+    if BUTTONS[id].0 == Action::More {
+        if let Some(owner) = APP.with(|slot| slot.try_borrow().ok()?.as_ref().map(|a| a.hwnd)) {
+            rails::menu(owner, None, status);
+        }
+        return;
+    }
     APP.with(|slot| {
         if let Ok(mut guard) = slot.try_borrow_mut()
             && let Some(app) = guard.as_mut()
@@ -342,6 +355,9 @@ unsafe extern "system" fn procedure(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM
 }
 
 pub(super) fn message(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> Option<LRESULT> {
+    if let Some(r) = rails::message(hwnd, msg, wp, lp) {
+        return Some(r);
+    }
     if let Some(bar) = BAR.get() {
         match msg {
             WM_MOVE | WM_SIZE | WM_ENTERSIZEMOVE | WM_KILLFOCUS | WM_DPICHANGED | WM_CANCELMODE

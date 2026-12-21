@@ -14,6 +14,7 @@ pub(super) struct State {
     wait: Option<Instant>,
     // Do not confuse an explicit refresh with an in-progress startup check.
     retries: u8,
+    usb_pending: bool,
 }
 
 pub(super) const STARTUP_TIMER: usize = 1811;
@@ -161,25 +162,6 @@ impl App {
         self.connect17.launching = true;
         self.begin(Job::Watch(id, self.preferences(), None, answer));
         self.connect17.launching = false;
-    }
-
-    // The longer watch is scoped to a requested view, not every saved
-    // device. An automatic attempt gets one try and can never re-arm itself.
-    pub(super) fn after_offline(&self) -> Option<String> {
-        use devicesteer_core::ConnectionDiagnostic as D;
-        if !self.connect17.auto_handshake
-            && !self.exiting
-            && self.error.is_none()
-            && matches!(self.ui.mode, Mode::Starting | Mode::Live)
-            && matches!(
-                self.ui.last_failure,
-                Some(D::WifiUnanswered | D::WifiDiscoveryFailed)
-            )
-            && self.ui.can_wait()
-        {
-            return self.ui.device().map(|d| d.udid.clone());
-        }
-        None
     }
 
     fn return_ready(&self, id: &str, foreground: bool) -> bool {
@@ -403,6 +385,65 @@ impl App {
         true
     }
 
+    fn idle_usb_refresh(&self) -> bool {
+        self.ui.idle()
+            && self.worker.is_none()
+            && self.ui.private.is_none()
+            && self.ui.recovery_offer.is_none()
+            && !self.exiting
+    }
+
+    pub(super) fn device_change(&mut self) {
+        if self.idle_usb_refresh() || self.waiting_for_last() || self.check_cable() {
+            self.connect17.usb_pending = true;
+            self.sync_usb_change();
+        }
+    }
+
+    pub(super) fn clear_usb_change(&mut self) {
+        if std::mem::take(&mut self.connect17.usb_pending) {
+            let _ = unsafe { KillTimer(Some(self.hwnd), USB_TIMER) };
+        }
+    }
+
+    // Keep one device-change hint across Alt-Tab or minimize. A foreground
+    // refresh supersedes it. Live handoff is a separate explicit preference.
+    pub(super) fn sync_usb_change(&mut self) {
+        if !self.connect17.usb_pending {
+            return;
+        }
+        if self.idle_usb_refresh() && (self.inactive || self.minimized) {
+            let _ = unsafe { KillTimer(Some(self.hwnd), USB_TIMER) };
+        } else if self.idle_usb_refresh() || self.waiting_for_last() || self.check_cable() {
+            unsafe { SetTimer(Some(self.hwnd), USB_TIMER, 900, None) };
+        } else {
+            self.clear_usb_change();
+        }
+    }
+
+    pub(super) fn usb_tick(&mut self) {
+        // KillTimer does not remove an already queued WM_TIMER.
+        if !self.connect17.usb_pending {
+            return;
+        }
+        self.clear_usb_change();
+        if self.waiting_for_last() {
+            self.retry_startup_list();
+        } else if self.idle_usb_refresh() {
+            if self.inactive || self.minimized {
+                self.connect17.usb_pending = true;
+            } else if self.ui.waiting_for_return() {
+                // An adapter may have changed. Keep the explicit watch armed.
+                self.wake_watch.take();
+                self.watch_saved();
+            } else {
+                self.begin(Job::List);
+            }
+        } else if self.check_cable() {
+            self.probe_cable();
+        }
+    }
+
     pub(super) fn check_cable(&self) -> bool {
         self.prefs.cable
             && self.ui.live()
@@ -536,37 +577,79 @@ mod tests {
     }
 
     #[test]
-    fn only_an_ended_offline_wait_can_arm_an_automatic_return() {
+    fn a_failed_request_does_not_arm_a_background_watch() {
         use devicesteer_core::ConnectionDiagnostic as D;
+        for reason in [
+            D::WifiUnanswered,
+            D::WifiDiscoveryFailed,
+            D::PairingRejected,
+        ] {
+            let mut app = startup();
+            app.prefs.launch = false;
+            app.ui.selected = 1;
+            app.ui.devices[1].transports.clear();
+            app.ui.wifi_saved = vec!["wanted".into()];
+            app.ui.mode = Mode::Starting;
+            app.ui.last_failure = Some(reason);
+            app.worker = Some(Worker::inert());
+            app.tx.send((app.generation, None, Event::Done)).unwrap();
+            app.events();
+            assert!(app.ui.can_wait() && app.ui.idle());
+            assert!(app.ui.return_to.is_none() && app.wake_watch.is_none());
+        }
+    }
+
+    #[test]
+    fn cancelling_or_hiding_a_watch_releases_the_listener() {
         let mut app = startup();
         app.ui.selected = 1;
         app.ui.devices[1].transports.clear();
         app.ui.wifi_saved = vec!["wanted".into()];
-        app.ui.mode = Mode::Starting;
-        app.ui.last_failure = Some(D::WifiUnanswered);
-        assert_eq!(app.after_offline().as_deref(), Some("wanted"));
-        app.connect17.auto_handshake = true;
-        assert_eq!(app.after_offline(), None);
-        app.connect17.auto_handshake = false;
-        app.ui.last_failure = Some(D::PairingRejected);
-        assert_eq!(app.after_offline(), None);
-        app.ui.last_failure = Some(D::WifiUnanswered);
-        app.ui.mode = Mode::Closing;
-        assert_eq!(app.after_offline(), None);
-        app.ui.mode = Mode::Idle;
+        let (tx, mut rx) = tokio::sync::oneshot::channel();
+        app.wake_watch = Some(tx);
+        app.activate(Action::OnReturn);
+        assert!(app.ui.waiting_for_return() && app.wake_watch.is_some());
         app.inactive = true;
-        app.ui.return_to = Some("wanted".into());
+        app.watch_saved();
+        assert!(app.ui.waiting_for_return() && app.wake_watch.is_none());
+        assert!(matches!(
+            rx.try_recv(),
+            Err(tokio::sync::oneshot::error::TryRecvError::Closed)
+        ));
         assert!(!app.resume_nearby("other", None));
         assert!(app.resume_nearby("wanted", None));
         assert!(app.worker.is_none() && app.ui.offline());
-        app.minimized = true;
+        app.inactive = false;
+        let (tx, _rx) = tokio::sync::oneshot::channel();
+        app.wake_watch = Some(tx);
         app.activate(Action::OnReturn);
         assert!(!app.resume_nearby("wanted", None));
-        assert!(app.ui.return_to.is_none() && app.worker.is_none());
+        assert!(app.ui.return_to.is_none() && app.worker.is_none() && app.wake_watch.is_none());
+        app.minimized = true;
         app.activate(Action::OnReturn);
-        assert!(app.ui.waiting_for_return());
+        assert!(app.ui.waiting_for_return() && app.wake_watch.is_none());
         app.activate(Action::Next);
         assert!(app.ui.return_to.is_none());
+    }
+
+    #[test]
+    fn hidden_usb_changes_coalesce_and_stale_ticks_cannot_trigger_scans() {
+        let mut app = startup();
+        for (inactive, minimized) in [(true, false), (false, true)] {
+            app.inactive = inactive;
+            app.minimized = minimized;
+            app.device_change();
+            app.device_change();
+            app.usb_tick();
+            assert!(app.connect17.usb_pending && app.worker.is_none());
+        }
+        app.clear_usb_change();
+        app.minimized = false;
+        app.usb_tick();
+        assert!(!app.connect17.usb_pending && app.worker.is_none());
+        app.ui.recovery_offer = Some(crate::ui::RecoveryOffer::default());
+        app.device_change();
+        assert!(!app.connect17.usb_pending);
     }
 
     fn startup() -> App {

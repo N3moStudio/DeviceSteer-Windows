@@ -5,22 +5,22 @@
 On startup, DeviceSteer reads the saved phones in the current Windows account before it searches over USB and Wi-Fi. A saved phone can appear before it is reachable. With multiple phones, use the device selector or **Manage pairings → Next phone** to choose one.
 
 - Choose **Reconnect** for a saved iPhone. If verification fails, unlock it and use **Retry connection**. This keeps the same phone and pairing. **Refresh** updates the list. **Pair over Wi-Fi** starts a new pairing if the iPhone forgot the computer or keeps rejecting it.
-- On an offline phone, choose **Connect when nearby** for one automatic attempt. After a requested connection times out waiting for discovery, the viewer can also return to this watch. Keep DeviceSteer open and in front. Choose **Cancel auto-connect** to disarm it, or select another phone. The watch never creates a new pairing. It checks the selected phone’s identity and skips automatic recording.
+- On an offline phone, choose **Connect when nearby** for one automatic attempt. A timed-out manual connection leaves this option off. Switching away pauses the search. Keep DeviceSteer open and in front. Choose **Cancel auto-connect** to disarm it, or select another phone. The watch never creates a new pairing. It checks the selected phone’s identity and skips automatic recording.
 - To use the last phone after restarting DeviceSteer, enable **Settings → Quick → Customize → Open last iPhone on startup**. The initial ten-second search can continue as a watch on that saved phone’s offline card. A manual address is excluded. Nothing starts at Windows sign-in.
 - Both devices must be reachable on the same local network for this discovery method. The watch follows the saved phone’s identity across networks. It is independent of the Wi-Fi network name. School or guest networks can block local discovery.
 - During a new pairing, the timer counts down the PC’s three-minute setup window starting when the phone connects. The phone can end its prompt sooner. DeviceSteer distinguishes a timeout before the code, an interrupted connection, a code it could not verify and an expired attempt. After **Wi-Fi pairing saved**, cancelling the remaining check leaves the new pairing in place.
 
-## Read the live connection indicator
+## Check your connection
 
-Click the reply time and lost packet count or open **Settings → Connection**. **Reply** measures the round trip of an existing display request, including iPhone processing. After the first reading, the app uses the median of three successful requests. **Lost packets** counts missing video packet sequence numbers in the recent window, including possible local receive overruns. **Local p95** measures processing on the PC. None of these measures total touch-to-display delay. A dash means no fresh reading. A still screen can have a reply time without fresh video statistics.
+Click the phone name in the live Workspace or open **Settings → Connection**. Live diagnostics run while this page is visible and the session is active. Allow time for a new sample each time you open the page. **Reply** measures the round trip of an existing display request, including iPhone processing. After the first reading, the app uses the median of three successful requests. **Lost packets** counts missing video packet sequence numbers in the recent window, including possible local receive overruns. **Local p95** measures processing on the PC. None of these measures total touch-to-display delay. A dash means no fresh reading. A still screen can have a reply time without fresh video statistics.
 
-**Quick → Workspace → Connection history** shows recent connection events. Export diagnostics there for a local text report. If the app offers recovery after an interruption, confirm only when you want to reopen the same phone.
+Enable **Settings → Quick → Workspace → Save connection history** to keep up to 24 recent events locally. Choose **Connection history** to review or export them. History starts off, including on upgrade. Older entries stay on this PC and remain hidden while off. If the app offers recovery after an interruption, confirm only when you want to reopen the same phone.
 
 ## If your iPhone says Connection Interrupted
 
 If the PC shows a six-digit code, the phone has already reached DeviceSteer. Dismiss the message on the iPhone and click **Cancel** on the PC if the code is still visible. Leave your saved pairings and network settings alone.
 
-1. Close older copies of DeviceSteer and open Preview 22. Keep both devices on the same trusted Wi-Fi.
+1. Close older copies of DeviceSteer and open Preview 23. Keep both devices on the same trusted Wi-Fi.
 2. Choose **Pair over Wi-Fi** on the PC, or **Try Again** on the pairing error screen. On the iPhone, open **Settings → Privacy & Security → Developer Mode → Other Devices**, select **DeviceSteer** and tap **Pair**.
 3. Enter your iPhone passcode only on the iPhone. Wait for the separate pairing prompt there, then enter the new six digits shown on the PC. A previous code will no longer work.
 4. If interrupted again, note the Windows error title or whether the PC still displays the code. Keep both codes private. Once pairing succeeds, use **Reconnect** for later sessions.

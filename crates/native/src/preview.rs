@@ -141,6 +141,11 @@ pub fn run() {
         .save_png(format!("{root}/Rust-privacy.png"))
         .unwrap();
     for kind in [
+        "work",
+        "work-dark",
+        "work-more",
+        "work-compact",
+        "work-landscape",
         "ready",
         "recovery",
         "recovery-dark",
@@ -278,7 +283,21 @@ pub fn run() {
                 ui.details = kind == "compact";
                 ui.keyboard |= ui.details;
                 ui.floating = kind == "phone";
-                if ui.floating {
+                if kind.starts_with("work") {
+                    ui.hidden = true;
+                    ui.connected = Some(Transport::Usb);
+                    ui.expanded = kind == "work-more";
+                    ui.output_status = "Receiver open";
+                    match kind {
+                        "work-compact" => (450, 595),
+                        "work-landscape" => {
+                            ui.aspect = 2868. / 1320.;
+                            (1140, 618)
+                        }
+                        "work-dark" => (610, 808),
+                        _ => (536, 641),
+                    }
+                } else if ui.floating {
                     (320, 695)
                 } else if ui.side {
                     (1016, 754)
@@ -295,7 +314,9 @@ pub fn run() {
         }
         ui.audio_only = kind == "audio-only";
         set_accent(if kind == "oled" { 2 } else { 0 }, kind == "oled");
-        set_light(matches!(kind, "light" | "recovery"));
+        set_light(
+            matches!(kind, "light" | "recovery") || kind.starts_with("work") && kind != "work-dark",
+        );
         let mut c = Canvas::new(w, h, 1.);
         let v = ui.render(&mut c, &lang);
         set_light(false);
@@ -330,6 +351,7 @@ pub fn run() {
         }
         c.p.save_png(format!("{root}/Rust-{kind}.png")).unwrap();
         if ui.floating {
+            preview_float(&root, &c);
             preview_hover(&mut c);
             c.p.save_png(format!("{root}/Rust-return.png")).unwrap();
         }
@@ -437,6 +459,48 @@ fn settings_panels(root: &str) {
         set_light(false);
         set_accent(0, false);
     }
+}
+
+#[path = "desktop/toolbar/rail_style.rs"]
+mod rail_style;
+
+// The three HWNDs share no backing surface on Windows. For this fixture,
+// compose their independent renders on a neutral desktop at 125% scaling.
+fn preview_float(root: &str, phone: &Canvas) {
+    use rail_style::Rail;
+    use tiny_skia::{Color, PixmapPaint, Transform};
+    let pad = 20;
+    let dpi = 1.25;
+    let x = pad + phone.p.width() + (10_f32 * dpi).round() as u32;
+    let width = (Rail::Navigation.width() * dpi).round() as u32;
+    let mut desktop = Canvas::new(x + width + pad, phone.p.height() + 2 * pad, 1.);
+    desktop.p.fill(Color::from_rgba8(229, 234, 242, 255));
+    let mut place = |x: u32, y: u32, c: &Canvas| {
+        desktop.p.draw_pixmap(
+            x as i32,
+            y as i32,
+            c.p.as_ref(),
+            &PixmapPaint::default(),
+            Transform::identity(),
+            None,
+        );
+    };
+    place(pad, pad, phone);
+    for rail in [Rail::Navigation, Rail::Tools] {
+        let height = (rail.height() * dpi).round() as u32;
+        let mut layer = Canvas::new(width, height, dpi);
+        layer.p.fill(Color::TRANSPARENT);
+        rail.paint(&mut layer, true, false, None);
+        let y = match rail {
+            Rail::Navigation => pad,
+            Rail::Tools => pad + phone.p.height() - height,
+        };
+        place(x, y, &layer);
+    }
+    desktop
+        .p
+        .save_png(format!("{root}/Rust-float.png"))
+        .unwrap();
 }
 
 #[path = "desktop/toolbar/strip.rs"]

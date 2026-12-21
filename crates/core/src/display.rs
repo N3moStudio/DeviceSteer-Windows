@@ -304,27 +304,27 @@ impl DisplayPoller {
 
     /// `getdisplayinfo`'s whole answer, every panel in it, for probes.
     pub async fn ask_raw(&mut self) -> Result<plist::Value> {
-        Ok(self.request().await?.0)
+        Ok(self.request(false).await?.0)
     }
 
     /// Response time for one successful display request on the verified
     /// tunnel, excluding initial connection, failed attempts and parsing.
     pub async fn ask_timed(&mut self) -> Result<(Display, std::time::Duration)> {
-        let (value, elapsed) = self.request().await?;
+        let (value, elapsed) = self.request(true).await?;
         Ok((parse(&value)?, elapsed))
     }
 
-    async fn request(&mut self) -> Result<(plist::Value, std::time::Duration)> {
+    async fn request(&mut self, timed: bool) -> Result<(plist::Value, std::time::Duration)> {
         for _ in 0..ASK_TRIES {
             let mut link = match self.link.take() {
                 Some(l) => l,
                 None => step("display info connection", DeviceInfoLink::connect_rsd(&mut self.adapter, &mut self.rsd)).await?,
             };
-            let sent = std::time::Instant::now();
+            let sent = timed.then(std::time::Instant::now);
             match tokio::time::timeout(ASK_TIMEOUT, link.invoke(FEATURE_DISPLAY_INFO, idevice::xpc::Dictionary::new(), None)).await {
                 Ok(Ok(d)) => {
                     self.link = Some(link);
-                    return Ok((d, sent.elapsed()));
+                    return Ok((d, sent.map(|at| at.elapsed()).unwrap_or_default()));
                 }
                 Ok(Err(e)) => return Err(e),
                 Err(_) => tracing::debug!("display info: no answer within {ASK_TIMEOUT:?}; asking on a new link"),

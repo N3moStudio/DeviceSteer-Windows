@@ -2,15 +2,22 @@
 
 Mirror a paired iPhone in a resizable Windows window and control it with a mouse, trackpad or keyboard. The viewer is written in Rust and uses Win32. Native builds are available for Windows 11 on Arm and for Intel or AMD PCs.
 
-**Preview 22** is an independent, community-maintained adaptation of [DeviceSteer by Sunghyun Kim](https://github.com/sunghyun-k/devicesteer/tree/5faf52bcc319f999dbe7baa90d6944480d476c94). The Windows viewer, installer and release process in this repository are separate from the original project. This preview is unaffiliated with Apple and the upstream project.
+**Preview 23** is an independent, community-maintained adaptation of [DeviceSteer by Sunghyun Kim](https://github.com/sunghyun-k/devicesteer/tree/5faf52bcc319f999dbe7baa90d6944480d476c94). The Windows viewer, installer and release process in this repository are separate from the original project. This preview is unaffiliated with Apple and the upstream project.
 
 <p>
-  <img src="docs/images/viewer.png" width="265" alt="Compact viewer with a synthetic Calculator screen and phone controls">
-  <img src="docs/images/more.png" width="265" alt="Extra controls for volume, sleep, typing, phone only and toolbar position">
-  <img src="docs/images/reconnect.png" width="265" alt="Saved Wi-Fi pairing with a Reconnect button">
+  <img src="docs/images/viewer.png" width="461" alt="Workspace with the iPhone and its controls side by side">
+  <img src="docs/images/float.png" width="323" alt="Float with separate navigation and tools rails">
 </p>
 
-*These examples use the viewer's offline renderer and sample data.*
+*Rendered by DeviceSteer with a sample Calculator screen.*
+
+## Preview 23
+
+- **Workspace** sizes itself around your phone the first time you mirror. Click **Fit** to remove extra space after resizing. **More** reveals extra controls without moving the screen. Narrow windows switch to a compact toolbar.
+- Choose **Float** for just the phone and two separate toolbars. Drag either grip and right-click to resize or hide that rail. Hover at the top of the phone for **Rails** or **Full viewer**.
+- The Windows preview now averages the area of each output pixel at large reductions to preserve small text. It falls back to the Windows filter if the extra work is too slow.
+- The viewer starts without performance numbers. Open **Settings → Connection** for network readings or **Settings → Quick → Workspace** for the iPhone battery. Close the page to stop those measurements.
+- **Save connection history** starts off. A manual connection timeout returns to the saved phone. Choose **Connect when nearby** if you want the app to keep looking while in front.
 
 ## Preview 22
 
@@ -52,7 +59,7 @@ Choose **Settings → Connection → Manage pairings** or **Manage pairings** be
 
 ## Workspace and performance
 
-Open **Settings → Quick → Workspace** for full screen, audio only, mouse and keyboard assignments, five accents, OLED black and corner options. This page also shows the iPhone battery when available and offers local connection history and a privacy-filtered diagnostic export.
+Open **Settings → Quick → Workspace** for full screen, audio only, mouse and keyboard assignments, five accents, OLED black and corner options. This page also shows the iPhone battery when available. Enable local connection history here to save up to 24 events and export a diagnostic report.
 
 <p>
   <img src="docs/images/workspace.png" width="365" alt="Workspace with a lilac accent and OLED appearance">
@@ -75,7 +82,7 @@ Click **Settings → Quick → Customize** to choose your five toolbar favorites
   <img src="docs/images/search.png" width="355" alt="Searching for audio settings">
 </p>
 
-See [the guide](crates/native/README.md#whats-new-in-preview-22) for the controls, supported file types and connection limits. The [verification notes](docs/VERIFICATION.md) separate automated checks from physical hardware testing.
+See [the guide](crates/native/README.md#whats-new-in-preview-23) for the controls, supported file types and connection limits. The [verification notes](docs/VERIFICATION.md) separate automated checks from physical hardware testing.
 
 ## Quick settings and privacy
 

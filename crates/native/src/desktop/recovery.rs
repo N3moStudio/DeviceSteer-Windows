@@ -140,7 +140,7 @@ pub(super) struct State {
 }
 
 impl State {
-    fn open(dir: &Path) -> io::Result<Self> {
+    fn open(dir: &Path, save_history: bool) -> io::Result<Self> {
         let file = File::options()
             .read(true)
             .write(true)
@@ -176,7 +176,11 @@ impl State {
             s.pending = Marker::read(&doc["active"]);
             if s.pending.is_some() {
                 // One-shot offer. Keep the recovered marker only in memory.
-                s.push(INTERRUPTED);
+                if save_history {
+                    s.push(INTERRUPTED);
+                } else {
+                    s.persist();
+                }
             }
         } else {
             // Don't start unattended sessions if the journal was damaged.
@@ -234,12 +238,15 @@ impl State {
 
 impl App {
     pub(super) fn open_recovery(&mut self) {
-        self.recovery =
-            State::open(&devicesteer_core::paths::state_dir()).unwrap_or_else(|_| State {
-                // Do not race a running viewer or auto-start with an unreadable journal.
-                pending: Some(Marker::default()),
-                ..State::default()
-            });
+        self.recovery = State::open(
+            &devicesteer_core::paths::state_dir(),
+            self.prefs.save_history,
+        )
+        .unwrap_or_else(|_| State {
+            // Do not race a running viewer or auto-start with an unreadable journal.
+            pending: Some(Marker::default()),
+            ..State::default()
+        });
     }
 
     pub(super) fn checkpoint_layout(&mut self) {
@@ -277,21 +284,27 @@ impl App {
             view_only: self.ui.view_only,
         });
         self.recovery.failed = false;
-        let event = if self.ui.private.is_some() {
-            PRIVATE
+        // The active marker is required for crash recovery. Time-stamped
+        // history is separate and opt-in, even on an upgrade.
+        if self.prefs.save_history {
+            let event = if self.ui.private.is_some() {
+                PRIVATE
+            } else {
+                self.ui
+                    .connected
+                    .map_or(UNSPECIFIED, |t| Diagnostic::for_transport(t).title())
+            };
+            self.recovery.push(event);
         } else {
-            self.ui
-                .connected
-                .map_or(UNSPECIFIED, |t| Diagnostic::for_transport(t).title())
-        };
-        self.recovery.push(event);
+            self.recovery.persist();
+        }
         self.save();
     }
 
     pub(super) fn session_closed(&mut self) {
         self.recovery.restoring = None;
         if self.recovery.active.take().is_some() {
-            if self.recovery.failed {
+            if self.recovery.failed || !self.prefs.save_history {
                 self.recovery.persist();
             } else {
                 self.recovery.push(STOPPED);
@@ -301,6 +314,9 @@ impl App {
     }
 
     pub(super) fn log_connection(&mut self, event: &Event) {
+        if !self.prefs.save_history {
+            return;
+        }
         let text = match event {
             Event::ConnectionFailed(d) | Event::Offline(_, d) => {
                 self.recovery.failed = true;
@@ -320,7 +336,17 @@ impl App {
     }
 
     pub(super) fn log_startup_timeout(&mut self) {
-        self.recovery.push(EXPIRED);
+        if self.prefs.save_history {
+            self.recovery.push(EXPIRED);
+        }
+    }
+
+    fn history_rows(&self, max: usize) -> String {
+        if self.prefs.save_history {
+            self.recovery.rows(max)
+        } else {
+            "Connection history is off.".into()
+        }
     }
 
     fn recovery_target(&self) -> Option<usize> {
@@ -496,7 +522,7 @@ impl App {
             status.title(),
             status.advice(),
             self.ui.skipped,
-            self.recovery.rows(LIMIT)
+            self.history_rows(LIMIT)
         )
     }
 }
@@ -532,7 +558,7 @@ pub(super) fn report(hwnd: HWND, export: bool) {
     let Some((history, text)) = APP.with(|s| {
         let guard = s.try_borrow().ok()?;
         let a = guard.as_ref().filter(|a| !a.exiting && a.hwnd == hwnd)?;
-        Some((a.recovery.rows(8), a.report_text()))
+        Some((a.history_rows(8), a.report_text()))
     }) else {
         return;
     };
@@ -625,17 +651,71 @@ mod tests {
         }
     }
     #[test]
+    fn disabled_history_preserves_existing_entries_without_logging_or_exporting_them() {
+        let dir = Temp::new();
+        let at = "2026-09-30 09:21:14";
+        let doc = json!({"active": mark().write(), "events": [[at, RETRY]]});
+        fs::write(dir.0.join(FILE), doc.to_string()).unwrap();
+        let mut a = app();
+        assert!(!a.prefs.save_history);
+        a.recovery = State::open(&dir.0, false).unwrap();
+        assert_eq!(a.recovery_target(), Some(1));
+        a.log_connection(&Event::Restart);
+        a.log_connection(&Event::Error("ignored".into()));
+        a.log_startup_timeout();
+        assert_eq!(a.recovery.history.len(), 1);
+        assert!(!a.recovery.failed);
+        assert!(!a.report_text().contains(at));
+        assert!(a.history_rows(8).contains("off"));
+        a.recovery.active = Some(mark());
+        a.recovery.persist();
+        a.session_closed();
+        drop(a);
+        let mut a = app();
+        a.recovery = State::open(&dir.0, false).unwrap();
+        assert!(a.recovery.pending.is_none());
+        assert_eq!(a.recovery.history.len(), 1);
+        a.prefs.save_history = true;
+        a.log_startup_timeout();
+        assert_eq!(a.recovery.history.len(), 2);
+        assert!(a.report_text().contains(at));
+        a.prefs.save_history = false;
+        a.log_connection(&Event::Restart);
+        assert_eq!(a.recovery.history.len(), 2);
+        assert!(!a.report_text().contains(at));
+    }
+
+    #[test]
+    fn disabled_history_does_not_write_idle_events_or_repeat_a_crash_offer() {
+        let dir = Temp::new();
+        let mut a = app();
+        a.recovery = State::open(&dir.0, false).unwrap();
+        a.log_connection(&Event::Restart);
+        a.log_startup_timeout();
+        assert!(!dir.0.join(FILE).exists());
+        a.recovery.active = Some(mark());
+        a.recovery.persist();
+        drop(a);
+        let reopened = State::open(&dir.0, false).unwrap();
+        assert!(reopened.pending.is_some() && reopened.history.is_empty());
+        drop(reopened);
+        let reopened = State::open(&dir.0, false).unwrap();
+        assert!(reopened.pending.is_none() && reopened.history.is_empty());
+    }
+
+    #[test]
     fn active_viewer_owns_the_journal_and_clean_stop_never_offers_recovery() {
         let dir = Temp::new();
         let mut a = app();
-        a.recovery = State::open(&dir.0).unwrap();
+        a.prefs.save_history = true;
+        a.recovery = State::open(&dir.0, true).unwrap();
         a.recovery.active = Some(mark());
         a.recovery.persist();
-        assert!(State::open(&dir.0).is_err());
+        assert!(State::open(&dir.0, true).is_err());
         a.session_closed();
         a.session_closed();
         drop(a);
-        let reopened = State::open(&dir.0).unwrap();
+        let reopened = State::open(&dir.0, true).unwrap();
         assert!(reopened.pending.is_none());
         assert_eq!(reopened.history.len(), 1);
         assert_eq!(reopened.history[0].1, STOPPED);
@@ -645,7 +725,8 @@ mod tests {
     fn a_stale_temp_file_cannot_keep_a_cleanly_closed_session_active() {
         let dir = Temp::new();
         let mut a = app();
-        a.recovery = State::open(&dir.0).unwrap();
+        a.prefs.save_history = true;
+        a.recovery = State::open(&dir.0, true).unwrap();
         a.recovery.active = Some(mark());
         a.recovery.persist();
         let occupied = dir
@@ -657,7 +738,7 @@ mod tests {
         drop(a);
         assert_eq!(fs::read(&occupied).unwrap(), b"untouched");
         fs::remove_file(occupied).unwrap();
-        let reopened = State::open(&dir.0).unwrap();
+        let reopened = State::open(&dir.0, true).unwrap();
         assert!(reopened.pending.is_none());
         assert_eq!(reopened.history.front().unwrap().1, STOPPED);
     }
@@ -694,12 +775,12 @@ mod tests {
     #[test]
     fn interrupted_view_is_offered_once_and_only_to_the_exact_device() {
         let dir = Temp::new();
-        let mut s = State::open(&dir.0).unwrap();
+        let mut s = State::open(&dir.0, true).unwrap();
         s.active = Some(mark());
         s.persist();
         drop(s); // The process is lost without session_closed().
         let mut a = app();
-        a.recovery = State::open(&dir.0).unwrap();
+        a.recovery = State::open(&dir.0, true).unwrap();
         assert_eq!(a.recovery.history[0].1, INTERRUPTED);
         let marker = a.recovery.pending.as_ref().unwrap();
         assert!(marker.compact && marker.view_only);
@@ -709,13 +790,13 @@ mod tests {
         a.ui.devices.remove(1);
         assert_eq!(a.recovery_target(), None);
         drop(a);
-        assert!(State::open(&dir.0).unwrap().pending.is_none());
+        assert!(State::open(&dir.0, true).unwrap().pending.is_none());
     }
 
     fn offered(dir: &Temp) -> App {
         let mut a = app();
         a.generation = 1;
-        a.recovery = State::open(&dir.0).unwrap();
+        a.recovery = State::open(&dir.0, false).unwrap();
         a.recovery.pending = Some(mark());
         a.prefs.launch = true;
         a.prefs.auto = true;
@@ -792,7 +873,8 @@ mod tests {
             ["2026-09-30 09:21:14",WAITING]]});
         fs::write(dir.0.join(FILE), forged.to_string()).unwrap();
         let mut a = app();
-        a.recovery = State::open(&dir.0).unwrap();
+        a.prefs.save_history = true;
+        a.recovery = State::open(&dir.0, true).unwrap();
         assert_eq!(a.recovery.history.len(), 1);
         a.ui.detail = "private phone".into();
         a.ui.stats = "secret".into();
@@ -823,6 +905,6 @@ mod tests {
                 .unwrap()
                 .contains("secret")
         );
-        assert_eq!(State::open(&dir.0).unwrap().history.len(), LIMIT);
+        assert_eq!(State::open(&dir.0, true).unwrap().history.len(), LIMIT);
     }
 }

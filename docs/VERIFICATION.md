@@ -1,6 +1,15 @@
-# Preview 22 verification
+# Preview 23 verification
 
 Local testing used Linux x86-64, a Windows x64 build under Wine, and Windows cross-compilers. No physical iPhone or Windows laptop was attached. See [GitHub Actions](https://github.com/N3moStudio/DeviceSteer-Windows/actions) for the native Windows jobs for each commit.
+
+## Preview 23 checks
+
+- The offline renderer checks the toolbar and hit targets across the compact, Workspace and wide layouts. The tests compare the entire viewer before and after receiving new network readings. A temporary message must leave the Workspace phone rectangle and targets unchanged.
+- Unit tests check that each rail can be moved, resized, hidden and restored separately. They cover small displays, negative monitor coordinates and the taskbar work area. The Windows tests also exercise the right-click commands and saved layout.
+- Connection tests cover diagnostic subscription changes, fresh sampling windows, cancellation, visibility, offline discovery and deferred USB scans. History tests cover explicit consent, old entries, report filtering, crash recovery and skipping unnecessary writes.
+- Synthetic image tests check thin lines, color averages, cached output and the slow-filter fallback. The high-quality filter is limited to 650,000 output pixels. It falls back after four slow frames of at least 6 ms each, with faster samples reducing the counter.
+
+For a hardware check, try a dense text page on a real phone over both USB and Wi-Fi. Compare stationary text, scrolling and taps in Workspace, Float and a maximized window. Check **Fit**, move each rail, hide both and restore them from **Rails**. Minimize and restore on a scaled secondary display. Confirm that manual reconnect can time out without entering a continuous search. Use **Settings → Connection** for a short diagnostic sample, then close it and compare idle CPU use. Synthetic renderings cannot establish live latency, device-specific power usage or display clarity.
 
 ## Preview 22 checks
 

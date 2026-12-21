@@ -12,7 +12,7 @@ pub(super) const BUTTONS: [(Action, &str, &str); 6] = [
     (Action::ViewOnly, "view", "View only"),
     (Action::Pin, "pin", "Pin on top"),
     (Action::Study, "study", "Study mode"),
-    (Action::Tools, "settings", "Settings"),
+    (Action::More, "tools", "Side rails & settings"),
     (Action::Stop, "stop", "Stop viewing"),
 ];
 
@@ -126,6 +126,10 @@ impl Layout {
                         0x35353e
                     },
                 );
+            }
+            if *action == Action::More {
+                c.center(x + w / 2., y + h / 2., "Rails", 10.5, WHITE, true);
+                continue;
             }
             c.icon(
                 x + w / 2.,

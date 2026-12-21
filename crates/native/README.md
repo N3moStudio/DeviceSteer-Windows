@@ -1,52 +1,52 @@
-# DeviceSteer Native · Preview 22 · Windows 11 ARM64 and x64
+# DeviceSteer Native · Preview 23 · Windows 11 ARM64 and x64
 
 ## Install or update
 
 Close all copies of DeviceSteer. Choose one package. The viewer can reuse your existing DeviceSteer Wi-Fi pairing on the same Windows account.
 
-- **ARM64 setup for Windows on Arm** — Run `DeviceSteer-Preview22-Setup-ARM64.exe`, then open DeviceSteer from Start.
-- **x64 setup for Intel and AMD** — Run `DeviceSteer-Preview22-Setup-x64.exe`.
+- **ARM64 setup for Windows on Arm** — Run `DeviceSteer-Preview23-Setup-ARM64.exe`, then open DeviceSteer from Start.
+- **x64 setup for Intel and AMD** — Run `DeviceSteer-Preview23-Setup-x64.exe`.
 
   Both installers update the app for your Windows account in
   `%LOCALAPPDATA%\Programs\DeviceSteer`. For future updates, close the app and run the new Setup.
-- **Portable ZIP** — Use Extract All on `DeviceSteer-Preview22-ARM64.zip` in a new folder on ARM64.
-  Use `DeviceSteer-Preview22-x64.zip` on an Intel or AMD PC.
+- **Portable ZIP** — Use Extract All on `DeviceSteer-Preview23-ARM64.zip` in a new folder on ARM64.
+  Use `DeviceSteer-Preview23-x64.zip` on an Intel or AMD PC.
   Run `devicesteer-native.exe` with its matching `DeviceSteerHEVC.dll` beside it.
 
-Check that the title says Preview 22. This prototype is unsigned. Keep Windows protections enabled.
+Check that the title says Preview 23. This prototype is unsigned. Keep Windows protections enabled.
 
 **Settings → Quick → Updates** checks GitHub for a newer public release with the matching
 Windows installer. **Check for updates on startup** is off by default. The automatic prompt
 waits for the idle viewer. Choose **Get installer** and confirm the download. DeviceSteer checks the GitHub SHA-256 digest, size and installer metadata, then saves the file in `Downloads\DeviceSteer`. Close DeviceSteer and run Setup yourself. Downloads never run automatically.
 Source commits, draft releases and prereleases do not trigger notifications.
 
-## What's new in Preview 22
+## What's new in Preview 23
 
-- The standard Windows viewer filters the iPhone picture when it scales to your display, including in maximized and compact windows. Full resolution and recordings keep their source detail.
-- Auto skips extra display conversions when video frames arrive in a burst. It still decodes each frame the next one depends on.
-- **Full viewer** appears briefly when you enter Study mode or Phone only. Move the pointer to the top to show it again. Escape returns to the main window in one press.
-- **Back** uses the app's keyboard shortcut. It no longer swipes a row. When switching between **Controls** and **Alerts**, the viewer tries to dismiss the previous panel first.
-- After an interruption, the viewer offers **Reconnect** or **Dismiss** inside the app. Recording and clipboard sync stay off on recovery.
+- **Workspace** puts navigation, sound, screenshots, recording and sharing beside your iPhone. Click **Fit** to size the window around the picture. **More → Move left** swaps sides. The toolbar moves into a compact layout if the window gets too narrow.
+- **Float** shows the phone with a navigation rail and a tools rail. Drag either grip to change its position relative to the phone. Right-click a rail to change its size, hide it or reset it. Ctrl and the mouse wheel also resize just that rail. Hover at the top of the phone for **Rails** to bring back either or both. Choose **Full viewer** or press Escape to leave Float or Study.
+- When a large picture is reduced by at least half in each direction, the standard Windows renderer can average fine detail over the displayed pixels. It reuses the result and falls back to the Windows filter if the cost stays high. Video capture and the direct GPU path are unchanged.
+- Performance numbers start hidden, including after upgrading. To see local resource use, open **Settings → Performance**. Enable **Show stats in viewer** there only if you want live numbers on screen. Network samples and phone battery readings run on their respective Settings pages.
+- Saving connection events is optional. The app still checks the selected connection, screen lock and rotation while viewing. It saves a separate local marker for recovery after an unexpected exit. Recording and clipboard sync stay off on recovery.
 
 ## Reconnect a saved iPhone
 
 On startup, DeviceSteer reads the saved phones in the current Windows account before it searches over USB and Wi-Fi. A saved phone can appear before it is reachable. With multiple phones, use the device selector or **Manage pairings → Next phone** to choose one.
 
 - Choose **Reconnect** for a saved iPhone. If verification fails, unlock it and use **Retry connection**. This keeps the same phone and pairing. **Refresh** updates the list. **Pair over Wi-Fi** starts a new pairing if the iPhone forgot the computer or keeps rejecting it.
-- On an offline phone, choose **Connect when nearby** for one automatic attempt. After a requested connection times out waiting for discovery, the viewer can also return to this watch. Keep DeviceSteer open and in front. Choose **Cancel auto-connect** to disarm it, or select another phone. The watch never creates a new pairing. It checks the selected phone’s identity and skips automatic recording.
+- On an offline phone, choose **Connect when nearby** for one automatic attempt. A timed-out manual connection leaves this option off. Switching away pauses the search. Keep DeviceSteer open and in front. Choose **Cancel auto-connect** to disarm it, or select another phone. The watch never creates a new pairing. It checks the selected phone’s identity and skips automatic recording.
 - To use the last phone after restarting DeviceSteer, enable **Settings → Quick → Customize → Open last iPhone on startup**. The initial ten-second search can continue as a watch on that saved phone’s offline card. A manual address is excluded. Nothing starts at Windows sign-in.
 - Both devices must be reachable on the same local network for this discovery method. The watch follows the saved phone’s identity across networks. It is independent of the Wi-Fi network name. School or guest networks can block local discovery.
 - During a new pairing, the timer counts down the PC’s three-minute setup window starting when the phone connects. The phone can end its prompt sooner. DeviceSteer distinguishes a timeout before the code, an interrupted connection, a code it could not verify and an expired attempt. After **Wi-Fi pairing saved**, cancelling the remaining check leaves the new pairing in place.
 
-## Read the live connection indicator
+## Check your connection
 
-Click the reply time and lost packet count or open **Settings → Connection**. **Reply** measures the round trip of an existing display request, including iPhone processing. After the first reading, the app uses the median of three successful requests. **Lost packets** counts missing video packet sequence numbers in the recent window, including possible local receive overruns. **Local p95** measures processing on the PC. None of these measures total touch-to-display delay. A dash means no fresh reading. A still screen can have a reply time without fresh video statistics.
+Click the phone name in the live Workspace or open **Settings → Connection**. Live diagnostics run while this page is visible and the session is active. Allow time for a new sample each time you open the page. **Reply** measures the round trip of an existing display request, including iPhone processing. After the first reading, the app uses the median of three successful requests. **Lost packets** counts missing video packet sequence numbers in the recent window, including possible local receive overruns. **Local p95** measures processing on the PC. None of these measures total touch-to-display delay. A dash means no fresh reading. A still screen can have a reply time without fresh video statistics.
 
 ## If your iPhone says Connection Interrupted
 
 If the PC shows a six-digit code, the phone has already reached DeviceSteer. Dismiss the message on the iPhone and click **Cancel** on the PC if the code is still visible. Leave your saved pairings and network settings alone.
 
-1. Close older copies of DeviceSteer and open Preview 22. Keep both devices on the same trusted Wi-Fi.
+1. Close older copies of DeviceSteer and open Preview 23. Keep both devices on the same trusted Wi-Fi.
 2. Choose **Pair over Wi-Fi** on the PC, or **Try Again** on the pairing error screen. On the iPhone, open **Settings → Privacy & Security → Developer Mode → Other Devices**, select **DeviceSteer** and tap **Pair**.
 3. Enter your iPhone passcode only on the iPhone. Wait for the separate pairing prompt there, then enter the new six digits shown on the PC. A previous code will no longer work.
 4. If interrupted again, note the Windows error title or whether the PC still displays the code. Keep both codes private. Once pairing succeeds, use **Reconnect** for later sessions.
@@ -74,7 +74,7 @@ Open **Settings → Quick → Workspace**. Pick one of five accents, choose OLED
 - **Full screen** fills the monitor. Use **Exit full screen**, double-click empty space in the viewer header, or press Escape to return. Double-clicking the phone still sends taps to iOS.
 - **Mouse & keys** assigns the two side buttons and viewer shortcuts such as Ctrl+Shift+S. Mouse 4 starts as Back. Mouse 5 and the letter and digit shortcuts start unassigned.
 - **Audio only** hides video and disables phone input while keeping the session connected. Select it from Workspace or Audio. Choose **Show screen** to return. Stop recording and exit phone-only mode first. The phone still sends video and some decoding continues. This mode does not force a Bluetooth route. For laptop sound, select Laptop in Audio, connect the receiver and select the PC in iPhone Control Center.
-- **Connection history** shows the latest eight local events. **Export diagnostics** writes a text report with up to 24 events and technical settings in Downloads. It excludes phone identifiers, network addresses, screenshots, pairing data and clipboard contents. Review the file before sharing it.
+- Turn on **Save connection history** to keep local event times. It starts off. Earlier records stay local and hidden while this setting is off. When enabled, **Connection history** shows the latest eight local events. **Export diagnostics** writes a text report with up to 24 events and technical settings in Downloads. It excludes phone identifiers, network addresses, screenshots, pairing data and clipboard contents. Review the file before sharing it.
 - If a session ends unexpectedly, DeviceSteer can offer to reconnect to the same available phone and restore the saved window. It asks first. Recording and clipboard sync stay off.
 
 Open **Quick → Preview size → Auto** to adjust the native preview for the window and sustained CPU or conversion load. It respects a previous smaller size limit. Select Full first to clear that limit. **Frame limit → Auto** is independent. Full remains the initial size for new users. An inactive viewer completely covered by ordinary opaque windows can skip preview work until visible again. Recordings retain source resolution.
@@ -90,7 +90,7 @@ The three-page tour opens the first time you use this version. Choose **Skip tou
 - Open **Quick → Customize**. All four automatic behaviors start off. **Edit toolbar** lets you assign five favorites. Select a position and a command. A command already on the toolbar swaps places with the one you replace. Click **Finish** when done. **More** keeps the other tools available.
 - Choose **Study mode** to pin a compact viewer at the lower right. Its native preview uses Fit with a 960-pixel ceiling and a maximum of 30 fps. Hover at the top and click the book to restore the previous layout and pin state, or choose **Full viewer** for the regular window.
 - **Snap to screen edges** attracts a dragged window to the current work area within 12 logical pixels. Hold Shift while dragging to bypass it.
-- **View only** releases phone controls and turns off clipboard sync. Audio and recording can continue. The keyboard indicator shows **Windows**, **iPhone** or **View only**. Click it to switch typing or to leave View only. Click the eye in the phone-only toolbar to toggle input. Verify your destination before typing.
+- **View only** releases phone controls and turns off clipboard sync. Audio and recording can continue. The keyboard indicator shows **Windows**, **iPhone** or **View only**. Click it to switch typing or to leave View only. Choose **View only** from the rail menu to toggle input. Verify your destination before typing.
 - Hover over the DeviceSteer button on the Windows taskbar for Settings, Phone only or Full viewer, Pin, Screenshot and Stop. The available buttons follow the active session. Windows controls thumbnail availability.
 
 ### Reconnect and switch cables
@@ -468,5 +468,5 @@ Settings are in `%LOCALAPPDATA%\local.devicesteer.viewer\preview-settings.json`.
 folder private because it also holds pairing data. Uninstalling via Windows Settings →
 Apps → Installed apps leaves settings, pairings and captures in place.
 
-See `DeviceSteer-Preview22-Source.zip` for source and build scripts and `Licenses\FFmpeg.txt`
+See `DeviceSteer-Preview23-Source.zip` for source and build scripts and `Licenses\FFmpeg.txt`
 for library licensing and rebuild instructions.

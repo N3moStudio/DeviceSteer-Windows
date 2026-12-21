@@ -193,7 +193,37 @@ async fn watch_wifi<T, F: Future<Output = Result<Option<T>>>, const N: usize>(
 // leave a rejoined adapter unobserved for the last two minutes of a wait.
 const REJOIN_WINDOWS: [u64; 8] = [5, 10, 15, 30, 30, 30, 30, 30];
 
+/// Only a visible settings page requests optional phone measurements.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Probes {
+    #[default]
+    Off,
+    Connection,
+    Battery,
+}
+
+type ProbeMode = tokio::sync::watch::Receiver<Probes>;
+
+struct ConnectionSamples<T> {
+    mode: ProbeMode,
+    values: Option<T>,
+}
+impl<T: Default> ConnectionSamples<T> {
+    fn new(mut mode: ProbeMode) -> Self {
+        let values = (*mode.borrow_and_update() == Probes::Connection).then(T::default);
+        Self { mode, values }
+    }
+    fn current(&mut self) -> Option<&mut T> {
+        // A close and reopen between two frames must start a fresh window too.
+        if self.mode.has_changed().unwrap_or(false) {
+            self.values = (*self.mode.borrow_and_update() == Probes::Connection).then(T::default);
+        }
+        self.values.as_mut()
+    }
+}
+
 pub struct Worker {
+    probes: tokio::sync::watch::Sender<Probes>,
     pub input: mpsc::Sender<(usize, usize, Input)>,
     stop: Option<oneshot::Sender<()>>,
     thread: Option<std::thread::JoinHandle<()>>,
@@ -209,6 +239,7 @@ impl Worker {
         (
             Self {
                 input,
+                probes: tokio::sync::watch::channel(Probes::Off).0,
                 stop: None,
                 thread: None,
             },
@@ -217,6 +248,7 @@ impl Worker {
     }
     pub fn start(job: Job, notify: Notify) -> Self {
         let (tx, rx) = mpsc::channel(128);
+        let (probes, mode) = tokio::sync::watch::channel(Probes::Off);
         let (stop, cancel) = oneshot::channel();
         let thread = std::thread::spawn(move || {
             use windows::Win32::System::WinRT::*;
@@ -228,7 +260,7 @@ impl Worker {
                     .enable_all()
                     .build()?;
                 let local = tokio::task::LocalSet::new();
-                let r = local.block_on(&rt, run(job, notify.clone(), rx, cancel));
+                let r = local.block_on(&rt, run(job, notify.clone(), rx, cancel, mode));
                 drop(local);
                 rt.shutdown_timeout(Duration::from_millis(300));
                 r
@@ -246,9 +278,14 @@ impl Worker {
         });
         Self {
             input: tx,
+            probes,
             stop: Some(stop),
             thread: Some(thread),
         }
+    }
+    pub fn set_probes(&self, mode: Probes) {
+        self.probes
+            .send_if_modified(|old| std::mem::replace(old, mode) != mode);
     }
     pub fn stop(&mut self) {
         if let Some(tx) = self.stop.take() {
@@ -485,6 +522,7 @@ async fn run(
     notify: Notify,
     rx: mpsc::Receiver<(usize, usize, Input)>,
     mut cancel: oneshot::Receiver<()>,
+    probes: ProbeMode,
 ) -> Result<()> {
     if let Job::Watch(id, mut options, address, discovered) = job {
         let mut rx = rx;
@@ -536,7 +574,16 @@ async fn run(
                         options.record_audio = audio;
                         options.auto = true;
                     }
-                    let result = watch(c, &mut rx, cb, &mut options, &mut state, &mut cancel).await;
+                    let result = watch(
+                        c,
+                        &mut rx,
+                        cb,
+                        &mut options,
+                        &mut state,
+                        &mut cancel,
+                        probes.clone(),
+                    )
+                    .await;
                     if record_once.is_some() {
                         options.auto = false;
                     }
@@ -827,15 +874,19 @@ enum VideoChange {
     Clean(Instant),
 }
 
-fn observe(stream: &FrameStream, notify: Notify) -> (Abort<()>, mpsc::Receiver<VideoChange>) {
+fn observe(
+    stream: &FrameStream,
+    notify: Notify,
+    probes: ProbeMode,
+) -> (Abort<()>, mpsc::Receiver<VideoChange>) {
     let mut frames = stream.subscribe();
     let (tx, rx) = mpsc::channel(8);
     let task = tokio::task::spawn_local(async move {
         let mut continuity = Continuity::default();
         let mut waiting = false;
-        let mut quality = ds::QualityMeter::default();
+        let mut quality = ConnectionSamples::<ds::QualityMeter>::new(probes);
         while let Ok(frame) = frames.recv().await {
-            if let Some(sample) = quality.observe(&frame) {
+            if let Some(sample) = quality.current().and_then(|m| m.observe(&frame)) {
                 notify(Event::Quality(sample));
             }
             let change = match continuity.check(frame.lost, frame.keyframe) {
@@ -1116,6 +1167,7 @@ async fn watch(
     options: &mut Preferences,
     state: &mut PlaybackState,
     cancel: &mut oneshot::Receiver<()>,
+    mut probes: ProbeMode,
 ) -> Result<End> {
     let display = tokio::select! {
         biased;
@@ -1160,9 +1212,10 @@ async fn watch(
         // A reconnect after interruption must not silently start a new recording.
         options.auto = false;
     }
-    let (_monitor, mut changes) = observe(&stream, notify.clone());
+    let (_monitor, mut changes) = observe(&stream, notify.clone(), probes.clone());
     let mut audio = start_audio(media, options.audio, &notify);
     let mut battery = None;
+    let mut show_battery = *probes.borrow_and_update() == Probes::Battery;
     let backend = options.backend;
     let render = codec::Options {
         edge: options.edge,
@@ -1204,17 +1257,24 @@ async fn watch(
     let mut size = display.size();
     let mut previous = display;
     let reply_notify = notify.clone();
+    let mut replies = ConnectionSamples::<ReplyWindow>::new(probes.clone());
     let _poll = Abort(tokio::task::spawn_local(async move {
-        let mut replies = ReplyWindow::default();
         loop {
             tokio::time::sleep(Duration::from_millis(900)).await;
-            let Ok((d, elapsed)) = poller.ask_timed().await else {
-                break;
+            // Keep checking orientation for correct input mapping. Only time
+            // the existing request while Connection is showing the result.
+            let d = if let Some(window) = replies.current() {
+                let Ok((d, elapsed)) = poller.ask_timed().await else {
+                    break;
+                };
+                if let Some(ms) = window.push(elapsed) {
+                    reply_notify(Event::ReplyTime(ms));
+                }
+                d
+            } else {
+                let Ok(d) = poller.ask().await else { break };
+                d
             };
-            // Reuse the existing rotation query. No ping traffic or polling thread.
-            if let Some(ms) = replies.push(elapsed) {
-                reply_notify(Event::ReplyTime(ms));
-            }
             if d != previous {
                 previous = d.clone();
                 if tx.send(d).await.is_err() {
@@ -1281,6 +1341,11 @@ async fn watch(
                         cable.0.take();
                         suspend(c, &mut gesture, &mut cap).await?;
                     }
+                }
+                changed = probes.changed() => {
+                    if changed.is_err() { return Ok(End::Stop); }
+                    show_battery = *probes.borrow_and_update() == Probes::Battery;
+                    battery.take();
                 }
                 d = turns.recv() => {
                     let Some(d) = d else { bail!("Display connection closed") };
@@ -1477,7 +1542,7 @@ async fn watch(
             if recovery.resume() {
                 notify(Event::Paused(false));
             }
-            if startup.is_none() && recovery.deadline.is_none() && !locked {
+            if show_battery && startup.is_none() && recovery.deadline.is_none() && !locked {
                 battery.get_or_insert_with(|| phone_battery(&c.session, notify.clone()));
             }
         }
@@ -1492,6 +1557,21 @@ async fn watch(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn optional_samples_only_exist_while_connection_is_visible() {
+        let (tx, rx) = tokio::sync::watch::channel(Probes::Off);
+        let mut samples = ConnectionSamples::<u32>::new(rx);
+        assert_eq!(samples.current(), None);
+        tx.send(Probes::Connection).unwrap();
+        *samples.current().unwrap() = 9;
+        assert_eq!(samples.current().copied(), Some(9));
+        tx.send(Probes::Off).unwrap();
+        tx.send(Probes::Connection).unwrap();
+        assert_eq!(samples.current().copied(), Some(0));
+        tx.send(Probes::Battery).unwrap();
+        assert_eq!(samples.current(), None);
+    }
 
     #[test]
     fn reply_display_rejects_spikes_and_limits_update_frequency() {

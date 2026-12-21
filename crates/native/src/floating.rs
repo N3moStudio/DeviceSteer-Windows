@@ -11,9 +11,11 @@ use windows::Win32::{
 mod fullscreen;
 mod history;
 mod study;
+mod workspace;
 pub use fullscreen::{enter_fullscreen, exit_fullscreen};
 pub use history::select_phone;
 pub use study::{begin_study, end_study, snap};
+pub use workspace::fit_workspace;
 
 #[derive(Clone, Copy)]
 struct Floating {

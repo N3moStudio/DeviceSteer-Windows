@@ -91,9 +91,8 @@ impl App {
         let need = self.ui.live()
             && !self.minimized
             && !self.covered()
-            && (self.ui.quality.is_some()
-                || self.ui.reply_ms.is_some()
-                || (self.prefs.audio && !self.ui.floating));
+            && ((panel::measuring() && (self.ui.quality.is_some() || self.ui.reply_ms.is_some()))
+                || (self.prefs.audio && self.meter.is_some() && !self.ui.floating));
         if self.status_timer == need {
             return;
         }
@@ -125,9 +124,8 @@ impl App {
             panel::refresh_page(crate::settings::Page::Connection);
         }
         if !self.ui.floating
-            && (reply_stale
-                || stale
-                || (self.prefs.audio && self.ui.output_status != bluetooth::summary(self)))
+            && self.prefs.audio
+            && self.ui.output_status != bluetooth::summary(self)
         {
             self.redraw();
         }

@@ -25,7 +25,7 @@ use crate::{
     capture::{Command, Update},
     controls::{Choice, DragBatch, Edge, Focus, Pan, Route, Wheel, WheelBatch, ZoomBatch},
     draw::Canvas,
-    engine::{Event, Input, Job, Notify, Worker},
+    engine::{Event, Input, Job, Notify, Probes, Worker},
     floating,
     layout::{Box2, key_usage},
     metrics::Monitor,
@@ -125,6 +125,7 @@ struct App {
     last_quality: Option<Instant>,
     last_reply: Option<Instant>,
     turned: Rotated,
+    reduction: crate::reduction::Reduction,
     layer: Option<Layer>,
     display: Option<Display>,
     generation: usize,
@@ -163,6 +164,7 @@ struct App {
     tone_result: Option<bool>,
     audio_tried: bool,
     setup_hint: bool,
+    fit_initial: bool,
     bt: bluetooth::State,
 }
 impl App {
@@ -205,6 +207,7 @@ impl App {
             last_quality: None,
             last_reply: None,
             turned: Rotated::default(),
+            reduction: Default::default(),
             layer: None,
             display: None,
             generation: 0,
@@ -243,6 +246,7 @@ impl App {
             tone_result: None,
             audio_tried: false,
             setup_hint: false,
+            fit_initial: false,
             bt: bluetooth::State::Off,
         }
     }
@@ -289,9 +293,10 @@ impl App {
         self.pan = Pan::default();
     }
     fn save(&self) {
-        let mut v = self
-            .profiles
-            .write(self.preferences(), floating::save(self.hwnd));
+        let mut window = floating::save(self.hwnd);
+        window["rails"] = toolbar::save();
+        window["workspace"] = (!self.fit_initial).into();
+        let mut v = self.profiles.write(self.preferences(), window);
         self.connect17.store(&mut v, self.prefs.launch);
         let path = settings_path();
         let tmp = path.with_extension(format!("{}.tmp", std::process::id()));
@@ -330,6 +335,9 @@ impl App {
         self.last_cpu_frame = Some(Instant::now());
     }
     fn end_trim(&mut self) {
+        // Also release the optional screen-size cache on idle, stop,
+        // occlusion, minimization or privacy cover.
+        self.reduction = Default::default();
         if self.last_cpu_frame.take().is_some() {
             unsafe {
                 let _ = KillTimer(Some(self.hwnd), TRIM_TIMER);
@@ -352,8 +360,18 @@ impl App {
             m.set_pacing(self.profile_pacing(m));
         }
     }
+    fn probe_mode(&self) -> Probes {
+        if self.ui.live() && !self.minimized && !self.exiting && !self.covered() {
+            panel::probe_mode()
+        } else {
+            Probes::Off
+        }
+    }
     fn update_limit(&self) {
         self.sync_occlusion();
+        if let Some(worker) = &self.worker {
+            worker.set_probes(self.probe_mode());
+        }
         if let Some(mailbox) = &self.mailbox {
             mailbox.set_statistics(
                 (self.prefs.stats && !self.ui.floating || panel::measuring())
@@ -383,6 +401,8 @@ impl App {
                 self.watch_saved();
                 self.restore_output();
             }
+            self.sync_pair_timer();
+            self.sync_usb_change();
             self.moving = false;
             self.resize_canvas = None;
             self.sync_animation();
@@ -609,13 +629,22 @@ impl App {
         let _ = unsafe { InvalidateRect(Some(self.hwnd), None, false) };
     }
     fn watch_saved(&mut self) {
-        if self.ui.mode == Mode::Idle
-            && self.ui.private.is_none()
-            && !self.minimized
-            && self.worker.is_none()
-            && self.ui.paired()
-            && self.wake_watch.as_ref().is_none_or(|s| s.is_closed())
-            && let Some(d) = self.ui.device().filter(|d| d.transports.is_empty())
+        // The opt-in, bounded startup check owns the same cancellation handle.
+        if self.waiting_for_last() {
+            return;
+        }
+        if self.exiting
+            || self.minimized
+            || self.inactive
+            || self.worker.is_some()
+            || self.ui.mode != Mode::Idle
+            || !self.ui.waiting_for_return()
+        {
+            self.wake_watch.take();
+            return;
+        }
+        if self.wake_watch.as_ref().is_none_or(|s| s.is_closed())
+            && let Some(d) = self.ui.device()
         {
             self.wake_watch = crate::engine::listen(d.udid.clone(), self.notify());
         }
@@ -629,6 +658,7 @@ impl App {
     }
     fn sync_animation(&mut self) {
         if self.minimized
+            || self.inactive
             || self.moving
             || self.ui.waiting_wifi
             || !matches!(self.ui.mode, Mode::List | Mode::Starting)
@@ -687,19 +717,33 @@ impl App {
     fn clear_code(&mut self) {
         self.ui.pin.clear();
         self.ui.pin_until = None;
-        unsafe {
-            let _ = KillTimer(Some(self.hwnd), PAIR_TIMER);
+        self.sync_pair_timer();
+    }
+    fn sync_pair_timer(&self) {
+        // The worker owns the actual deadline. Only tick for a visible countdown.
+        if !self.minimized
+            && self.ui.mode == Mode::Pair
+            && !self.ui.pin.is_empty()
+            && self.ui.pin_until.is_some_and(|end| end > Instant::now())
+        {
+            unsafe { SetTimer(Some(self.hwnd), PAIR_TIMER, 1000, None) };
+        } else {
+            let _ = unsafe { KillTimer(Some(self.hwnd), PAIR_TIMER) };
         }
     }
     fn begin(&mut self, mut job: Job) {
         if self.worker.is_some() || self.exiting {
             return;
         }
+        self.clear_usb_change();
         self.dismiss_previous();
         self.ui.return_to = None;
         self.prepare_connection(&mut job);
         if let Job::Watch(id, ..) = &job {
             floating::select_phone(self.hwnd, id);
+            if self.fit_initial && !self.minimized && !floating::active() && !self.fullscreen() {
+                self.fit_initial = !floating::fit_workspace(self.hwnd, 1320. / 2868.);
+            }
         }
         self.error = None;
         self.ui.last_failure = None;
@@ -826,8 +870,11 @@ impl App {
             self.log_connection(&e);
             match e {
                 Event::Battery(value) => {
-                    self.ui.battery = value;
-                    panel::refresh_page(crate::settings::Page::Workspace);
+                    if self.probe_mode() == Probes::Battery && !self.ui.locked && !self.ui.paused {
+                        self.ui.battery = value;
+                        panel::refresh_page(crate::settings::Page::Workspace);
+                    }
+                    continue;
                 }
                 Event::Restart => {
                     self.last_reply = None;
@@ -865,41 +912,29 @@ impl App {
                     self.reset_stats();
                 }
                 Event::ReplyTime(ms) => {
-                    if !self.ui.paused {
+                    if self.probe_mode() == Probes::Connection && !self.ui.paused {
                         self.last_reply = Some(Instant::now());
                         let changed = self.ui.reply_ms.replace(ms) != Some(ms);
                         self.sync_status();
                         if changed {
                             panel::refresh_page(crate::settings::Page::Connection);
-                            if self.ui.live()
-                                && !self.minimized
-                                && !self.ui.floating
-                                && !self.covered()
-                            {
-                                self.redraw();
-                            }
                         }
                     }
                     continue;
                 }
                 Event::Quality(q) => {
-                    let previous = (self.ui.link_health(), self.ui.quality.map(|q| q.lost));
+                    if self.probe_mode() != Probes::Connection || self.ui.paused {
+                        continue;
+                    }
                     self.ui.quality = Some(q);
                     self.last_quality = Some(Instant::now());
                     if let Some(m) = &self.mailbox {
                         self.ui.skipped = m.skipped();
-                        if panel::measuring() && (!self.prefs.stats || self.ui.floating) {
+                        if !self.prefs.stats || self.ui.floating {
                             self.ui.local_delay = m.take_stats().1;
                         }
                     }
                     self.sync_status();
-                    if previous != (self.ui.link_health(), Some(q.lost))
-                        && !self.minimized
-                        && !self.ui.floating
-                        && !self.covered()
-                    {
-                        self.redraw();
-                    }
                     panel::refresh_page(crate::settings::Page::Connection);
                     continue;
                 }
@@ -939,7 +974,7 @@ impl App {
                     if self.resume_nearby(&udid, answer) {
                         continue;
                     }
-                    if !self.minimized && self.ui.nearby(&udid) {
+                    if !self.minimized && !self.inactive && self.ui.nearby(&udid) {
                         self.wake_watch.take();
                         self.ui.last_failure = None;
                         self.ui.hover = None;
@@ -1097,11 +1132,7 @@ impl App {
                 Event::Progress(s, pin) => {
                     if let Some(code) = pin {
                         self.ui.pin = code;
-                        if self.ui.mode == Mode::Pair && self.ui.pin_until.is_some() {
-                            unsafe {
-                                SetTimer(Some(self.hwnd), PAIR_TIMER, 1000, None);
-                            }
-                        }
+                        self.sync_pair_timer();
                     }
                     self.ui.detail = s;
                 }
@@ -1118,6 +1149,7 @@ impl App {
                     }
                     self.reset_input();
                     self.turned = Rotated::default();
+                    self.reduction = Default::default();
                     floating::aspect(self.hwnd, self.ui.aspect);
                     self.display = Some(d);
                 }
@@ -1194,6 +1226,7 @@ impl App {
                     let unchanged = self.picture.as_ref().is_some_and(|p| p.unchanged);
                     if !unchanged {
                         self.turned.invalidate();
+                        self.reduction.invalidate();
                     }
                     if !self.minimized
                         && !self.covered()
@@ -1276,9 +1309,8 @@ impl App {
                     if self.continue_startup() {
                         continue;
                     }
-                    let resume = self.after_offline();
+                    // A failed or cancelled request must not arm a new Wi-Fi watch.
                     self.stop();
-                    self.ui.return_to = resume;
                     self.ui.mode = if let Some(e) = self.error.take() {
                         self.ui.detail = e;
                         Mode::Error
@@ -1482,6 +1514,14 @@ impl App {
                 Keyboard
             }),
             AudioOnly => self.toggle_audio_only(),
+            FitWindow if !self.finger && !self.right && !self.moving => {
+                self.exit_fullscreen();
+                if floating::fit_workspace(self.hwnd, self.ui.aspect) {
+                    self.fit_initial = false;
+                    self.view = Default::default();
+                    self.save();
+                }
+            }
             Fullscreen => self.toggle_fullscreen(),
             Study => {
                 self.exit_fullscreen();
@@ -1913,10 +1953,20 @@ impl App {
             }
             return;
         }
-        let (w, h, ptr) = if d.rotation == devicesteer_core::Rotation::R0 {
-            (p.w, p.h, p.pixels.as_ptr())
+        let (w, h, pixels) = if d.rotation == devicesteer_core::Rotation::R0 {
+            (p.w, p.h, p.pixels.as_slice())
         } else {
-            let (w, h, pixels) = self.turned.get(p, d.rotation);
+            self.turned.get(p, d.rotation)
+        };
+        let px = |n: f32| (n * self.scale).round() as i32;
+        let [width, height] = [screen.2, screen.3].map(|n| px(n).max(0) as usize);
+        // Reuse the filter while dragging the phone. Never reallocate
+        // its buffers on every mouse move during a live resize.
+        let (w, h, ptr) = if (!self.moving || self.reduction.matches([w, h, width, height]))
+            && let Some(small) = self.reduction.get(pixels, [w, h], [width, height])
+        {
+            (width, height, small.as_ptr())
+        } else {
             (w, h, pixels.as_ptr())
         };
         let info = BITMAPINFO {
@@ -1931,7 +1981,6 @@ impl App {
             },
             ..Default::default()
         };
-        let px = |n: f32| (n * self.scale).round() as i32;
         // Cache the rounded clip until the viewport changes. Preserve the paint
         // region and avoid allocating a texture-sized mask on every frame.
         unsafe {
@@ -2345,6 +2394,8 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> 
                 }
                 WM_ACTIVATEAPP | APP_FOCUS if wp.0 != 0 => {
                     a.inactive = false;
+                    a.sync_animation();
+                    a.sync_usb_change();
                     a.update_limit();
                     a.offer_when_idle();
                     if a.prefs.privacy {
@@ -2365,6 +2416,7 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> 
                     panel::refresh_page(crate::settings::Page::Performance);
                     if wp.0 == PBT_APMSUSPEND as usize {
                         a.cancel_startup();
+                        a.wake_watch.take();
                         power::suspend_view(a);
                         bluetooth::suspend(a);
                     }
@@ -2374,7 +2426,7 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> 
                     power::resume_view(a);
                     bluetooth::resume(a);
                     // The old discovery handle may refer to a previous network.
-                    // Only restart detection for an idle, selected saved phone.
+                    // Resume detection only if the user opted in.
                     a.wake_watch.take();
                     a.watch_saved();
                     return false;
@@ -2388,6 +2440,9 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> 
                 WM_ACTIVATEAPP | APP_FOCUS if wp.0 == 0 => {
                     a.inactive = true;
                     a.cancel_startup();
+                    a.wake_watch.take();
+                    a.sync_animation();
+                    a.sync_usb_change();
                     a.update_limit();
                     if a.prefs.privacy {
                         a.cancel_benchmark();
@@ -2423,34 +2478,17 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> 
                     a.right = false;
                     a.finger = false;
                 }
-                WM_DEVICECHANGE
-                    if (a.ui.idle() || a.check_cable() || a.waiting_for_last())
-                        && a.ui.private.is_none()
-                        && wp.0 == 7 =>
-                {
-                    let _ = SetTimer(Some(hwnd), USB_TIMER, 900, None);
-                }
-                WM_TIMER if wp.0 == USB_TIMER => {
-                    let _ = KillTimer(Some(hwnd), USB_TIMER);
-                    if a.waiting_for_last() {
-                        a.retry_startup_list();
-                    } else if a.ui.idle() && a.ui.waiting_for_return() {
-                        // A device-change broadcast may be a network adapter.
-                        // Keep the user's watch armed across the adapter change.
-                        a.wake_watch.take();
-                        a.watch_saved();
-                    } else if a.ui.idle() && !a.minimized && a.ui.private.is_none() {
-                        a.begin(Job::List);
-                    } else if a.check_cable() {
-                        a.probe_cable();
-                    }
-                }
+                WM_DEVICECHANGE if wp.0 == 7 => a.device_change(),
+                WM_TIMER if wp.0 == USB_TIMER => a.usb_tick(),
                 WM_TIMER if wp.0 == connect17::STARTUP_TIMER => a.startup_tick(),
                 WM_TIMER if wp.0 == profiles::TIMER => a.benchmark_tick(),
                 WM_TIMER if wp.0 == STATUS_TIMER => a.status_tick(),
                 WM_TIMER if wp.0 == PAIR_TIMER => {
                     if a.ui.mode == Mode::Pair && !a.ui.pin.is_empty() && !a.minimized {
                         a.redraw();
+                    }
+                    if a.ui.pin_until.is_none_or(|end| end <= Instant::now()) {
+                        let _ = KillTimer(Some(hwnd), PAIR_TIMER);
                     }
                 }
                 WM_TIMER if wp.0 == TRIM_TIMER => a.trim_idle(),
@@ -2558,12 +2596,14 @@ pub fn run() -> Result<()> {
         toolbar::register(instance)?;
         captures::register(instance)?;
         let scale = GetDpiForSystem() as f32 / 96.;
-        let width = ((394. * scale) as i32).min(GetSystemMetrics(SM_CXSCREEN) - 56);
-        let height = ((832. * scale) as i32).min(GetSystemMetrics(SM_CYSCREEN) - 92);
+        let height =
+            ((832. * scale) as i32).min(GetSystemMetrics(SM_CYSCREEN) - (84. * scale) as i32);
+        let width = ((height as f32 * 0.46 + 241. * scale).round() as i32)
+            .min(GetSystemMetrics(SM_CXSCREEN) - 56);
         let hwnd = CreateWindowExW(
             WINDOW_EX_STYLE::default(),
             class,
-            w!("DeviceSteer · Preview 22"),
+            w!("DeviceSteer · Preview 23"),
             WS_OVERLAPPEDWINDOW,
             CW_USEDEFAULT,
             CW_USEDEFAULT,
@@ -2580,8 +2620,10 @@ pub fn run() -> Result<()> {
             .unwrap_or_default();
         let prefs = Preferences::read(&settings);
         floating::load(hwnd, &settings["window"]);
+        toolbar::load(&settings["window"]["rails"]);
         floating::set_corners(hwnd, prefs.corners);
         let mut app = App::new(hwnd, prefs, scale);
+        app.fit_initial = settings["window"]["workspace"] != true;
         app.follow_theme();
         app.profiles = crate::preferences::Profiles::load(&settings);
         app.connect17 = connect17::State::load(&settings, prefs.launch);
@@ -2692,12 +2734,16 @@ mod tests {
             let old = SelectObject(dc, bmp.into());
             assert_ne!(SetStretchBltMode(dc, BLACKONWHITE), 0);
             assert!(SetBrushOrgEx(dc, 4, 6, None).as_bool());
-            for (width, height, floating) in [
-                (436, 945, false),
-                (312, 678, true),
-                (210, 456, true),
-                (1320, 2868, false),
+            for (width, height, floating, moving) in [
+                // Both the resize fallback and the settled area filter.
+                (436, 945, false, true),
+                (436, 945, false, false),
+                (312, 678, true, true),
+                (312, 678, true, false),
+                (210, 456, true, false),
+                (1320, 2868, false, false),
             ] {
+                app.moving = moving;
                 app.ui.floating = floating;
                 app.view.screen = Some(Box2(0., 0., width as f32, height as f32));
                 let _ = PatBlt(dc, 0, 0, width, height, BLACKNESS);

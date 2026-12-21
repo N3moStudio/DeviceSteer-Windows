@@ -32,6 +32,7 @@ pub struct Preferences {
     pub processor: bool,
     pub direct: bool,
     pub stats: bool,
+    pub save_history: bool,
     pub edge: usize,
     pub adaptive: bool,
     pub updates: bool,
@@ -133,7 +134,9 @@ impl Preferences {
             tune_gpu: v["tune_gpu"].as_bool().unwrap_or(true),
             processor: flag("processor"),
             direct: flag("direct_gpu"),
-            stats: flag("stats"),
+            // Preview 23 keeps diagnostics out of the viewer until explicitly requested.
+            stats: flag("show_viewer_stats"),
+            save_history: flag("save_connection_history"),
             side: flag("side"),
             hidden: v["hidden"].as_bool().unwrap_or(true),
             edge: match v["edge"].as_u64() {
@@ -171,7 +174,8 @@ impl Preferences {
             "launch_saved_phone":self.launch,"prefer_cable":self.cable,"power_profiles":self.profiles,"snap_edges":self.snap,"privacy":self.privacy,"theme":self.theme.name(), "stop_minimized":self.stop_minimized, "wifi":self.wifi, "auto_record":self.auto, "speaker_mode":self.output().name(),
             "fit_window":self.fit,"smooth":self.smooth,"battery_cap":self.battery_cap,"failover":self.failover,
             "tray":self.tray,"shortcuts":self.shortcuts.write(),"record_audio":self.record_audio,"tune_gpu":self.tune_gpu,
-            "processor":self.processor,"direct_gpu":self.direct,"stats":self.stats,"side":self.side,"hidden":self.hidden,
+            "save_connection_history":self.save_history,
+            "processor":self.processor,"direct_gpu":self.direct,"show_viewer_stats":self.stats,"side":self.side,"hidden":self.hidden,
             "adaptive":self.adaptive,"check_updates":self.updates,"sizeChosen":true,"edge":self.edge,"fps":self.fps,"speed":self.wheel.speed,"reverse":self.wheel.reversed,
             "back":self.wheel.back,"switcher":self.wheel.switcher,
             "decoder":match self.backend{Playback::Auto=>"auto", Playback::Cpu=>"cpu",Playback::Windows=>"windows"}})
@@ -180,6 +184,37 @@ impl Preferences {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn upgrading_starts_with_a_clean_viewer_until_stats_are_chosen_again() {
+        let mut p = Preferences::read(&json!({"stats":true}));
+        assert!(!p.stats);
+        p.stats = true;
+        let restored = Preferences::read(&p.write(Value::Null));
+        assert!(restored.stats && !restored.save_history);
+    }
+
+    #[test]
+    fn connection_history_requires_its_own_explicit_opt_in() {
+        for old in [
+            Value::Null,
+            json!({"stats":true, "show_viewer_stats":true, "history":true}),
+            json!({"save_connection_history":"yes"}),
+        ] {
+            let mut p = Preferences::read(&old);
+            assert!(!p.save_history);
+            for enabled in [true, false] {
+                p.save_history = enabled;
+                let mut profiles = Profiles::default();
+                let active = profiles.select(Some("A"), p);
+                assert_eq!(profiles.select(Some("B"), active).save_history, enabled);
+                assert_eq!(
+                    Preferences::read(&p.write(Value::Null)).save_history,
+                    enabled
+                );
+            }
+        }
+    }
+
     #[test]
     fn privacy_is_opt_in_and_theme_follows_windows_unless_overridden() {
         let mut p = Preferences::read(&Value::Null);

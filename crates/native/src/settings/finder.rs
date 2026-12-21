@@ -102,6 +102,12 @@ const ENTRIES: &[Entry] = &[
         Fullscreen,
     ),
     Entry(
+        "Save connection history",
+        "privacy event log timestamps tracking diagnostics",
+        Page::Workspace,
+        SaveHistory,
+    ),
+    Entry(
         "Connection history",
         "session reconnect recent errors log",
         Page::Workspace,

@@ -19,6 +19,8 @@ mod picture;
 mod preferences;
 #[cfg(not(windows))]
 mod preview;
+#[cfg(any(windows, test))]
+mod reduction;
 mod settings;
 #[cfg_attr(not(any(windows, test)), allow(dead_code))]
 mod shortcuts;
@@ -483,6 +485,9 @@ mod tests {
         u.mode = Mode::Live;
         for (w, h, scale) in [
             (365, 595, 1.),
+            (448, 595, 1.),
+            (519, 602, 1.),
+            (520, 651, 1.),
             (500, 850, 1.25),
             (1140, 900, 1.5),
             (2032, 1508, 2.),
@@ -514,8 +519,13 @@ mod tests {
                     let r = get(&closed, id).unwrap();
                     assert_eq!(get(&open, id), Some(r), "{id:?}");
                 }
-                for id in [Down, Up, Lock, Keyboard, Float, Dock] {
+                for id in [Down, Up, Lock, Keyboard, Dock] {
                     assert!(get(&closed, id).is_none() && get(&open, id).is_some());
+                }
+                // Workspace has a dedicated Float control even before opening More.
+                assert!(get(&open, Float).is_some());
+                if let Some(button) = get(&closed, Float) {
+                    assert_eq!(get(&open, Float), Some(button));
                 }
                 for v in [&closed, &open] {
                     for (idx, &(r, a)) in v.targets.iter().enumerate() {
@@ -541,6 +551,51 @@ mod tests {
             }
         }
     }
+    #[test]
+    fn viewer_is_stable_during_toasts_and_ignores_diagnostic_samples() {
+        let lang = Catalog::load("en");
+        for w in [365, 448, 536, 920] {
+            let mut u = demo();
+            u.mode = Mode::Live;
+            u.aspect = 0.46;
+            let render = |u: &Ui| {
+                let mut c = Canvas::new(w, 641, 1.);
+                let v = u.render(&mut c, &lang);
+                (v, c.p)
+            };
+            let (initial, pixels) = render(&u);
+            u.reply_ms = Some(177);
+            u.quality = Some(devicesteer_core::StreamQuality {
+                fps: 59.1,
+                lost: 12,
+                jitter_ms: Some(55.),
+                window_secs: 4.,
+            });
+            assert!(render(&u).1.data() == pixels.data());
+            if w >= 448 {
+                for action in [
+                    Action::FitWindow,
+                    Action::Float,
+                    Action::LinkPanel,
+                    Action::AudioPanel,
+                    Action::KeyTarget,
+                    Action::Quick,
+                    Action::Study,
+                    Action::Share,
+                ] {
+                    assert!(
+                        initial.targets.iter().any(|&(_, a)| a == action),
+                        "{action:?}"
+                    );
+                }
+                u.toast = "Choose the laptop receiver in Control Center".into();
+                let (with_toast, _) = render(&u);
+                assert_eq!(initial.screen, with_toast.screen);
+                assert_eq!(initial.targets, with_toast.targets);
+            }
+        }
+    }
+
     #[test]
     fn quality_uses_loss_and_jitter_independently_of_idle_fps() {
         let mut u = demo();

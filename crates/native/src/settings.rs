@@ -99,6 +99,7 @@ pub enum Choice {
     AdaptiveSize,
     Bindings,
     History,
+    SaveHistory,
     ExportReport,
     Fullscreen,
     AudioOnly,
@@ -296,7 +297,8 @@ impl Panel<'_> {
         match choice {
             Accent(n) => n < 5 && u.tools_available(),
             Corners(n) => n < 3 && u.tools_available(),
-            Bindings | History | ExportReport => u.tools_available(),
+            Bindings | SaveHistory | ExportReport => u.tools_available(),
+            History => u.tools_available() && p.save_history,
             Fullscreen => u.can_activate(crate::ui::Action::Fullscreen),
             AudioOnly => u.can_activate(crate::ui::Action::AudioOnly),
             ApplyAdvice => access && !u.benchmarking && u.can_apply && u.recommendation.is_some(),
@@ -970,13 +972,27 @@ impl Panel<'_> {
                 {
                     let b = Box2(
                         24. + 248. * (i % 2) as f32,
-                        345. + (i / 2) as f32 * 58.,
+                        338. + (i / 2) as f32 * 41.,
                         240.,
-                        47.,
+                        35.,
                     );
                     button(c, b, label, i == 0, target(b, id));
                 }
-                "Double-click the viewer header to enter or leave full screen."
+                let b = Box2(24., 463., 488., 50.);
+                c.rect(b, 12., SIDE);
+                toggle(
+                    c,
+                    488.,
+                    "Save connection history",
+                    "Keep the last 24 events and their times on this PC.",
+                    p.save_history,
+                    target(b, SaveHistory),
+                );
+                if p.save_history {
+                    "Diagnostic exports include saved connection history."
+                } else {
+                    "History is off. Existing entries stay on this PC and out of new reports."
+                }
             }
             Page::Updates => {
                 c.rect(Box2(24., 130., 488., 134.), 14., SIDE);

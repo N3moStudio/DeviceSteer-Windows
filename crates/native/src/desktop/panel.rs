@@ -10,7 +10,7 @@ const EX: WINDOW_EX_STYLE = WS_EX_TOOLWINDOW;
 thread_local! {
     static HANDLE:Cell<Option<HWND>>=const {Cell::new(None)};
     static VISIBLE:Cell<bool>=const {Cell::new(false)};
-    static DELAY: Cell<bool> = const {Cell::new(false)};
+    static PROBES: Cell<Probes> = const {Cell::new(Probes::Off)};
     static TRACK:Cell<bool>=const {Cell::new(false)};
     static SIGNAL:Cell<Option<&'static str>>=const {Cell::new(None)};
     static STATE:RefCell<State>=RefCell::new(State::default());
@@ -117,13 +117,39 @@ fn watch_copy(hwnd: HWND, key: Option<&'static str>) {
         }
     }
 }
+pub(super) fn probe_mode() -> Probes {
+    PROBES.get()
+}
 pub(super) fn measuring() -> bool {
-    DELAY.get()
+    probe_mode() == Probes::Connection
 }
 fn sync_timer(hwnd: HWND) {
-    let measure = VISIBLE.get() && STATE.with_borrow(|s| s.page == Page::Connection);
-    if DELAY.replace(measure) != measure {
-        read_app(App::update_limit);
+    let mode = if VISIBLE.get() {
+        STATE.with_borrow(|s| match s.page {
+            Page::Connection => Probes::Connection,
+            Page::Workspace => Probes::Battery,
+            _ => Probes::Off,
+        })
+    } else {
+        Probes::Off
+    };
+    if PROBES.replace(mode) != mode {
+        APP.with(|slot| {
+            if let Ok(mut guard) = slot.try_borrow_mut()
+                && let Some(a) = guard.as_mut()
+            {
+                a.ui.battery = None;
+                a.ui.quality = None;
+                a.ui.reply_ms = None;
+                a.last_quality = None;
+                a.last_reply = None;
+                if !a.prefs.stats || a.ui.floating {
+                    a.ui.local_delay = None;
+                }
+                a.sync_status();
+                a.update_limit();
+            }
+        });
     }
     if !VISIBLE.get() || STATE.with_borrow(|s| s.page != Page::Audio) {
         watch_copy(hwnd, None);
@@ -391,7 +417,7 @@ fn execute(hwnd: HWND, id: Choice) {
                 return;
             }
             AdaptiveSize => Tool::AutoSize,
-            Accent(_) | Corners(_) | Launch | Cable | Snap | Profiles => {
+            Accent(_) | Corners(_) | Launch | Cable | Snap | Profiles | SaveHistory => {
                 match id {
                     Accent(n) => {
                         a.prefs.accent = n;
@@ -404,6 +430,7 @@ fn execute(hwnd: HWND, id: Choice) {
                     Launch => a.prefs.launch = !a.prefs.launch,
                     Cable => a.prefs.cable = !a.prefs.cable,
                     Snap => a.prefs.snap = !a.prefs.snap,
+                    SaveHistory => a.prefs.save_history = !a.prefs.save_history,
                     Profiles => {
                         a.prefs.profiles = !a.prefs.profiles;
                         a.update_pacing();
@@ -815,8 +842,15 @@ mod tests {
             assert!(SIGNAL.get().is_some() && !watching());
             execute(hwnd, Choice::Tab(Page::Performance));
             assert!(watching() && SIGNAL.get().is_none());
+            assert_eq!(probe_mode(), Probes::Off);
+            execute(hwnd, Choice::Tab(Page::Workspace));
+            assert_eq!(probe_mode(), Probes::Battery);
+            assert!(!watching());
+            execute(hwnd, Choice::Tab(Page::Connection));
+            assert!(measuring() && !watching());
             send(WM_SHOWWINDOW, 0);
             assert!(!watching());
+            assert_eq!(probe_mode(), Probes::Off);
             send(WM_SHOWWINDOW, 1);
             send(WM_KEYDOWN, 0x1b);
             assert!(!watching() && HANDLE.get().is_none());

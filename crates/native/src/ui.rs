@@ -1,3 +1,4 @@
+mod workspace;
 use crate::{draw::*, layout::Box2};
 use devicesteer_core::{DeviceInfo, SetupStep, Transport};
 use serde_json::Value;
@@ -11,6 +12,7 @@ pub enum Action {
     WifiSettings,
     AudioOnly,
     Fullscreen,
+    FitWindow,
     Quick,
     AudioPanel,
     LinkPanel,
@@ -104,7 +106,6 @@ impl Toolbar {
                 .1
         })
     }
-    #[cfg(windows)]
     pub fn favorites(&self) -> &[Action; 5] {
         &self.0
     }
@@ -426,7 +427,7 @@ impl Ui {
             ManagePairings | Pair => self.idle(),
             OnReturn => self.mode == Mode::Idle && self.can_wait(),
             WifiSettings => self.mode == Mode::Pair && self.pin.is_empty(),
-            Fullscreen => self.live() && !self.floating,
+            Fullscreen | FitWindow => self.live() && !self.floating,
             Shot | Share | KeyTarget => access,
             Home | Back | Switcher | Controls | Alerts | Up | Down | Keyboard => {
                 access && !self.view_only
@@ -530,23 +531,6 @@ impl Ui {
     }
     // Each value has its own lifetime. A quiet display can still answer
     // queries even when there is no current video packet window.
-    fn link_label(&self, compact: bool) -> String {
-        let (state, _) = self.link_health();
-        if self.paused || self.reply_ms.is_none() && self.quality.is_none() {
-            return state.to_owned();
-        }
-        let time = self
-            .reply_ms
-            .map_or_else(|| "—".into(), |ms| format!("{ms} ms"));
-        let loss = self
-            .quality
-            .map_or_else(|| "—".into(), |q| q.lost.to_string());
-        if !compact && state == "Uneven" {
-            format!("{time} · {loss} lost · Uneven")
-        } else {
-            format!("{time} · {loss} lost")
-        }
-    }
     pub fn offline(&self) -> bool {
         self.device().is_some_and(|d| d.transports.is_empty())
     }
@@ -605,6 +589,9 @@ impl Ui {
         } else {
             "Wi-Fi"
         };
+        if self.live() && !self.audio_only && workspace::fits(w, self.aspect) {
+            return self.workspace(c, lang, model, link);
+        }
         let setup = d.and_then(|d| d.setup);
         let unsupported = d.and_then(|d| d.unsupported.as_deref().or(d.error.as_deref()));
         let status = match self.mode {
@@ -830,16 +817,6 @@ impl Ui {
                     "bar.recording"
                 })
                 .into()
-            } else if let Some(b) = self.battery {
-                if tight {
-                    format!(
-                        "{link} · {}%{}",
-                        b.percent,
-                        if b.charging == Some(true) { " +" } else { "" }
-                    )
-                } else {
-                    format!("{link} · {b}")
-                }
             } else if self.reversed {
                 format!("{link}  ·  ↕")
             } else if tight {
@@ -848,7 +825,12 @@ impl Ui {
                 format!("{link}  ·  {status}")
             }
         } else if self.idle() {
-            self.backend.label().to_owned()
+            match self.backend {
+                Playback::Auto => "Video · Auto",
+                Playback::Cpu => "Video · CPU",
+                Playback::Windows => "Video · Windows",
+            }
+            .to_owned()
         } else {
             String::new()
         };
@@ -1126,8 +1108,8 @@ impl Ui {
         }
         if self.live() {
             let side = self.side;
-            let (_, warning) = self.link_health();
-            let health = self.link_label(width < 440.);
+            let warning = self.paused;
+            let health = if warning { "Restoring" } else { link };
             let bar = 32.;
             c.rect(Box2(sw, 62., width, bar), 0., SIDE);
             let small = width < 440.;
@@ -1152,7 +1134,7 @@ impl Ui {
                     sw,
                     split,
                     Action::LinkPanel,
-                    health.as_str(),
+                    health,
                     if warning { 0xffca89 } else { DIM },
                 ),
                 (split, keys, Action::AudioPanel, sound, DIM),
@@ -1195,11 +1177,7 @@ impl Ui {
                         c.rect(
                             Box2(x + 14. + 4. * i as f32, 84. - h, 2.6, h),
                             1.,
-                            if (warning || self.quality.is_none()) && i > 0 {
-                                LINE
-                            } else {
-                                tint
-                            },
+                            if warning && i > 0 { LINE } else { tint },
                         );
                     }
                     32.

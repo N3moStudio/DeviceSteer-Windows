@@ -163,7 +163,7 @@ impl Snapshot {
             settings: a.ui.tools_available(),
             phone_only: a.ui.live() && a.ui.floating,
             show_rails: a.ui.live() && a.ui.floating && toolbar::has_hidden(),
-            stop: matches!(a.ui.mode, Mode::Starting | Mode::Live),
+            stop: matches!(a.ui.mode, Mode::Starting | Mode::Live | Mode::Pair),
         }
     }
 }
@@ -199,7 +199,9 @@ fn menu(hwnd: HWND, pos: POINT, state: Snapshot) -> Result<i32> {
             )?;
             add(
                 STOP,
-                if state.session.2 == Mode::Starting {
+                if state.session.2 == Mode::Pair {
+                    "Cancel pairing"
+                } else if state.session.2 == Mode::Starting {
                     "Cancel connection"
                 } else {
                     "Stop viewing"

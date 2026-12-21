@@ -31,6 +31,7 @@ pub enum Event {
     Found(ds::DeviceList, Option<String>),
     Cached(Box<ds::DeviceList>, Option<String>),
     PairDeadline(Instant),
+    DiscoveryStatus(&'static str),
     ReplyTime(u16),
     WaitingWifi,
     Nearby(String, Option<Box<ds::WifiAnswer>>),
@@ -84,7 +85,7 @@ pub enum Input {
 }
 pub enum Job {
     List,
-    Pair,
+    Pair(oneshot::Receiver<()>),
     Setup(String, SetupStep),
     Direct(std::net::Ipv4Addr),
     Watch(
@@ -724,24 +725,53 @@ async fn run(
                 notify(Event::Located(ip, Box::new(dev)));
                 Ok(())
             }
-            Job::Pair => {
+            Job::Pair(retry) => {
                 use setup::PairEvent;
                 let wait = Duration::from_secs(180);
-                let id = setup::pair_wifi_events(wait, |event| {
-                    let status = match event {
-                        PairEvent::Advertising => "PC announced · Waiting for iPhone",
-                        PairEvent::NoAnnouncement => "No announcement yet · Check Wi-Fi",
-                        PairEvent::Connected => {
-                            // The setup timeout starts at accept, before the PIN callback.
-                            notify(Event::PairDeadline(Instant::now() + wait));
-                            "Connected · Approve pairing on iPhone"
-                        }
-                        PairEvent::Code(pin) => {
-                            return notify(Event::Progress(String::new(), Some(pin)));
-                        }
-                    };
-                    notify(Event::Progress(status.into(), None));
-                })
+                let retry = async move {
+                    if retry.await.is_err() {
+                        return std::future::pending().await;
+                    }
+                    crate::desktop::wifi_index()
+                };
+                let fallback = std::sync::atomic::AtomicBool::new(false);
+                let id = setup::pair_wifi_with_retry(
+                    wait,
+                    |event| {
+                        let status = match event {
+                            PairEvent::Advertising
+                                if fallback.load(std::sync::atomic::Ordering::Relaxed) =>
+                            {
+                                "Windows unavailable · Local retry"
+                            }
+                            PairEvent::Advertising => "Waiting for iPhone",
+                            PairEvent::WindowsDiscovery(wifi) => {
+                                return notify(Event::DiscoveryStatus(if wifi {
+                                    "Windows discovery · Wi-Fi"
+                                } else {
+                                    "Windows discovery · Local network"
+                                }));
+                            }
+                            PairEvent::WindowsUnavailable => {
+                                fallback.store(true, std::sync::atomic::Ordering::Relaxed);
+                                return notify(Event::DiscoveryStatus(
+                                    "Windows unavailable · Local retry",
+                                ));
+                            }
+                            PairEvent::NoAnnouncement => "No announcement yet · Check Wi-Fi",
+                            PairEvent::Connected => {
+                                // The setup timeout starts at accept, before the PIN callback.
+                                notify(Event::PairDeadline(Instant::now() + wait));
+                                "Connected · Approve pairing on iPhone"
+                            }
+                            PairEvent::Code(pin) => {
+                                return notify(Event::Progress(String::new(), Some(pin)));
+                            }
+                        };
+                        notify(Event::Progress(status.into(), None));
+                    },
+                    retry,
+                )
                 .await?;
                 let devices = ds::viewer_devices_after_setup_with_cache(&id, |list| {
                     notify(Event::Cached(Box::new(list), Some(id.clone())));

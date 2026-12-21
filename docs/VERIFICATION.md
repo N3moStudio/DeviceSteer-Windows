@@ -1,6 +1,14 @@
-# Preview 25 verification
+# Preview 26 verification
 
 Local testing used Linux x86-64, a Windows x64 build under Wine, and Windows cross-compilers. No physical iPhone or Windows laptop was attached. See [GitHub Actions](https://github.com/N3moStudio/DeviceSteer-Windows/actions) for the native Windows jobs for each commit.
+
+## Preview 26 checks
+
+The tests cover pairing layout and hit areas, minimize and cancel during pairing, retry priority when a connection arrives, and selection of a single active Wi-Fi adapter. Native Windows tests construct a DNS service record without advertising it and use a hidden window to check pin suspension and restoration. The separate loopback test exercises local discovery while a simulated phone enters a code.
+
+On Windows, pin the viewer, enter full screen, switch to another app, then minimize and restore the viewer. Repeat during **Pair over Wi-Fi**. Check that Alt+Tab puts the chosen app in front and that minimizing keeps pairing active. Cancel from the taskbar while another app is in front. Confirm that the viewer restores the pin only after returning to its regular window in the foreground.
+
+With an unlocked iPhone on the same trusted network, check **Other Devices** before and after **Try Windows discovery**. Select DeviceSteer, follow the phone prompts and confirm that the retry button disappears on connection. Complete pairing, close the app, then reopen it and reconnect. This requires physical devices. A successful announcement alone cannot verify delivery.
 
 ## Preview 25 checks
 

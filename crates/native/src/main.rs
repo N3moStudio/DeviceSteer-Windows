@@ -201,6 +201,55 @@ mod tests {
     }
 
     #[test]
+    fn pairing_and_fullscreen_always_offer_a_local_minimize_action() {
+        let mut ui = demo();
+        let lang = Catalog::load("en");
+        for (w, h) in [(365, 595), (448, 650), (960, 640), (1242, 872)] {
+            ui.mode = Mode::Pair;
+            ui.fullscreen = false;
+            ui.pin.clear();
+            ui.pin_until = None;
+            ui.windows_discovery = false;
+            for step in 0..4 {
+                match step {
+                    1 => ui.windows_discovery = true,
+                    2 => {
+                        ui.pin_until =
+                            Some(std::time::Instant::now() + std::time::Duration::from_secs(180))
+                    }
+                    3 => ui.pin = "123456".into(),
+                    _ => {}
+                }
+                let v = ui.render(&mut Canvas::new(w, h, 1.), &lang);
+                for (id, enabled) in [
+                    (Action::Minimize, true),
+                    (Action::Cancel, true),
+                    (Action::WifiSettings, step < 2),
+                    (Action::WindowsDiscovery, step == 0),
+                    (Action::Pin, false),
+                ] {
+                    assert_eq!(ui.can_activate(id), enabled);
+                    let target = v.targets.iter().find(|(_, action)| *action == id);
+                    assert_eq!(target.is_some(), enabled);
+                    if let Some((Box2(x, y, bw, bh), _)) = target {
+                        assert!(*x >= 0. && *y >= 62. && x + bw <= w as f32 && y + bh <= h as f32);
+                        assert_eq!(v.hit(x + bw / 2., y + bh / 2.), Some(id));
+                    }
+                }
+            }
+            ui.mode = Mode::Live;
+            ui.fullscreen = true;
+            ui.pinned = true;
+            let v = ui.render(&mut Canvas::new(w, h, 1.), &lang);
+            for id in [Action::Minimize, Action::Fullscreen] {
+                let Box2(x, y, bw, bh) = v.targets.iter().find(|(_, a)| *a == id).unwrap().0;
+                assert_eq!(v.hit(x + bw / 2., y + bh / 2.), Some(id));
+            }
+            assert!(!v.targets.iter().any(|(_, a)| *a == Action::Pin));
+        }
+    }
+
+    #[test]
     fn pairing_actions_follow_the_phone_handshake_in_a_small_window() {
         let mut ui = demo();
         ui.devices[0].transports.clear();

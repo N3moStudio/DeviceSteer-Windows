@@ -219,7 +219,7 @@ pub fn run() {
             "pair-wait" => {
                 ui.mode = Mode::Pair;
                 ui.devices.clear();
-                ui.detail = "PC announced · Waiting for iPhone".into();
+                ui.detail = "Waiting for iPhone".into();
                 (365, 595)
             }
             "pair" => {

@@ -18,7 +18,8 @@ pub(super) fn original() -> Option<WINDOWPLACEMENT> {
 }
 
 fn popup_style(style: i32) -> i32 {
-    ((style as u32 & !(WS_OVERLAPPEDWINDOW | WS_MAXIMIZE | WS_MINIMIZE).0) | WS_POPUP.0) as i32
+    ((style as u32 & !(WS_OVERLAPPEDWINDOW | WS_MAXIMIZE | WS_MINIMIZE).0)
+        | (WS_POPUP | WS_SYSMENU | WS_MINIMIZEBOX).0) as i32
 }
 
 fn place_monitor(hwnd: HWND, r: RECT) -> bool {
@@ -58,7 +59,7 @@ pub fn enter_fullscreen(hwnd: HWND) -> bool {
         }
         let style = GetWindowLongW(hwnd, GWL_STYLE);
         PREVIOUS.set(Some(Previous { normal, style }));
-        // Leave the z-order and any explicit always-on-top preference alone.
+        // App suspends the saved pin after the style transition succeeds.
         if SetWindowLongW(hwnd, GWL_STYLE, popup_style(style)) == 0
             || !place_monitor(hwnd, display.rcMonitor)
         {
@@ -147,9 +148,12 @@ mod tests {
         let flags = WS_VISIBLE | WS_CLIPCHILDREN;
         assert_eq!(
             popup_style((WS_OVERLAPPEDWINDOW | WS_MAXIMIZE | flags).0 as i32) as u32,
-            (WS_POPUP | flags).0
+            (WS_POPUP | WS_SYSMENU | WS_MINIMIZEBOX | flags).0
         );
-        assert_eq!(popup_style(WS_OVERLAPPEDWINDOW.0 as i32) as u32, WS_POPUP.0);
+        assert_eq!(
+            popup_style(WS_OVERLAPPEDWINDOW.0 as i32) as u32,
+            (WS_POPUP | WS_SYSMENU | WS_MINIMIZEBOX).0
+        );
     }
 
     #[test]

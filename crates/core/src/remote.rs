@@ -541,6 +541,10 @@ async fn connect_any(addrs: &[SocketAddr]) -> Result<(TcpStream, SocketAddr), Di
 /// How pairing is going, for the person doing it.
 #[derive(Debug, Clone)]
 pub enum PairEvent {
+    #[cfg(windows)]
+    WindowsDiscovery(bool),
+    #[cfg(windows)]
+    WindowsUnavailable,
     NoAnnouncement,
     Connected,
     /// This computer is offered on the network; the user picks it on the device.
@@ -557,6 +561,16 @@ pub enum PairEvent {
 /// accepts connections from the network. On Windows that makes the firewall ask, once per
 /// executable, whether to allow it; a per-user install can't add the rule beforehand (PITFALLS #68).
 pub async fn pair(wait: Duration, events: impl Fn(PairEvent) + Send) -> Result<String> {
+    pair_with_retry(wait, events, std::future::pending()).await
+}
+
+/// A retry is only honored while waiting for the first incoming connection.
+/// Index zero asks the Windows DNS Client to choose eligible interfaces.
+pub async fn pair_with_retry(
+    wait: Duration,
+    events: impl Fn(PairEvent) + Send,
+    retry: impl Future<Output = u32> + Send,
+) -> Result<String> {
     // One listener per family on the same port: `::` takes IPv4 too on macOS, but is IPv6-only
     // on Windows, where IPv4 connections were refused (PITFALLS #59).
     let v4 = tokio::net::TcpListener::bind((std::net::Ipv4Addr::UNSPECIFIED, 0))
@@ -595,7 +609,7 @@ pub async fn pair(wait: Duration, events: impl Fn(PairEvent) + Send) -> Result<S
     let service = mdns_sd::ServiceInfo::new(PAIRABLE_HOST_SERVICE_TYPE, &sid, &host, "", port, &props[..])
         .context(Diagnostic::PairingUnavailable)?
         .enable_addr_auto();
-    offer::serve(service, accept, wait, &events, async |(stream, _)| {
+    offer::serve(service, accept, wait, &events, retry, async |(stream, _)| {
         events(PairEvent::Connected);
         let mut host = PairableHost::new(RpPairingSocket::new_device(stream), info);
         let mut issued = false;

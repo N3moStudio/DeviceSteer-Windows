@@ -78,14 +78,16 @@ impl State {
                 button(
                     Action::Stop,
                     "stop",
-                    if ui.mode == Mode::Starting {
+                    if ui.mode == Mode::Pair {
+                        "Cancel pairing"
+                    } else if ui.mode == Mode::Starting {
                         "Cancel connection"
                     } else if ui.recording {
                         "Finish recording and stop viewing"
                     } else {
                         "Stop viewing"
                     },
-                    live || ui.mode == Mode::Starting,
+                    live || matches!(ui.mode, Mode::Starting | Mode::Pair),
                 ),
             ],
         }
@@ -325,6 +327,11 @@ mod tests {
         assert_eq!(s.action(FIRST_ID - 1), None);
         assert_eq!(s.action(FIRST_ID + COUNT as u32), None);
         assert_eq!(s.action(FIRST_ID + 4), None);
+        a.ui.mode = Mode::Pair;
+        let s = State::read(&a);
+        assert_eq!(s.action(FIRST_ID + 4), Some(Action::Stop));
+        assert_eq!(s.buttons[4].label, "Cancel pairing");
+        assert_eq!(s.action(FIRST_ID + 2), None);
         a.ui.mode = Mode::Starting;
         let s = State::read(&a);
         assert_eq!(s.action(FIRST_ID + 4), Some(Action::Stop));

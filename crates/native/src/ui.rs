@@ -12,6 +12,8 @@ pub enum Action {
     ManagePairings,
     OnReturn,
     WifiSettings,
+    WindowsDiscovery,
+    Minimize,
     AudioOnly,
     Fullscreen,
     FitWindow,
@@ -235,6 +237,7 @@ pub struct Ui {
     pub detail: String,
     pub pin: String,
     pub pin_until: Option<std::time::Instant>,
+    pub windows_discovery: bool,
     pub return_to: Option<String>,
     pub reply_ms: Option<u16>,
     pub aspect: f32,
@@ -444,7 +447,14 @@ impl Ui {
             View | OnReturn if self.recovery_offer.is_some() => false,
             ManagePairings | Pair => self.idle(),
             OnReturn => self.mode == Mode::Idle && self.can_wait(),
-            WifiSettings => self.mode == Mode::Pair && self.pin.is_empty(),
+            WifiSettings | WindowsDiscovery => {
+                self.mode == Mode::Pair
+                    && self.pin.is_empty()
+                    && self.pin_until.is_none()
+                    && (action == WifiSettings || !self.windows_discovery)
+            }
+            Minimize => self.mode == Mode::Pair || self.fullscreen,
+            Pin => self.mode != Mode::Pair && !self.fullscreen,
             Fullscreen | FitWindow => self.live() && !self.floating,
             Shot | Share | KeyTarget => access,
             Home | Back | Switcher | Controls | Alerts | Up | Down | Keyboard => {
@@ -900,6 +910,7 @@ impl Ui {
                 "Pause input"
             }),
             Some(Action::FitWindow) => Some("Fit window"),
+            Some(Action::Minimize) => Some("Minimize"),
             Some(Action::Fullscreen) => Some(if self.fullscreen {
                 "Exit full screen"
             } else {
@@ -1081,7 +1092,11 @@ impl Ui {
             for (i, (id, icon)) in [
                 (Action::FitWindow, "fit"),
                 (Action::Fullscreen, "expand"),
-                (Action::Pin, "pin"),
+                if self.fullscreen {
+                    (Action::Minimize, "minimize")
+                } else {
+                    (Action::Pin, "pin")
+                },
                 (Action::Shot, "camera"),
                 (
                     Action::Record(!self.recording),
@@ -1543,23 +1558,69 @@ impl Ui {
                 } else {
                     &self.detail
                 };
-                c.center(cx, y + 88., status, 13., MINT, true);
-                c.wrap(Box2(cx,y+126.,max,79.),"On your unlocked iPhone, open Settings → Privacy & Security → Developer Mode. Under Other Devices, select DeviceSteer and tap Pair.",14.,WHITE);
                 let bw = max.min(396.);
-                c.rect(Box2(cx - bw / 2., y + 218., bw, 122.), 13., SIDE);
-                c.center(cx, y + 239., "DeviceSteer missing?", 14., WHITE, true);
-                c.wrap(Box2(cx,y+264.,bw-24.,64.),"Use the same home Wi-Fi. School and guest networks can block discovery. Check Windows Firewall access for DeviceSteer on private networks.",12.5,DIM);
+                c.center(cx, y + 88., status, 13., MINT, true);
+                let connected = self.pin_until.is_some();
+                let instruction = if connected {
+                    "Follow the prompt on your iPhone. Enter your passcode on the phone only."
+                } else {
+                    "On your iPhone, open Settings → Privacy & Security → Developer Mode. Under Other Devices, tap DeviceSteer, then Pair."
+                };
+                c.wrap(Box2(cx, y + 112., max, 86.), instruction, 14., WHITE);
+                let left = cx - bw / 2.;
+                if !connected {
+                    c.rect(Box2(left, y + 204., bw, 137.), 13., SIDE);
+                    c.center(
+                        cx,
+                        y + 226.,
+                        if self.windows_discovery {
+                            "Still missing?"
+                        } else {
+                            "DeviceSteer missing?"
+                        },
+                        14.,
+                        WHITE,
+                        true,
+                    );
+                    if self.windows_discovery {
+                        c.wrap(Box2(cx,y+244.,bw-24.,86.),"Reopen Developer Mode. Check that Windows Firewall allows DeviceSteer on your trusted private network. Guest networks may block discovery.",12.5,DIM);
+                    } else {
+                        c.wrap(Box2(cx,y+244.,bw-24.,44.),"Check that both devices use the same home Wi-Fi. Then try the Windows discovery service.",12.5,DIM);
+                        view.button(
+                            c,
+                            Box2(left + 12., y + 290., bw - 24., 39.),
+                            Action::WindowsDiscovery,
+                            "Try Windows discovery",
+                            "refresh",
+                            true,
+                        );
+                    }
+                } else {
+                    c.wrap(Box2(cx,y+223.,bw-24.,80.),"Waiting for the iPhone to request a code. You can switch apps or minimize this window.",14.,DIM);
+                }
+                let row = if connected { 2. } else { 3. };
+                let tile = (bw - (row - 1.) * 7.) / row;
+                if !connected {
+                    view.button(
+                        c,
+                        Box2(left, y + 359., tile, 42.),
+                        Action::WifiSettings,
+                        "Wi-Fi settings",
+                        "",
+                        false,
+                    );
+                }
                 view.button(
                     c,
-                    Box2(cx - 150., y + 363., 194., 42.),
-                    Action::WifiSettings,
-                    "Wi-Fi settings",
-                    "wifi",
+                    Box2(left + bw - 2. * tile - 7., y + 359., tile, 42.),
+                    Action::Minimize,
+                    "Minimize",
+                    "",
                     false,
                 );
                 view.button(
                     c,
-                    Box2(cx + 54., y + 363., 96., 42.),
+                    Box2(left + bw - tile, y + 359., tile, 42.),
                     Action::Cancel,
                     t("common.cancel"),
                     "",
@@ -1619,7 +1680,15 @@ impl Ui {
                 );
                 view.button(
                     c,
-                    Box2(cx - 80., y + 363., 160., 42.),
+                    Box2(cx - 150., y + 363., 146., 42.),
+                    Action::Minimize,
+                    "Minimize",
+                    "",
+                    false,
+                );
+                view.button(
+                    c,
+                    Box2(cx + 4., y + 363., 146., 42.),
                     Action::Cancel,
                     t("common.cancel"),
                     "",

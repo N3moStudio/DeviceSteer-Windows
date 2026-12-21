@@ -8,6 +8,16 @@ use windows::Win32::{
 };
 
 pub(super) fn suggestion() -> Option<Ipv4Addr> {
+    adapters(|s| s.gateway())
+}
+
+// Prefer the single active 802.11 adapter over a VPN or virtual switch.
+// Zero asks Windows to select interfaces on Ethernet or ambiguous setups.
+pub(crate) fn wifi_index() -> u32 {
+    adapters(|s| s.wifi_index()).unwrap_or(0)
+}
+
+fn adapters<T>(read: impl FnOnce(Snapshot<'_>) -> Option<T>) -> Option<T> {
     let flags = GAA_FLAG_INCLUDE_GATEWAYS
         | GAA_FLAG_SKIP_ANYCAST
         | GAA_FLAG_SKIP_MULTICAST
@@ -27,7 +37,7 @@ pub(super) fn suggestion() -> Option<Ipv4Addr> {
         let status =
             unsafe { GetAdaptersAddresses(AF_INET.0.into(), flags, None, Some(head), &mut bytes) };
         if status == NO_ERROR.0 {
-            return Snapshot(&storage).gateway();
+            return read(Snapshot(&storage));
         }
         if status != ERROR_BUFFER_OVERFLOW.0 {
             return None;
@@ -64,6 +74,29 @@ impl Snapshot<'_> {
             unsafe { ip.sin_addr.S_un.S_addr }.to_ne_bytes(),
         ))
     }
+    fn wifi_index(&self) -> Option<u32> {
+        let mut next = self.0.as_ptr().cast::<IP_ADAPTER_ADDRESSES_LH>();
+        let mut wifi = None;
+        for _ in 0..512 {
+            if next.is_null() {
+                return wifi;
+            }
+            let card = unsafe { self.node(next)? };
+            if card.IfType == IF_TYPE_IEEE80211
+                && card.OperStatus == IfOperStatusUp
+                && !card.FirstUnicastAddress.is_null()
+            {
+                if wifi.is_some() {
+                    return None;
+                }
+                // The checked IP_ADAPTER_ADDRESSES_LH version includes IfIndex.
+                wifi = Some(unsafe { card.Anonymous1.Anonymous.IfIndex });
+            }
+            next = card.Next;
+        }
+        None
+    }
+
     fn gateway(&self) -> Option<Ipv4Addr> {
         let mut ptr = self.0.as_ptr().cast::<IP_ADAPTER_ADDRESSES_LH>();
         let mut locals = Vec::new();
@@ -164,6 +197,10 @@ mod tests {
         gateway: SOCKADDR_IN,
     }
     fn lookup(change: impl FnOnce(&mut Fixture)) -> Option<Ipv4Addr> {
+        fixture(change, |s| s.gateway())
+    }
+
+    fn fixture<T>(change: impl FnOnce(&mut Fixture), read: impl FnOnce(Snapshot<'_>) -> T) -> T {
         // Native records in one contiguous allocation just like the API.
         let mut f = Fixture::default();
         f.card.Anonymous1.Anonymous.Length = size_of::<IP_ADAPTER_ADDRESSES_LH>() as u32;
@@ -185,11 +222,53 @@ mod tests {
         f.route.Address.iSockaddrLength = size_of::<SOCKADDR_IN>() as i32;
         change(&mut f);
         // The first record enforces 8-byte alignment. Padding may be uninitialized.
-        Snapshot(unsafe {
+        read(Snapshot(unsafe {
             std::slice::from_raw_parts((&raw const f).cast(), size_of::<Fixture>() / 8)
-        })
-        .gateway()
+        }))
     }
+
+    #[test]
+    fn windows_discovery_prefers_the_only_active_wifi_adapter() {
+        let setup = |f: &mut Fixture| {
+            f.card.Anonymous1.Anonymous.IfIndex = 7;
+            f.other = f.card;
+            f.other.Anonymous1.Anonymous.IfIndex = 98;
+            f.other.IfType = IF_TYPE_ETHERNET_CSMACD;
+            f.card.Next = &raw mut f.other;
+        };
+        assert_eq!(fixture(setup, |s| s.wifi_index()), Some(7));
+        assert_eq!(
+            fixture(
+                |f| {
+                    setup(f);
+                    f.other.IfType = IF_TYPE_IEEE80211;
+                },
+                |s| s.wifi_index()
+            ),
+            None
+        );
+        assert_eq!(
+            fixture(
+                |f| {
+                    setup(f);
+                    f.card.OperStatus = Default::default();
+                },
+                |s| s.wifi_index()
+            ),
+            None
+        );
+        assert_eq!(
+            fixture(
+                |f| {
+                    setup(f);
+                    f.card.Next = &raw mut f.card;
+                },
+                |s| s.wifi_index()
+            ),
+            None
+        );
+    }
+
     #[test]
     fn accepts_one_wifi_gateway_and_rejects_ambiguous_or_inactive_paths() {
         assert_eq!(lookup(|_| {}), Some(PHONE));

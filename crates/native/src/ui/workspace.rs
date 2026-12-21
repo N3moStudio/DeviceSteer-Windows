@@ -96,7 +96,11 @@ impl Ui {
         let mut right = w - 8.;
         for (id, icon, label, span) in [
             (Tools, "settings", "", 36.),
-            (Pin, "pin", "", 36.),
+            if self.fullscreen {
+                (Minimize, "minimize", "", 36.)
+            } else {
+                (Pin, "pin", "", 36.)
+            },
             (Quick, "control-center", "", 36.),
             (
                 Fullscreen,
@@ -167,6 +171,7 @@ impl Ui {
         let hint = match self.hover {
             Some(Quick) => "Quick settings",
             Some(Tools) => "Settings",
+            Some(Minimize) => "Minimize",
             Some(Pin) if self.pinned => "Unpin window",
             Some(Pin) => "Always on top",
             Some(FitWindow) => "Fit window",

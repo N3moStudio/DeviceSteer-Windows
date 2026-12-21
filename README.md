@@ -2,7 +2,7 @@
 
 Mirror a paired iPhone in a resizable Windows window and control it with a mouse, trackpad or keyboard. The viewer is written in Rust and uses Win32. Native builds are available for Windows 11 on Arm and for Intel or AMD PCs.
 
-**Preview 25** is an independent, community-maintained adaptation of [DeviceSteer by Sunghyun Kim](https://github.com/sunghyun-k/devicesteer/tree/5faf52bcc319f999dbe7baa90d6944480d476c94). The Windows viewer, installer and release process in this repository are separate from the original project. This preview is unaffiliated with Apple and the upstream project.
+**Preview 26** is an independent, community-maintained adaptation of [DeviceSteer by Sunghyun Kim](https://github.com/sunghyun-k/devicesteer/tree/5faf52bcc319f999dbe7baa90d6944480d476c94). The Windows viewer, installer and release process in this repository are separate from the original project. This preview is unaffiliated with Apple and the upstream project.
 
 <p>
   <img src="docs/images/viewer.png" width="461" alt="Workspace with the iPhone and its controls side by side">
@@ -10,6 +10,11 @@ Mirror a paired iPhone in a resizable Windows window and control it with a mouse
 </p>
 
 *Rendered by DeviceSteer with a sample Calculator screen.*
+
+## Preview 26
+
+- **Pair over Wi-Fi** and **Full screen** temporarily release **Always on top**. Switch apps with Alt+Tab or use **Minimize**. The viewer remembers your pin choice when you return to the regular window.
+- If **DeviceSteer** is missing from **Other Devices** on the iPhone, choose **Try Windows discovery**. This asks Windows to announce the same pairing session, using the active Wi-Fi adapter when possible. You can minimize the window while you wait.
 
 ## Preview 25
 
@@ -100,7 +105,7 @@ Click **Settings → Quick → Customize** to choose your five toolbar favorites
   <img src="docs/images/search.png" width="355" alt="Searching for audio settings">
 </p>
 
-See [the guide](crates/native/README.md#whats-new-in-preview-25) for the controls, supported file types and connection limits. The [verification notes](docs/VERIFICATION.md) separate automated checks from physical hardware testing.
+See [the guide](crates/native/README.md#whats-new-in-preview-26) for the controls, supported file types and connection limits. The [verification notes](docs/VERIFICATION.md) separate automated checks from physical hardware testing.
 
 ## Quick settings and privacy
 

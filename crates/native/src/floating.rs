@@ -30,6 +30,9 @@ thread_local! {
     static CORNERS: Cell<u8> = const { Cell::new(1) };
     static FLOAT: Cell<Option<Floating>> = const { Cell::new(None) };
     static COMPACT: Cell<Option<RECT>> = const { Cell::new(None) };
+    // Keep the requested pin separate from the actual z-order while
+    // pairing, covering a display, or returning from a background window.
+    static SUSPENDED_PIN: Cell<Option<bool>> = const { Cell::new(None) };
     static MAXIMIZED: Cell<bool> = const { Cell::new(false) };
 }
 
@@ -153,11 +156,36 @@ fn dpi_scale(hwnd: HWND) -> f32 {
 }
 
 pub fn pinned(hwnd: HWND) -> bool {
+    SUSPENDED_PIN.get().unwrap_or_else(|| topmost(hwnd))
+}
+
+fn topmost(hwnd: HWND) -> bool {
     unsafe { GetWindowLongW(hwnd, GWL_EXSTYLE) as u32 & WS_EX_TOPMOST.0 != 0 }
 }
 
 pub fn set_pinned(hwnd: HWND, on: bool) {
-    if on == pinned(hwnd) {
+    if SUSPENDED_PIN.get().is_some() {
+        SUSPENDED_PIN.set(Some(on));
+        return;
+    }
+    apply_topmost(hwnd, on);
+}
+
+// A pairing completion or disconnect must never raise the window over
+// another app. Restore an explicit pin only on a foreground normal view.
+pub fn sync_pin(hwnd: HWND, restricted: bool, foreground: bool) {
+    if restricted {
+        if SUSPENDED_PIN.get().is_none() {
+            SUSPENDED_PIN.set(Some(topmost(hwnd)));
+        }
+        apply_topmost(hwnd, false);
+    } else if foreground && let Some(on) = SUSPENDED_PIN.take() {
+        apply_topmost(hwnd, on);
+    }
+}
+
+fn apply_topmost(hwnd: HWND, on: bool) {
+    if on == topmost(hwnd) {
         return;
     }
     unsafe {

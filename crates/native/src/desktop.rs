@@ -7,6 +7,7 @@ mod connect17;
 mod customize;
 mod experience;
 mod hotspot;
+pub(crate) use hotspot::wifi_index;
 mod profiles;
 mod recovery;
 mod soundcheck;
@@ -59,6 +60,9 @@ fn track_leave(hwnd: HWND) {
     };
     let _ = unsafe { TrackMouseEvent(&mut request) };
 }
+// Run ShowWindow outside the App borrow so WM_SIZE can update the
+// viewer and release capture synchronously.
+const MINIMIZE_VIEWER: u32 = WM_APP + 92;
 const EDGE_TIMER: usize = 1;
 const WAKE: u32 = WM_APP + 28;
 const KEYS_MENU: u32 = WM_APP + 36;
@@ -130,6 +134,7 @@ struct App {
     display: Option<Display>,
     generation: usize,
     wake_watch: Option<tokio::sync::oneshot::Sender<()>>,
+    windows_discovery: Option<tokio::sync::oneshot::Sender<()>>,
     animation: Option<Instant>,
     sprite: Option<Canvas>,
     tx: mpsc::Sender<(usize, Option<usize>, Event)>,
@@ -213,6 +218,7 @@ impl App {
             display: None,
             generation: 0,
             wake_watch: None,
+            windows_discovery: None,
             animation: None,
             sprite: None,
             tx,
@@ -307,6 +313,9 @@ impl App {
         }
     }
     fn toggle_pin(&mut self) {
+        if self.ui.mode == Mode::Pair || self.fullscreen() {
+            return;
+        }
         floating::set_pinned(self.hwnd, !floating::pinned(self.hwnd));
         self.ui.pinned = floating::pinned(self.hwnd);
         if !self.ui.floating {
@@ -392,6 +401,7 @@ impl App {
     fn size_changed(&mut self, minimized: bool) {
         if self.minimized != minimized {
             self.minimized = minimized;
+            self.sync_window_pin();
             self.sync_status();
             if minimized {
                 self.cancel_startup();
@@ -761,15 +771,20 @@ impl App {
         self.ui.mode = match job {
             Job::List | Job::Direct(_) => Mode::List,
             Job::Watch(..) => Mode::Starting,
-            Job::Pair => Mode::Pair,
+            Job::Pair(_) => {
+                self.ui.windows_discovery = false;
+                Mode::Pair
+            }
             Job::Setup(..) => Mode::Setup,
         };
+        self.sync_window_pin();
         self.worker = Some(Worker::start(job, self.notify()));
         panel::refresh();
         self.sync_animation();
         self.redraw();
     }
     fn stop(&mut self) {
+        self.windows_discovery.take();
         self.cancel_startup();
         self.session_closed();
         self.exit_fullscreen();
@@ -1096,7 +1111,14 @@ impl App {
                     self.ui.devices = vec![*d];
                     self.apply_phone_profile();
                 }
-                Event::PairDeadline(end) => self.ui.pin_until = Some(end),
+                Event::DiscoveryStatus(status) => {
+                    self.ui.windows_discovery = true;
+                    self.ui.detail = status.into();
+                }
+                Event::PairDeadline(end) => {
+                    self.windows_discovery.take();
+                    self.ui.pin_until = Some(end);
+                }
                 Event::Cached(mut list, selected) => {
                     if selected.is_some() {
                         self.clear_code();
@@ -1320,6 +1342,7 @@ impl App {
                         Mode::Idle
                     };
                     self.ui.hover = None;
+                    self.sync_window_pin();
                     if self.launch_previous() {
                         continue;
                     }
@@ -1599,7 +1622,22 @@ impl App {
             ManagePairings => unsafe {
                 let _ = PostMessageW(Some(self.hwnd), SETTINGS, WPARAM(5), LPARAM(0));
             },
-            Pair => self.begin(Job::Pair),
+            Pair if self.worker.is_none() && !self.exiting => {
+                let (tx, rx) = tokio::sync::oneshot::channel();
+                self.windows_discovery = Some(tx);
+                self.begin(Job::Pair(rx));
+            }
+            WindowsDiscovery => {
+                if let Some(request) = self.windows_discovery.take()
+                    && request.send(()).is_ok()
+                {
+                    self.ui.windows_discovery = true;
+                    self.ui.detail = "Starting Windows discovery…".into();
+                }
+            }
+            Minimize => unsafe {
+                let _ = PostMessageW(Some(self.hwnd), MINIMIZE_VIEWER, WPARAM(0), LPARAM(0));
+            },
             Refresh => self.begin(Job::List),
             View if self.ui.idle() => {
                 if let Some(d) = self.ui.device() {
@@ -2314,6 +2352,10 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> 
                 tools::show_section(hwnd, wp.0);
                 return LRESULT(0);
             }
+            MINIMIZE_VIEWER => {
+                let _ = ShowWindow(hwnd, SW_MINIMIZE);
+                return LRESULT(0);
+            }
             WM_DESTROY => {
                 PostQuitMessage(0);
                 return LRESULT(0);
@@ -2435,6 +2477,7 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> 
                 }
                 WM_ACTIVATEAPP | APP_FOCUS if wp.0 != 0 => {
                     a.inactive = false;
+                    a.sync_window_pin();
                     a.sync_animation();
                     a.sync_usb_change();
                     a.update_limit();
@@ -2480,6 +2523,7 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> 
                 }
                 WM_ACTIVATEAPP | APP_FOCUS if wp.0 == 0 => {
                     a.inactive = true;
+                    a.sync_window_pin();
                     a.cancel_startup();
                     a.wake_watch.take();
                     a.sync_animation();
@@ -2644,7 +2688,7 @@ pub fn run() -> Result<()> {
         let hwnd = CreateWindowExW(
             WINDOW_EX_STYLE::default(),
             class,
-            w!("DeviceSteer · Preview 25"),
+            w!("DeviceSteer · Preview 26"),
             WS_OVERLAPPEDWINDOW,
             CW_USEDEFAULT,
             CW_USEDEFAULT,

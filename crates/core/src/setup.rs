@@ -611,6 +611,8 @@ pub const WIFI_PAIR_STEPS: &str = "On the device (iOS 27 or later, on the same n
     Settings > Privacy & Security > Developer Mode, then under Other Devices tap Pair with \"DeviceSteer\" and tap Pair. \
     It asks for its own passcode first; after that it asks for a 6-digit code, which this computer shows";
 
+#[cfg(windows)]
+pub use crate::remote::pair_with_retry as pair_wifi_with_retry;
 pub use crate::remote::{PairEvent, WifiRemoval, pair as pair_wifi_events};
 
 /// Forgets this computer's Wi-Fi pairing with `udid`. True when there was one. The device keeps
@@ -636,6 +638,10 @@ pub async fn pair_wifi_for_viewer(wait: Duration, progress: ProgressFn) -> Resul
     let s = SetupStep::Trust;
     let p = progress.clone();
     let udid = crate::remote::pair(wait, move |e| match e {
+        #[cfg(windows)]
+        PairEvent::WindowsDiscovery(_) => report(&p, s, true, WIFI_PAIR_STEPS),
+        #[cfg(windows)]
+        PairEvent::WindowsUnavailable => report(&p, s, true, "Windows discovery unavailable. Retrying local discovery."),
         PairEvent::NoAnnouncement => report(&p, s, true, "No local announcement yet. Check this PC’s Wi-Fi connection."),
         PairEvent::Connected => report(&p, s, true, "A device connected. Follow the prompts on your iPhone."),
         PairEvent::Advertising => report(&p, s, true, WIFI_PAIR_STEPS),

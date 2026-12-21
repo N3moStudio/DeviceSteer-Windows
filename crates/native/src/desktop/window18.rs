@@ -194,8 +194,17 @@ impl App {
         self.ui.fullscreen
     }
 
+    pub(super) fn sync_window_pin(&self) {
+        let foreground = !self.inactive && !self.minimized && !self.exiting;
+        let restricted = self.ui.mode == Mode::Pair
+            || self.fullscreen()
+            || (!foreground && unsafe { IsZoomed(self.hwnd).as_bool() });
+        floating::sync_pin(self.hwnd, restricted, foreground);
+    }
+
     fn refresh_fullscreen(&mut self, on: bool) {
         self.ui.fullscreen = on;
+        self.sync_window_pin();
         self.window18.previous = None;
         self.view = View::default();
         self.ui.hover = None;
@@ -468,6 +477,87 @@ mod tests {
             app.mailbox = None;
             app.sync_occlusion();
             assert!(!app.window18.timer.get());
+            DestroyWindow(hwnd).unwrap();
+        }
+    }
+
+    #[test]
+    fn pairing_survives_minimize_and_cannot_retry_after_the_phone_connects() {
+        let mut a = App::new(
+            HWND_MESSAGE,
+            Preferences::read(&serde_json::Value::Null),
+            1.,
+        );
+        a.ui.mode = Mode::Pair;
+        a.prefs.stop_minimized = true;
+        a.worker = Some(Worker::inert());
+        let (tx, mut rx) = tokio::sync::oneshot::channel();
+        a.windows_discovery = Some(tx);
+        a.size_changed(true);
+        assert!(a.ui.mode == Mode::Pair && a.worker.is_some());
+        a.size_changed(false);
+        a.activate(Action::WindowsDiscovery);
+        assert!(rx.try_recv().is_ok());
+        assert!(!a.ui.can_activate(Action::WindowsDiscovery));
+        a.ui.windows_discovery = false;
+        a.tx.send((
+            a.generation,
+            None,
+            Event::PairDeadline(Instant::now() + Duration::from_secs(180)),
+        ))
+        .unwrap();
+        a.events();
+        assert!(!a.ui.can_activate(Action::WindowsDiscovery));
+        a.key(27, true, false);
+        assert!(a.ui.mode == Mode::Closing);
+        a.tx.send((a.generation, None, Event::Done)).unwrap();
+        a.events();
+        assert!(a.ui.idle());
+    }
+
+    // Exercise real Win32 z-order without showing the test window or
+    // taking foreground focus. Wine's headless driver lacks top-level windows.
+    #[cfg(target_env = "msvc")]
+    #[test]
+    fn pairing_and_fullscreen_suspend_a_saved_pin_until_foreground() {
+        unsafe {
+            let hwnd = CreateWindowExW(
+                WINDOW_EX_STYLE::default(),
+                w!("STATIC"),
+                None,
+                WS_OVERLAPPEDWINDOW,
+                0,
+                0,
+                420,
+                660,
+                None,
+                None,
+                None,
+                None,
+            )
+            .unwrap();
+            let mut a = App::new(hwnd, Preferences::read(&serde_json::Value::Null), 1.);
+            let topmost = || GetWindowLongW(hwnd, GWL_EXSTYLE) as u32 & WS_EX_TOPMOST.0 != 0;
+            floating::set_pinned(hwnd, true);
+            assert!(topmost());
+            a.ui.mode = Mode::Pair;
+            a.sync_window_pin();
+            assert!(!topmost());
+            assert_eq!(floating::save(hwnd)["alwaysOnTop"], true);
+            a.inactive = true;
+            a.ui.mode = Mode::Idle;
+            a.sync_window_pin();
+            assert!(!topmost());
+            a.inactive = false;
+            a.sync_window_pin();
+            assert!(topmost());
+            a.ui.mode = Mode::Live;
+            a.ui.fullscreen = true;
+            a.sync_window_pin();
+            assert!(!topmost());
+            a.ui.fullscreen = false;
+            a.sync_window_pin();
+            assert!(topmost());
             DestroyWindow(hwnd).unwrap();
         }
     }

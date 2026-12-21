@@ -60,8 +60,77 @@ pub(super) async fn serve<T, R>(
     accept: impl Future<Output = std::io::Result<T>>,
     timeout: Duration,
     events: &(impl Fn(PairEvent) + Send),
+    retry: impl Future<Output = u32> + Send,
     finish: impl AsyncFnOnce(T) -> Result<R>,
 ) -> Result<R> {
+    #[cfg(not(windows))]
+    {
+        drop(retry);
+        start(service)?.run(accept, timeout, events, finish).await
+    }
+    #[cfg(windows)]
+    {
+        let mut accept = std::pin::pin!(accept);
+        let interface = match start(service.clone()) {
+            Ok(offer) => {
+                let selected = select_retry(offer.wait(&mut accept, timeout, events), retry).await;
+                match selected {
+                    Ok(stream) => {
+                        let result = finish(stream?).await;
+                        drop(offer);
+                        return result;
+                    }
+                    Err(index) => index,
+                }
+            }
+            // A socket conflict on UDP 5353 need not prevent the OS
+            // publisher from working. The original TCP socket is still open.
+            Err(_) => 0,
+        };
+        let registered = tokio::time::timeout(
+            Duration::from_secs(6),
+            crate::dnssd::publish::start(&service, interface),
+        )
+        .await;
+        if let Ok(Some(publication)) = registered {
+            events(PairEvent::WindowsDiscovery(interface != 0));
+            let stream = tokio::time::timeout(timeout, &mut accept)
+                .await
+                .context(Diagnostic::PairingNoReply)?
+                .context(Diagnostic::PairingUnavailable)?;
+            let result = finish(stream).await;
+            drop(publication);
+            return result;
+        }
+        events(PairEvent::WindowsUnavailable);
+        // A Windows build may reject a nonstandard DNS-SD service type.
+        // Retry via the original publisher on Wi-Fi alone when identified.
+        let mut service = service;
+        if interface != 0 {
+            service.set_interfaces(vec![
+                mdns_sd::IfKind::IndexV4(interface),
+                mdns_sd::IfKind::IndexV6(interface),
+            ]);
+        }
+        start(service)?.run(accept, timeout, events, finish).await
+    }
+}
+
+// Prefer an already arriving iPhone over a simultaneous retry click.
+// Once the phone is connected, nobody polls the retry channel again.
+#[cfg(any(windows, test))]
+async fn select_retry<T>(
+    waiting: impl Future<Output = T>,
+    retry: impl Future<Output = u32>,
+) -> Result<T, u32> {
+    tokio::select! {
+        biased;
+        result = waiting => Ok(result),
+        index = retry => Err(index),
+    }
+}
+
+fn start(service: ServiceInfo) -> Result<Offer> {
     let unavailable = Diagnostic::PairingUnavailable;
     let offer = Offer {
         daemon: ServiceDaemon::new().context(unavailable)?,
@@ -74,7 +143,7 @@ pub(super) async fn serve<T, R>(
             mdns_sd::IfKind::LoopbackV6,
         ])
         .context(unavailable)?;
-    offer.run(accept, timeout, events, finish).await
+    Ok(offer)
 }
 
 impl Offer {
@@ -106,7 +175,7 @@ impl Offer {
         let mut state = Status::default();
         let deadline = tokio::time::sleep(timeout);
         let check = tokio::time::sleep(Duration::from_secs(6));
-        let retry = tokio::time::sleep(Duration::from_secs(25));
+        let retry = tokio::time::sleep(Duration::from_secs(8));
         tokio::pin!(accept, deadline, check, retry);
         loop {
             tokio::select! {
@@ -132,6 +201,14 @@ impl Offer {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[tokio::test]
+    async fn waiting_can_switch_publishers_but_a_phone_already_connecting_wins() {
+        use std::future::{pending, ready};
+        assert_eq!(select_retry(ready(42), ready(9)).await, Ok(42));
+        assert_eq!(select_retry(pending::<i32>(), ready(9)).await, Err(9));
+        assert_eq!(select_retry(ready(42), pending()).await, Ok(42));
+    }
+
     #[test]
     fn late_announcement_recovers_without_repeated_notices() {
         let mut status = Status::default();

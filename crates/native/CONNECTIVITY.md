@@ -20,7 +20,7 @@ Enable **Settings → Quick → Workspace → Save connection history** to keep 
 
 If the PC shows a six-digit code, the phone has already reached DeviceSteer. Dismiss the message on the iPhone and click **Cancel** on the PC if the code is still visible. Leave your saved pairings and network settings alone.
 
-1. Close older copies of DeviceSteer and open Preview 25. Keep both devices on the same trusted Wi-Fi.
+1. Close older copies of DeviceSteer and open Preview 26. Keep both devices on the same trusted Wi-Fi.
 2. Choose **Pair over Wi-Fi** on the PC, or **Try Again** on the pairing error screen. On the iPhone, open **Settings → Privacy & Security → Developer Mode → Other Devices**, select **DeviceSteer** and tap **Pair**.
 3. Enter your iPhone passcode only on the iPhone. Wait for the separate pairing prompt there, then enter the new six digits shown on the PC. A previous code will no longer work.
 4. If interrupted again, note the Windows error title or whether the PC still displays the code. Keep both codes private. Once pairing succeeds, use **Reconnect** for later sessions.
@@ -29,8 +29,8 @@ If the PC shows a six-digit code, the phone has already reached DeviceSteer. Dis
 
 1. Join the same trusted, non-guest home Wi-Fi and unlock the iPhone. On the laptop, choose **Pair over Wi-Fi** and leave that screen open.
 2. On the iPhone go to **Settings → Privacy & Security → Developer Mode → Other Devices**. Select **DeviceSteer** and tap **Pair**. Follow the iPhone prompts. Enter your phone passcode only on the iPhone. DeviceSteer shows a separate six-digit code when the iPhone asks for it. Keep both private.
-3. **PC announced** means the PC sent a local discovery announcement. Delivery to the phone is still unconfirmed. **Device connected** means a device reached the computer. If that never happens, check that both devices can communicate locally. School, guest and managed Wi-Fi may isolate devices or filter multicast discovery. Use a trusted home network or a USB data cable where allowed.
-4. If you see **No announcement yet**, check Windows Wi-Fi settings. On your own trusted home network, verify the Windows network profile and that Windows Security allows the installed DeviceSteer app on Private networks. Open **Windows Security → Firewall & network protection → Allow an app through firewall**. Leave the firewall enabled. Keep school and public networks classified as public. If you switch networks, cancel and start pairing again.
+3. If the PC says **Waiting for iPhone** and DeviceSteer is missing, choose **Try Windows discovery**. Leave the PC pairing window open or minimized. On the iPhone, go back one page and reopen **Developer Mode**. Leave its switch on. **Windows discovery** means Windows accepted the announcement. **Windows unavailable · Local retry** means DeviceSteer is trying its own announcement again. Neither status confirms that the iPhone received it.
+4. If the phone still cannot see the PC, check **Windows Security → Firewall & network protection → Allow an app through firewall**. On a trusted home network with a Private profile, check the Private rule for the installed `%LOCALAPPDATA%\Programs\DeviceSteer\devicesteer-native.exe`. Keep the firewall enabled. Guest, school and isolated networks can block communication even with the same Wi-Fi name. If you change networks, cancel and start pairing again.
 5. **Reconnect** uses an existing trust relationship. It cannot replace a record removed from the iPhone. A timeout by itself is not a reason to erase pairings or reset network settings. USB trust and Windows Bluetooth pairing are separate.
 
 ## Test the connection

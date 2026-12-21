@@ -7,6 +7,8 @@
 //! built-in firewall rule; `DnsServiceBrowse` and `DnsServiceResolve` (Windows 10 1809 and later)
 //! ask it on our behalf.
 
+pub(crate) mod publish;
+
 use std::{
     collections::{HashMap, HashSet},
     ffi::c_void,

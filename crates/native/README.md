@@ -1,26 +1,31 @@
-# DeviceSteer Native · Preview 25 · Windows 11 ARM64 and x64
+# DeviceSteer Native · Preview 26 · Windows 11 ARM64 and x64
 
 ## Install or update
 
 Close all copies of DeviceSteer. Choose one package. The viewer can reuse your existing DeviceSteer Wi-Fi pairing on the same Windows account.
 
-- **ARM64 setup for Windows on Arm** — Run `DeviceSteer-Preview25-Setup-ARM64.exe`, then open DeviceSteer from Start.
-- **x64 setup for Intel and AMD** — Run `DeviceSteer-Preview25-Setup-x64.exe`.
+- **ARM64 setup for Windows on Arm** — Run `DeviceSteer-Preview26-Setup-ARM64.exe`, then open DeviceSteer from Start.
+- **x64 setup for Intel and AMD** — Run `DeviceSteer-Preview26-Setup-x64.exe`.
 
   Both installers update the app for your Windows account in
   `%LOCALAPPDATA%\Programs\DeviceSteer`. For future updates, close the app and run the new Setup.
-- **Portable ZIP** — Use Extract All on `DeviceSteer-Preview25-ARM64.zip` in a new folder on ARM64.
-  Use `DeviceSteer-Preview25-x64.zip` on an Intel or AMD PC.
+- **Portable ZIP** — Use Extract All on `DeviceSteer-Preview26-ARM64.zip` in a new folder on ARM64.
+  Use `DeviceSteer-Preview26-x64.zip` on an Intel or AMD PC.
   Run `devicesteer-native.exe` with its matching `DeviceSteerHEVC.dll` beside it.
 
-Check that the title says Preview 25. This prototype is unsigned. Keep Windows protections enabled.
+Check that the title says Preview 26. This prototype is unsigned. Keep Windows protections enabled.
 
 **Settings → Quick → Updates** checks GitHub for a newer public release with the matching
 Windows installer. **Check for updates on startup** is off by default. The automatic prompt
 waits for the idle viewer. Choose **Get installer** and confirm the download. DeviceSteer checks the GitHub SHA-256 digest, size and installer metadata, then saves the file in `Downloads\DeviceSteer`. Close DeviceSteer and run Setup yourself. Downloads never run automatically.
 Source commits, draft releases and prereleases do not trigger notifications.
 
-## What's new in Preview 25
+## What's new in Preview 26
+
+- **Pair over Wi-Fi** and **Full screen** temporarily release **Always on top**. Switch apps with Alt+Tab or use **Minimize**. The viewer remembers your pin choice when you return to the regular window.
+- If **DeviceSteer** is missing from **Other Devices** on the iPhone, choose **Try Windows discovery**. This asks Windows to announce the same pairing session, using the active Wi-Fi adapter when possible. You can minimize the window while you wait.
+
+## Float and Study
 
 - Float and Study no longer display a separate drag handle or a menu over the phone. Pull down from the clock for Notification Center or from the battery for Control Center. Swipe up from the bottom center for Home.
 - Hold **Alt** and drag anywhere on the phone to move the window. Drag an edge or corner to resize it. Right-click either side rail for **Reset phone size** in Float.
@@ -45,7 +50,7 @@ Click the phone name in the live Workspace or open **Settings → Connection**. 
 
 If the PC shows a six-digit code, the phone has already reached DeviceSteer. Dismiss the message on the iPhone and click **Cancel** on the PC if the code is still visible. Leave your saved pairings and network settings alone.
 
-1. Close older copies of DeviceSteer and open Preview 25. Keep both devices on the same trusted Wi-Fi.
+1. Close older copies of DeviceSteer and open Preview 26. Keep both devices on the same trusted Wi-Fi.
 2. Choose **Pair over Wi-Fi** on the PC, or **Try Again** on the pairing error screen. On the iPhone, open **Settings → Privacy & Security → Developer Mode → Other Devices**, select **DeviceSteer** and tap **Pair**.
 3. Enter your iPhone passcode only on the iPhone. Wait for the separate pairing prompt there, then enter the new six digits shown on the PC. A previous code will no longer work.
 4. If interrupted again, note the Windows error title or whether the PC still displays the code. Keep both codes private. Once pairing succeeds, use **Reconnect** for later sessions.
@@ -62,8 +67,8 @@ Choose **Settings → Connection → Manage pairings** or **Manage pairings** be
 
 1. Join the same trusted, non-guest home Wi-Fi and unlock the iPhone. On the laptop, choose **Pair over Wi-Fi** and leave that screen open.
 2. On the iPhone go to **Settings → Privacy & Security → Developer Mode → Other Devices**. Select **DeviceSteer** and tap **Pair**. Follow the iPhone prompts. Enter your phone passcode only on the iPhone. DeviceSteer shows a separate six-digit code when the iPhone asks for it. Keep both private.
-3. **PC announced** means the PC sent a local discovery announcement. Delivery to the phone is still unconfirmed. **Device connected** means a device reached the computer. If that never happens, check that both devices can communicate locally. School, guest and managed Wi-Fi may isolate devices or filter multicast discovery. Use a trusted home network or a USB data cable where allowed.
-4. If you see **No announcement yet**, check Windows Wi-Fi settings. On your own trusted home network, verify the Windows network profile and that Windows Security allows the installed DeviceSteer app on Private networks. Open **Windows Security → Firewall & network protection → Allow an app through firewall**. Leave the firewall enabled. Keep school and public networks classified as public. If you switch networks, cancel and start pairing again.
+3. If the PC says **Waiting for iPhone** and DeviceSteer is missing, choose **Try Windows discovery**. Leave the PC pairing window open or minimized. On the iPhone, go back one page and reopen **Developer Mode**. Leave its switch on. **Windows discovery** means Windows accepted the announcement. **Windows unavailable · Local retry** means DeviceSteer is trying its own announcement again. Neither status confirms that the iPhone received it.
+4. If the phone still cannot see the PC, check **Windows Security → Firewall & network protection → Allow an app through firewall**. On a trusted home network with a Private profile, check the Private rule for the installed `%LOCALAPPDATA%\Programs\DeviceSteer\devicesteer-native.exe`. Keep the firewall enabled. Guest, school and isolated networks can block communication even with the same Wi-Fi name. If you change networks, cancel and start pairing again.
 5. **Reconnect** uses an existing trust relationship. It cannot replace a record removed from the iPhone. A timeout by itself is not a reason to erase pairings or reset network settings. USB trust and Windows Bluetooth pairing are separate.
 
 ## Workspace and performance
@@ -467,5 +472,5 @@ Settings are in `%LOCALAPPDATA%\local.devicesteer.viewer\preview-settings.json`.
 folder private because it also holds pairing data. Uninstalling via Windows Settings →
 Apps → Installed apps leaves settings, pairings and captures in place.
 
-See `DeviceSteer-Preview25-Source.zip` for source and build scripts and `Licenses\FFmpeg.txt`
+See `DeviceSteer-Preview26-Source.zip` for source and build scripts and `Licenses\FFmpeg.txt`
 for library licensing and rebuild instructions.

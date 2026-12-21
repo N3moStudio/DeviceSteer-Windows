@@ -54,6 +54,7 @@ impl Ui {
                 a,
                 Action::Quick
                     | Action::Tools
+                    | Action::Minimize
                     | Action::Pin
                     | Action::FitWindow
                     | Action::Fullscreen

@@ -477,6 +477,24 @@ fn hit(hwnd: HWND, lp: LPARAM) -> Option<LRESULT> {
 /// Called before the main procedure borrows App. The lParam pointers are
 /// provided by Windows for the matching message only.
 pub fn message(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> Option<LRESULT> {
+    // Float retains the Win32 resize loop and system menu. Their default
+    // non-client handlers can still paint a classic caption over the phone
+    // on activation, especially inside a custom window region. The entire
+    // window is client area, so own its frame even during nested messages.
+    if active() || fullscreen::original().is_some() {
+        match msg {
+            WM_NCPAINT => return Some(LRESULT(0)),
+            WM_NCACTIVATE => {
+                // TRUE lets Windows transfer focus away. Invalidate on the
+                // return edge only. WM_PAINT also applies the privacy cover.
+                if wp.0 != 0 && !unsafe { IsIconic(hwnd) }.as_bool() {
+                    let _ = unsafe { InvalidateRect(Some(hwnd), None, false) };
+                }
+                return Some(LRESULT(1));
+            }
+            _ => {}
+        }
+    }
     if fullscreen::original().is_some() {
         return fullscreen::message(hwnd, msg, wp, lp);
     }
@@ -572,6 +590,110 @@ pub fn message(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> Option<LRESULT> 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // Exercise a real ownerless top-level HWND without driving the user's
+    // keyboard or showing a window on the desktop. Wine's headless driver
+    // doesn't implement normal monitor placement for top-level windows.
+    #[test]
+    #[cfg_attr(not(target_env = "msvc"), ignore = "requires native Windows")]
+    fn native_float_keeps_the_entire_client_area_across_activation() {
+        use windows::{Win32::System::LibraryLoader::GetModuleHandleW, core::w};
+
+        unsafe extern "system" fn frame(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
+            message(hwnd, msg, wp, lp)
+                .unwrap_or_else(|| unsafe { DefWindowProcW(hwnd, msg, wp, lp) })
+        }
+
+        unsafe {
+            let class = w!("DeviceSteer.TestFloatFrame");
+            let instance = HINSTANCE(GetModuleHandleW(None).unwrap().0);
+            assert_ne!(
+                RegisterClassW(&WNDCLASSW {
+                    lpfnWndProc: Some(frame),
+                    hInstance: instance,
+                    lpszClassName: class,
+                    ..Default::default()
+                }),
+                0
+            );
+            let hwnd = CreateWindowExW(
+                WINDOW_EX_STYLE::default(),
+                class,
+                w!("Float test"),
+                WS_OVERLAPPEDWINDOW,
+                40,
+                40,
+                460,
+                680,
+                None,
+                None,
+                Some(instance),
+                None,
+            )
+            .unwrap();
+            toggle(hwnd, 1320. / 2868.);
+            assert!(active());
+            let initial = bounds(hwnd).unwrap();
+            for on in [0, 1, 0, 1] {
+                let send =
+                    |msg, value| SendMessageW(hwnd, msg, Some(WPARAM(value)), Some(LPARAM(0)));
+                assert_eq!(send(WM_NCACTIVATE, on), LRESULT(1));
+                assert_eq!(send(WM_NCPAINT, 1), LRESULT(0));
+                let mut client = RECT::default();
+                GetClientRect(hwnd, &mut client).unwrap();
+                assert_eq!(bounds(hwnd), Some(initial));
+                assert_eq!(client.right, initial.right - initial.left);
+                assert_eq!(client.bottom, initial.bottom - initial.top);
+                let style = GetWindowLongW(hwnd, GWL_STYLE) as u32;
+                assert_eq!(style & WS_CAPTION.0, 0);
+                assert_ne!(style & WS_MINIMIZEBOX.0, 0);
+                let ex = GetWindowLongW(hwnd, GWL_EXSTYLE) as u32;
+                assert_eq!(ex & (WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE).0, 0);
+            }
+            restore(hwnd);
+            assert!(!active());
+            assert_eq!(
+                GetWindowLongW(hwnd, GWL_STYLE) as u32 & WS_CAPTION.0,
+                WS_CAPTION.0
+            );
+            DestroyWindow(hwnd).unwrap();
+            UnregisterClassW(class, Some(instance)).unwrap();
+        }
+    }
+
+    #[test]
+    fn float_owns_its_caption_without_blocking_alt_tab_or_minimize() {
+        for msg in [WM_NCACTIVATE, WM_NCPAINT] {
+            assert_eq!(message(HWND_MESSAGE, msg, WPARAM(0), LPARAM(0)), None);
+        }
+        let previous = FLOAT.replace(Some(Floating {
+            placement: WINDOWPLACEMENT::default(),
+            style: WS_OVERLAPPEDWINDOW.0 as i32,
+            ratio: 0.46,
+            region_size: (200, 435),
+        }));
+        for flag in [0, 1, 0, 1] {
+            let event = |msg| message(HWND_MESSAGE, msg, WPARAM(flag), LPARAM(0));
+            assert_eq!(event(WM_NCACTIVATE), Some(LRESULT(1)));
+            assert_eq!(event(WM_NCPAINT), Some(LRESULT(0)));
+            assert_eq!(event(WM_ACTIVATEAPP), None);
+            assert_eq!(event(WM_SYSKEYDOWN), None);
+        }
+        assert_eq!(
+            message(
+                HWND_MESSAGE,
+                WM_SYSCOMMAND,
+                WPARAM(SC_MINIMIZE as usize),
+                LPARAM(0)
+            ),
+            None
+        );
+        FLOAT.set(previous);
+        assert_eq!(
+            message(HWND_MESSAGE, WM_NCPAINT, WPARAM(1), LPARAM(0)),
+            None
+        );
+    }
 
     #[test]
     fn floating_corners_follow_the_short_edge_across_rotation() {

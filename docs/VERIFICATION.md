@@ -1,6 +1,12 @@
-# Preview 26 verification
+# Preview 27 verification
 
 Local testing used Linux x86-64, a Windows x64 build under Wine, and Windows cross-compilers. No physical iPhone or Windows laptop was attached. See [GitHub Actions](https://github.com/N3moStudio/DeviceSteer-Windows/actions) for the native Windows jobs for each commit.
+
+## Preview 27 checks
+
+The native Windows test creates a hidden top-level viewer, enters Float and sends activation and frame paint messages. It checks that the entire window remains usable for the phone, that the window remains eligible for app switching, and that leaving Float restores the caption. Other tests cover Windows keyboard and minimize handling, restoring older layouts without showing sidebars, taskbar commands, sidebar hit areas, and glyphs at fractional display scales.
+
+On a Windows PC, open a live stream after upgrading and choose **Float**. Verify that only the phone appears. Use Alt+Tab to switch to another app and back while the phone displays a still screen. Repeat during video and after minimizing. Check the top edge for a caption and verify that Alt+drag, edge resizing and Esc still work. Use the thumbnail toolbar or tray menu to show the sidebars, reposition them, hide them, and restart. Check that the chosen visibility persists and that showing them again retains the layout. Repeat with the privacy cover enabled and with the pin off and on. The automated test does not operate the Windows shell or a physical iPhone.
 
 ## Preview 26 checks
 

@@ -2,14 +2,22 @@
 
 Mirror a paired iPhone in a resizable Windows window and control it with a mouse, trackpad or keyboard. The viewer is written in Rust and uses Win32. Native builds are available for Windows 11 on Arm and for Intel or AMD PCs.
 
-**Preview 26** is an independent, community-maintained adaptation of [DeviceSteer by Sunghyun Kim](https://github.com/sunghyun-k/devicesteer/tree/5faf52bcc319f999dbe7baa90d6944480d476c94). The Windows viewer, installer and release process in this repository are separate from the original project. This preview is unaffiliated with Apple and the upstream project.
+**Preview 27** is an independent, community-maintained adaptation of [DeviceSteer by Sunghyun Kim](https://github.com/sunghyun-k/devicesteer/tree/5faf52bcc319f999dbe7baa90d6944480d476c94). The Windows viewer, installer and release process in this repository are separate from the original project. This preview is unaffiliated with Apple and the upstream project.
 
 <p>
   <img src="docs/images/viewer.png" width="461" alt="Workspace with the iPhone and its controls side by side">
-  <img src="docs/images/float.png" width="323" alt="Float with separate navigation and tools rails">
+  <img src="docs/images/phone-only.png" width="248" alt="Float showing only the iPhone screen">
 </p>
 
 *Rendered by DeviceSteer with a sample Calculator screen.*
+
+## Preview 27
+
+- **Float** and **Study** start with just the phone, including the first time after an upgrade. Alt+Tab returns to the same window. Float and full screen now handle Windows frame painting during focus changes.
+- Hover over DeviceSteer on the Windows taskbar and click **Show sidebars** on the thumbnail. You can also right-click DeviceSteer near the clock. **Hide sidebars** returns to the phone alone. Your choices, sizes and positions are saved.
+- The optional sidebars match the app’s light or dark theme. Only an enabled pin uses the accent color. To unpin while the sidebars are hidden, hover over the taskbar icon and click **Unpin window**.
+
+<img src="docs/images/float.png" width="295" alt="Float with both optional sidebars enabled in light mode">
 
 ## Preview 26
 
@@ -20,7 +28,7 @@ Mirror a paired iPhone in a resizable Windows window and control it with a mouse
 
 - Float and Study leave the phone edges clear. The separate handle and hover menu are gone. Pull down from the clock for notifications or from the battery for Control Center.
 - Hold **Alt** and drag the phone to move it. Drag its edge or corner to resize it. Click the expand button on the navigation rail or press **Esc** to return to Workspace.
-- Right-click a side rail to change its size or visibility. If both are hidden, right-click DeviceSteer near the Windows clock and choose **Show both rails**.
+- Right-click a side rail to change its size or visibility. If both are hidden, right-click DeviceSteer near the Windows clock and choose **Show sidebars**.
 
 ## Preview 24
 
@@ -105,7 +113,7 @@ Click **Settings → Quick → Customize** to choose your five toolbar favorites
   <img src="docs/images/search.png" width="355" alt="Searching for audio settings">
 </p>
 
-See [the guide](crates/native/README.md#whats-new-in-preview-26) for the controls, supported file types and connection limits. The [verification notes](docs/VERIFICATION.md) separate automated checks from physical hardware testing.
+See [the guide](crates/native/README.md#whats-new-in-preview-27) for the controls, supported file types and connection limits. The [verification notes](docs/VERIFICATION.md) separate automated checks from physical hardware testing.
 
 ## Quick settings and privacy
 

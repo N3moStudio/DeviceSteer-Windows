@@ -353,7 +353,10 @@ pub fn run() {
         }
         c.p.save_png(format!("{root}/Rust-{kind}.png")).unwrap();
         if ui.floating {
-            preview_float(&root, &c);
+            preview_float(&root, &c, "float-dark");
+            set_light(true);
+            preview_float(&root, &c, "float");
+            set_light(false);
         }
     }
 }
@@ -466,7 +469,7 @@ mod rail_style;
 
 // The phone and its two side rails use separate windows on Windows.
 // For this fixture, compose their independent renders on a neutral desktop at 125% scaling.
-fn preview_float(root: &str, phone: &Canvas) {
+fn preview_float(root: &str, phone: &Canvas, kind: &str) {
     use rail_style::Rail;
     use tiny_skia::{Color, PixmapPaint, Transform};
     let pad = 20;
@@ -500,6 +503,6 @@ fn preview_float(root: &str, phone: &Canvas) {
     }
     desktop
         .p
-        .save_png(format!("{root}/Rust-float.png"))
+        .save_png(format!("{root}/Rust-{kind}.png"))
         .unwrap();
 }

@@ -1,26 +1,32 @@
-# DeviceSteer Native · Preview 26 · Windows 11 ARM64 and x64
+# DeviceSteer Native · Preview 27 · Windows 11 ARM64 and x64
 
 ## Install or update
 
 Close all copies of DeviceSteer. Choose one package. The viewer can reuse your existing DeviceSteer Wi-Fi pairing on the same Windows account.
 
-- **ARM64 setup for Windows on Arm** — Run `DeviceSteer-Preview26-Setup-ARM64.exe`, then open DeviceSteer from Start.
-- **x64 setup for Intel and AMD** — Run `DeviceSteer-Preview26-Setup-x64.exe`.
+- **ARM64 setup for Windows on Arm** — Run `DeviceSteer-Preview27-Setup-ARM64.exe`, then open DeviceSteer from Start.
+- **x64 setup for Intel and AMD** — Run `DeviceSteer-Preview27-Setup-x64.exe`.
 
   Both installers update the app for your Windows account in
   `%LOCALAPPDATA%\Programs\DeviceSteer`. For future updates, close the app and run the new Setup.
-- **Portable ZIP** — Use Extract All on `DeviceSteer-Preview26-ARM64.zip` in a new folder on ARM64.
-  Use `DeviceSteer-Preview26-x64.zip` on an Intel or AMD PC.
+- **Portable ZIP** — Use Extract All on `DeviceSteer-Preview27-ARM64.zip` in a new folder on ARM64.
+  Use `DeviceSteer-Preview27-x64.zip` on an Intel or AMD PC.
   Run `devicesteer-native.exe` with its matching `DeviceSteerHEVC.dll` beside it.
 
-Check that the title says Preview 26. This prototype is unsigned. Keep Windows protections enabled.
+Check that the title says Preview 27. This prototype is unsigned. Keep Windows protections enabled.
 
 **Settings → Quick → Updates** checks GitHub for a newer public release with the matching
 Windows installer. **Check for updates on startup** is off by default. The automatic prompt
 waits for the idle viewer. Choose **Get installer** and confirm the download. DeviceSteer checks the GitHub SHA-256 digest, size and installer metadata, then saves the file in `Downloads\DeviceSteer`. Close DeviceSteer and run Setup yourself. Downloads never run automatically.
 Source commits, draft releases and prereleases do not trigger notifications.
 
-## What's new in Preview 26
+## What's new in Preview 27
+
+- **Float** and **Study** start with just the phone, including the first time after an upgrade. Alt+Tab returns to the same window. Float and full screen now handle Windows frame painting during focus changes.
+- Hover over DeviceSteer on the Windows taskbar and click **Show sidebars** on the thumbnail. You can also right-click DeviceSteer near the clock. **Hide sidebars** returns to the phone alone. Your choices, sizes and positions are saved.
+- The optional sidebars match the app’s light or dark theme. Only an enabled pin uses the accent color. To unpin while the sidebars are hidden, hover over the taskbar icon and click **Unpin window**.
+
+## Full screen and pairing
 
 - **Pair over Wi-Fi** and **Full screen** temporarily release **Always on top**. Switch apps with Alt+Tab or use **Minimize**. The viewer remembers your pin choice when you return to the regular window.
 - If **DeviceSteer** is missing from **Other Devices** on the iPhone, choose **Try Windows discovery**. This asks Windows to announce the same pairing session, using the active Wi-Fi adapter when possible. You can minimize the window while you wait.
@@ -28,9 +34,9 @@ Source commits, draft releases and prereleases do not trigger notifications.
 ## Float and Study
 
 - Float and Study no longer display a separate drag handle or a menu over the phone. Pull down from the clock for Notification Center or from the battery for Control Center. Swipe up from the bottom center for Home.
-- Hold **Alt** and drag anywhere on the phone to move the window. Drag an edge or corner to resize it. Right-click either side rail for **Reset phone size** in Float.
-- Move each side rail with its own grip. Right-click a rail to resize or hide it. If both are hidden, right-click DeviceSteer near the Windows clock and choose **Show both rails**. Their sizes and positions are preserved.
-- To return to Workspace, click the expand button on the navigation rail, press **Esc** or choose **Show full viewer** from the Windows tray icon.
+- Hold **Alt** and drag anywhere on the phone to move the window. Drag an edge or corner to resize it. Right-click either sidebar for **Reset phone size** in Float.
+- Move each sidebar with its own grip. Right-click a sidebar to resize or hide it. If both are hidden, right-click DeviceSteer near the Windows clock and choose **Show sidebars**. Their sizes and positions are preserved.
+- To return to Workspace, click the expand button on the navigation sidebar, press **Esc** or choose **Show full viewer** from the Windows tray icon.
 
 ## Reconnect a saved iPhone
 
@@ -50,7 +56,7 @@ Click the phone name in the live Workspace or open **Settings → Connection**. 
 
 If the PC shows a six-digit code, the phone has already reached DeviceSteer. Dismiss the message on the iPhone and click **Cancel** on the PC if the code is still visible. Leave your saved pairings and network settings alone.
 
-1. Close older copies of DeviceSteer and open Preview 26. Keep both devices on the same trusted Wi-Fi.
+1. Close older copies of DeviceSteer and open Preview 27. Keep both devices on the same trusted Wi-Fi.
 2. Choose **Pair over Wi-Fi** on the PC, or **Try Again** on the pairing error screen. On the iPhone, open **Settings → Privacy & Security → Developer Mode → Other Devices**, select **DeviceSteer** and tap **Pair**.
 3. Enter your iPhone passcode only on the iPhone. Wait for the separate pairing prompt there, then enter the new six digits shown on the PC. A previous code will no longer work.
 4. If interrupted again, note the Windows error title or whether the PC still displays the code. Keep both codes private. Once pairing succeeds, use **Reconnect** for later sessions.
@@ -201,7 +207,7 @@ Waking an idle viewer only restarts discovery.
 - **Controls** opens Control Center. **Alerts** opens Notification Center. If you select the other panel within five seconds, DeviceSteer sends Home to dismiss the first panel and then opens the second. DeviceSteer cannot read which panel iOS actually shows. After a manual dismissal on the phone this can return you to Home. If the switch fails, choose Home, then the panel you want.
 - Click **More** for volume, Sleep or Wake, Keyboard and Phone only. Choose **Side** to move
   the buttons beside the screen or **Bottom** to bring them back. Click **Less** to hide the extra buttons.
-- **More → Phone only** hides the window frame. Right-click either side rail and
+- **More → Phone only** hides the window frame. Right-click either sidebar and
   choose **Full viewer** to return. You can also right-click the DeviceSteer icon near the Windows
   clock and choose **Show full viewer**, or use **Settings → General → Full viewer**.
   Hold **Alt** and drag the phone to move it. Drag an edge or corner to resize it.
@@ -472,5 +478,5 @@ Settings are in `%LOCALAPPDATA%\local.devicesteer.viewer\preview-settings.json`.
 folder private because it also holds pairing data. Uninstalling via Windows Settings →
 Apps → Installed apps leaves settings, pairings and captures in place.
 
-See `DeviceSteer-Preview26-Source.zip` for source and build scripts and `Licenses\FFmpeg.txt`
+See `DeviceSteer-Preview27-Source.zip` for source and build scripts and `Licenses\FFmpeg.txt`
 for library licensing and rebuild instructions.

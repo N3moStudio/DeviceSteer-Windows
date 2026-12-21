@@ -6,7 +6,7 @@ use std::cell::Cell;
 mod rail_layout;
 mod rail_style;
 mod rails;
-pub(super) use rails::{has_hidden, load, message, register, save, show_both, sync};
+pub(super) use rails::{has_hidden, load, message, register, save, set_both, sync, visible};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 struct Status {
@@ -14,6 +14,7 @@ struct Status {
     pin: bool,
     study: bool,
     view_only: bool,
+    theme: (bool, u8),
 }
 impl Status {
     fn of(a: &App) -> Option<Self> {
@@ -31,6 +32,7 @@ impl Status {
                 pin: a.ui.pinned,
                 study: a.ui.study,
                 view_only: a.ui.view_only,
+                theme: (crate::draw::light(), a.prefs.accent),
             })
     }
 }

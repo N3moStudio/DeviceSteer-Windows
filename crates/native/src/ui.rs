@@ -35,6 +35,8 @@ pub enum Action {
     Sidebar,
     Details,
     Float,
+    #[cfg(windows)]
+    Sidebars,
     Back,
     Switcher,
     View,
@@ -454,6 +456,8 @@ impl Ui {
                     && (action == WifiSettings || !self.windows_discovery)
             }
             Minimize => self.mode == Mode::Pair || self.fullscreen,
+            #[cfg(windows)]
+            Sidebars => self.live() && self.floating && !self.audio_only,
             Pin => self.mode != Mode::Pair && !self.fullscreen,
             Fullscreen | FitWindow => self.live() && !self.floating,
             Shot | Share | KeyTarget => access,

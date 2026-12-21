@@ -20,6 +20,7 @@ const TO_TRAY: i32 = 5;
 const EXIT: i32 = 6;
 const FULL_VIEWER: i32 = 7;
 const SHOW_RAILS: i32 = 8;
+const HIDE_RAILS: i32 = 9;
 thread_local! {
     static OWNER: Cell<Option<HWND>> = const { Cell::new(None) };
     static RESTART: Cell<u32> = const { Cell::new(0) };
@@ -149,6 +150,7 @@ struct Snapshot {
     settings: bool,
     phone_only: bool,
     show_rails: bool,
+    hide_rails: bool,
     stop: bool,
 }
 
@@ -162,7 +164,8 @@ impl Snapshot {
             tray: a.prefs.tray,
             settings: a.ui.tools_available(),
             phone_only: a.ui.live() && a.ui.floating,
-            show_rails: a.ui.live() && a.ui.floating && toolbar::has_hidden(),
+            show_rails: a.ui.can_activate(Action::Sidebars) && toolbar::has_hidden(),
+            hide_rails: a.ui.can_activate(Action::Sidebars) && toolbar::visible(),
             stop: matches!(a.ui.mode, Mode::Starting | Mode::Live | Mode::Pair),
         }
     }
@@ -184,7 +187,10 @@ fn menu(hwnd: HWND, pos: POINT, state: Snapshot) -> Result<i32> {
                 add(FULL_VIEWER, "Show full viewer", true)?;
             }
             if state.show_rails {
-                add(SHOW_RAILS, "Show both rails", true)?;
+                add(SHOW_RAILS, "Show sidebars", true)?;
+            }
+            if state.hide_rails {
+                add(HIDE_RAILS, "Hide sidebars", true)?;
             }
             add(SETTINGS_ITEM, "Settings…", state.settings)?;
             AppendMenuW(menu, MF_SEPARATOR, 0, None)?;
@@ -279,7 +285,8 @@ fn popup(hwnd: HWND, pos: POINT) {
             return;
         }
         match choice {
-            SHOW_RAILS if state.show_rails => toolbar::show_both(a),
+            SHOW_RAILS if state.show_rails => toolbar::set_both(a, true),
+            HIDE_RAILS if state.hide_rails => toolbar::set_both(a, false),
             FULL_VIEWER if state.phone_only => a.activate(Action::Float),
             SETTINGS_ITEM if state.settings => a.activate(Action::Tools),
             RECONNECT if state.reconnect => a.activate(Action::View),

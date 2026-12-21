@@ -1590,6 +1590,7 @@ impl App {
                 self.exit_fullscreen();
                 self.toggle_floating();
             }
+            Sidebars => toolbar::set_both(self, !toolbar::visible()),
             Sidebar => self.ui.hidden = !self.ui.hidden,
             Dock => self.ui.side = !self.ui.side,
             Stop | Cancel => self.stop(),
@@ -2688,7 +2689,7 @@ pub fn run() -> Result<()> {
         let hwnd = CreateWindowExW(
             WINDOW_EX_STYLE::default(),
             class,
-            w!("DeviceSteer · Preview 26"),
+            w!("DeviceSteer · Preview 27"),
             WS_OVERLAPPEDWINDOW,
             CW_USEDEFAULT,
             CW_USEDEFAULT,

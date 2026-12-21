@@ -15,7 +15,7 @@ APP, CODEC, SUMS = (builder[k] for k in ('APP', 'CODEC', 'SUMS'))
 def image():
     # A small parser fixture with the expected architecture and version fields.
     return (b'MZ' + bytes(58) + struct.pack('<I', 64) + b'PE\0\0' +
-            struct.pack('<H', 0xaa64) + 'Preview 26\0'.encode('utf-16-le'))
+            struct.pack('<H', 0xaa64) + 'Preview 27\0'.encode('utf-16-le'))
 
 
 class InstallerTests(unittest.TestCase):
@@ -23,7 +23,7 @@ class InstallerTests(unittest.TestCase):
         work = tempfile.TemporaryDirectory()
         self.addCleanup(work.cleanup)
         self.root = Path(work.name)
-        self.archive = self.root / 'DeviceSteer-Preview26-ARM64.zip'
+        self.archive = self.root / 'DeviceSteer-Preview27-ARM64.zip'
         self.files = dict.fromkeys(builder['PAYLOAD'], b'example')
         self.files[APP] = self.files[CODEC] = image()
         self.refresh()
@@ -31,7 +31,7 @@ class InstallerTests(unittest.TestCase):
     def refresh(self):
         self.files[SUMS] = '\n'.join(builder['manifest'](self.files)).encode()
 
-    def read(self, arch='ARM64', preview='26'):
+    def read(self, arch='ARM64', preview='27'):
         with ZipFile(self.archive, 'w') as package:
             for name, data in self.files.items():
                 package.writestr(self.archive.stem + '/' + name, data)

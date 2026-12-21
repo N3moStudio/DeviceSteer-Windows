@@ -6,13 +6,13 @@ use windows::Win32::{
     System::Com::{CLSCTX_INPROC_SERVER, CoCreateInstance},
     UI::Shell::{
         ITaskbarList3, THB_FLAGS, THB_ICON, THB_TOOLTIP, THBF_DISABLED, THBF_DISMISSONCLICK,
-        THBF_ENABLED, THBN_CLICKED, THUMBBUTTON, TaskbarList,
+        THBF_ENABLED, THBF_HIDDEN, THBN_CLICKED, THUMBBUTTON, TaskbarList,
     },
 };
 
 const REFRESH: u32 = WM_APP + 80;
 const FIRST_ID: u32 = 0x6200;
-const COUNT: usize = 5;
+const COUNT: usize = 6;
 thread_local! {
     static CREATED: Cell<u32> = const {Cell::new(0)};
     static READY: Cell<bool> = const {Cell::new(false)};
@@ -88,6 +88,16 @@ impl State {
                         "Stop viewing"
                     },
                     live || matches!(ui.mode, Mode::Starting | Mode::Pair),
+                ),
+                button(
+                    Action::Sidebars,
+                    "sidebars",
+                    if toolbar::visible() {
+                        "Hide sidebars"
+                    } else {
+                        "Show sidebars"
+                    },
+                    ui.floating,
                 ),
             ],
         }
@@ -192,7 +202,9 @@ fn submit(hwnd: HWND, state: State, previous: Option<State>) -> Result<()> {
             icons.push(image);
             button.dwMask |= THB_ICON;
         }
-        button.dwFlags = if !b.enabled {
+        button.dwFlags = if b.action == Action::Sidebars && !b.enabled {
+            THBF_HIDDEN
+        } else if !b.enabled {
             THBF_DISABLED
         } else if matches!(b.action, Action::Pin | Action::Shot) {
             THBF_ENABLED
@@ -266,7 +278,7 @@ fn click(hwnd: HWND, id: u32) {
     let Some(action) = state.action(id) else {
         return;
     };
-    if matches!(action, Action::Tools | Action::Float) {
+    if matches!(action, Action::Tools | Action::Float | Action::Sidebars) {
         tray::show(hwnd);
     }
     APP.with(|slot| {
@@ -355,6 +367,24 @@ mod tests {
         assert_ne!(live, State::read(&a));
         a.exiting = true;
         assert!(State::read(&a).buttons.iter().all(|b| !b.enabled));
+    }
+
+    #[test]
+    fn phone_only_taskbar_toggle_follows_visibility_and_session() {
+        let saved = toolbar::save();
+        let mut a = app();
+        toolbar::load(&serde_json::Value::Null);
+        a.ui.mode = Mode::Live;
+        assert_eq!(State::read(&a).action(FIRST_ID + 5), None);
+        a.ui.floating = true;
+        let hidden = State::read(&a);
+        assert_eq!(hidden.action(FIRST_ID + 5), Some(Action::Sidebars));
+        assert_eq!(hidden.buttons[5].label, "Show sidebars");
+        toolbar::load(&serde_json::json!({"enabled":true}));
+        assert_eq!(State::read(&a).buttons[5].label, "Hide sidebars");
+        a.ui.mode = Mode::Closing;
+        assert_eq!(State::read(&a).action(FIRST_ID + 5), None);
+        toolbar::load(&saved);
     }
 
     #[test]

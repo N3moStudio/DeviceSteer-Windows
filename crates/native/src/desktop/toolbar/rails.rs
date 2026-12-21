@@ -35,11 +35,20 @@ thread_local! {
 }
 
 pub(in crate::desktop) fn load(v: &Value) {
-    PREFS.set([Choice::read(&v["navigation"]), Choice::read(&v["tools"])]);
+    let mut rails = [Choice::read(&v["navigation"]), Choice::read(&v["tools"])];
+    // Older versions always saved both default visible flags, even if the
+    // user never opened Float. Start phone-only once on upgrade. Retain
+    // dragged anchors and zoom, and honor all subsequent explicit choices.
+    if v["enabled"] != true {
+        for rail in &mut rails {
+            rail.hidden = true;
+        }
+    }
+    PREFS.set(rails);
 }
 pub(in crate::desktop) fn save() -> Value {
     let [n, t] = PREFS.get();
-    json!({"navigation":n.save(),"tools":t.save()})
+    json!({"enabled":visible(),"navigation":n.save(),"tools":t.save()})
 }
 
 pub(in crate::desktop) fn register(instance: HINSTANCE) -> Result<()> {
@@ -62,14 +71,22 @@ pub(in crate::desktop) fn has_hidden() -> bool {
     PREFS.get().iter().any(|rail| rail.hidden)
 }
 
-// Restoring from the Windows tray must leave each rail's size and location intact.
-pub(in crate::desktop) fn show_both(a: &App) {
+pub(in crate::desktop) fn visible() -> bool {
+    PREFS.get().iter().any(|rail| !rail.hidden)
+}
+
+// A hidden rail has no HWND, pointer capture or periodic work.
+pub(in crate::desktop) fn set_both(a: &App, show: bool) {
+    if !a.ui.can_activate(Action::Sidebars) || a.exiting {
+        return;
+    }
     let mut prefs = PREFS.get();
     for rail in &mut prefs {
-        rail.hidden = false;
+        rail.hidden = !show;
     }
     PREFS.set(prefs);
     a.save();
+    taskbar::sync(a);
     schedule(a.hwnd);
 }
 
@@ -133,7 +150,7 @@ fn reflow(owner: HWND) {
         && floating::active()
         && unsafe { IsWindowVisible(owner).as_bool() && !IsIconic(owner).as_bool() };
     let prefs = PREFS.get();
-    let places = show
+    let places = (show && visible())
         .then(|| owner_bounds(owner))
         .flatten()
         .map(|(phone, work, dpi)| controls(prefs, phone, work, dpi))
@@ -198,7 +215,7 @@ fn place(owner: HWND, i: usize, p: Place, refresh: bool) -> Result<()> {
             )?;
         }
         if resized {
-            let d = width.min(height);
+            let d = (2. * rail_style::RADIUS * p.scale).round() as i32;
             let region = CreateRoundRectRgn(0, 0, width + 1, height + 1, d, d);
             if !region.is_invalid() && SetWindowRgn(hwnd, Some(region), true) == 0 {
                 let _ = DeleteObject(region.into());
@@ -222,6 +239,7 @@ fn persist(owner: HWND) {
             && !a.exiting
         {
             a.save();
+            taskbar::sync(a);
         }
     });
     schedule(owner);
@@ -267,9 +285,9 @@ fn choose(owner: HWND, selected: usize, status: Status) -> Result<usize> {
             item(
                 0,
                 if i == 0 {
-                    "Navigation rail"
+                    "Navigation sidebar"
                 } else {
-                    "Tools rail"
+                    "Tools sidebar"
                 },
                 MF_GRAYED,
             )?;
@@ -291,23 +309,23 @@ fn choose(owner: HWND, selected: usize, status: Status) -> Result<usize> {
                     MF_ENABLED
                 },
             )?;
-            item(3, "Reset this rail", MF_ENABLED)?;
+            item(3, "Reset this sidebar", MF_ENABLED)?;
             separator()?;
         }
-        for (i, name) in ["Navigation rail", "Tools rail"].iter().enumerate() {
+        for (i, name) in ["Navigation sidebar", "Tools sidebar"].iter().enumerate() {
             let verb = if prefs[i].hidden { "Show" } else { "Hide" };
             item(4 + i, &format!("{verb} {name}"), MF_ENABLED)?;
         }
         item(
             6,
             if prefs.iter().all(|p| p.hidden) {
-                "Show both rails"
+                "Show sidebars"
             } else {
-                "Hide both rails"
+                "Hide sidebars"
             },
             MF_ENABLED,
         )?;
-        item(7, "Reset both rails", MF_ENABLED)?;
+        item(7, "Reset both sidebars", MF_ENABLED)?;
         if !status.study {
             item(RESET_PHONE, "Reset phone size", MF_ENABLED)?;
         }
@@ -433,7 +451,11 @@ pub(in crate::desktop) fn message(
     }
     match msg {
         WM_MOVE | WM_SIZE | WM_SHOWWINDOW | WM_DISPLAYCHANGE | WM_DPICHANGED | WM_EXITSIZEMOVE
-        | WM_SETTINGCHANGE => schedule(owner),
+        | WM_SETTINGCHANGE
+            if visible() =>
+        {
+            schedule(owner)
+        }
         WM_MOUSEWHEEL | WM_MOUSEHWHEEL => {
             let pt = POINT {
                 x: lp.0 as i16 as i32,
@@ -597,12 +619,44 @@ unsafe extern "system" fn procedure(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM
 mod tests {
     use super::*;
     #[test]
+    fn upgrade_starts_phone_only_and_explicit_choices_survive_restart() {
+        let previous = PREFS.get();
+        for data in [
+            Value::Null,
+            json!({"navigation":{"hidden":false,"size":-1,"anchor":[true,false,12,9]},"tools":{"hidden":false,"size":2}}),
+        ] {
+            load(&data);
+            assert!(!visible());
+            assert!(PREFS.get().iter().all(|p| p.hidden));
+            let mut choices = PREFS.get();
+            assert!(change(&mut choices, 0, 6));
+            PREFS.set(choices);
+            load(&save());
+            assert!(visible() && !has_hidden());
+            if !data.is_null() {
+                assert_eq!(save()["navigation"]["anchor"], json!([true, false, 12, 9]));
+                assert_eq!(save()["tools"]["size"], 2);
+            }
+            assert!(change(&mut choices, 0, 4));
+            PREFS.set(choices);
+            load(&save());
+            assert!(visible() && has_hidden());
+            assert_eq!(choices, PREFS.get());
+            assert!(change(&mut choices, 0, 6));
+            PREFS.set(choices);
+            load(&save());
+            assert!(!visible());
+        }
+        PREFS.set(previous);
+    }
+    #[test]
     fn float_never_consumes_motion_or_hover_near_the_phone_edges() {
         let status = Status {
             session: (1, 1),
             pin: false,
             study: false,
             view_only: false,
+            theme: (false, 0),
         };
         let previous = LAST.replace(Some(status));
         const MOUSE_HOVER: u32 = 0x02A1;

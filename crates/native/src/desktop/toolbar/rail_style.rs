@@ -1,7 +1,7 @@
 //! Float controls use the same geometry for drawing and pointer input.
 //! All measurements are logical. The host applies each rail's own zoom and DPI.
 use crate::{
-    draw::{Canvas, light, set_light},
+    draw::{Canvas, DIM, LINE, MINT, SIDE, WHITE, light},
     layout::Box2,
     ui::Action,
 };
@@ -13,16 +13,16 @@ pub enum Rail {
 }
 
 const GRIP: f32 = 18.;
-const ROW: f32 = 24.;
+const ROW: f32 = 26.;
 const GAP: f32 = 5.;
-const FOOT: f32 = 4.;
-const RADIUS: f32 = 11.;
+const FOOT: f32 = 5.;
+pub(super) const RADIUS: f32 = 10.;
 const GRIP_X: [f32; 3] = [-5.5, 0., 5.5];
 const GRIP_Y: [f32; 2] = [7., 12.5];
 
 impl Rail {
     pub fn width(self) -> f32 {
-        32.
+        34.
     }
 
     fn items(self) -> &'static [(Action, &'static str)] {
@@ -65,23 +65,39 @@ impl Rail {
     }
 
     pub fn paint(self, c: &mut Canvas, pinned: bool, view_only: bool, over: Option<Action>) {
-        // The dark rail contrasts with both the desktop and the live picture,
-        // independent of the theme selected for the main window.
-        let restore = light();
-        set_light(false);
-        let mid = self.width() / 2.;
-        c.rect(Box2(0., 0., self.width(), self.height()), mid, 0x242538);
+        // One physical pixel around the window, even at fractional DPI.
+        // Match Workspace and reserve the accent for an actual enabled pin.
+        let rim = 1. / c.s;
+        let (w, h) = (self.width(), self.height());
+        let mid = w / 2.;
+        c.rect(
+            Box2(0., 0., w, h),
+            RADIUS,
+            if light() { 0xbbc6d5 } else { 0x42454c },
+        );
+        c.rect(
+            Box2(rim, rim, w - 2. * rim, h - 2. * rim),
+            RADIUS - rim,
+            SIDE,
+        );
         for y in GRIP_Y {
             for dx in GRIP_X {
-                c.circle(mid + dx, y, 1.45, 0xd6ccff, 0.);
+                c.circle(
+                    mid + dx,
+                    y,
+                    1.25,
+                    if light() { 0x8390a2 } else { 0x969aa8 },
+                    0.,
+                );
             }
         }
         for (action, icon, Box2(_, y, _, h)) in self.rows() {
             if divider(action) {
-                c.rect(Box2(mid - 7., y - GAP / 2. - 0.5, 14., 1.), 0., 0x57596d);
+                let line = ((y - GAP / 2.) * c.s).round() / c.s;
+                c.rect(Box2(mid - 8., line, 16., rim), 0., LINE);
             }
             let cy = y + h / 2.;
-            let active = action == Action::Float || (pinned && action == Action::Pin);
+            let active = pinned && action == Action::Pin;
             let disabled = view_only
                 && matches!(
                     action,
@@ -92,20 +108,22 @@ impl Rail {
                         | Action::Alerts
                 );
             let hover = !disabled && over == Some(action);
+            if active || hover {
+                let fill = match (active, hover) {
+                    (true, true) => 0x265249,
+                    (true, false) => 0x183438,
+                    _ => 0x303037,
+                };
+                c.rect(Box2(mid - 12., cy - 11.5, 24., 23.), 6., fill);
+            }
             let ink = if active {
-                c.circle(mid, cy, RADIUS, if hover { 0xe3dcff } else { 0xc9bcff }, 0.);
-                0x211742
+                MINT
             } else if disabled {
-                0x85869b
+                DIM
             } else {
-                if hover {
-                    c.circle(mid, cy, RADIUS, 0x44465f, 0.);
-                }
-                0xf9f8ff
+                WHITE
             };
-            // Rasterize the vectors at their final size without touching the
-            // hit target. Keep strokes near one pixel even at minimum zoom.
-            // The long diagonal pin needs more clearance inside its disk.
+            // Rasterize each glyph at its final size, without shrinking the hit area.
             let dpi = c.s;
             let factor = if action == Action::Pin {
                 0.67
@@ -116,7 +134,6 @@ impl Rail {
             c.icon(mid / factor, cy / factor, icon, ink);
             c.s = dpi;
         }
-        set_light(restore);
     }
 }
 
@@ -127,12 +144,13 @@ fn divider(action: Action) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::draw::set_light;
 
     #[test]
     fn both_rails_fit_study_and_only_visible_buttons_activate() {
         use Action::*;
-        assert_eq!(Rail::Navigation.height(), 200.);
-        assert_eq!(Rail::Tools.height(), 94.);
+        assert_eq!(Rail::Navigation.height(), 215.);
+        assert_eq!(Rail::Tools.height(), 101.);
         for (rail, expected) in [
             (
                 Rail::Navigation,
@@ -141,7 +159,7 @@ mod tests {
             (Rail::Tools, &[Pin, AudioPanel, Shot][..]),
         ] {
             let x = rail.width() / 2.;
-            assert_eq!(rail.width(), 32.);
+            assert_eq!(rail.width(), 34.);
             assert_eq!(rail.rows().count(), expected.len());
             assert_eq!(rail.hit(x, GRIP / 2.), None);
             assert_eq!(rail.hit(x, rail.height() - 1.), None);
@@ -160,6 +178,8 @@ mod tests {
 
     #[test]
     fn six_grip_dots_stay_separate_and_outside_the_action_rows() {
+        let original = light();
+        set_light(false);
         for rail in [Rail::Navigation, Rail::Tools] {
             let mid = rail.width() / 2.;
             for scale in [0.75, 0.875, 1., 1.25, 1.375, 1.5, 2.] {
@@ -176,7 +196,7 @@ mod tests {
                 for y in GRIP_Y {
                     for dx in GRIP_X {
                         assert_eq!(rail.hit(mid + dx, y), None);
-                        assert!(red(mid + dx, y) > 135);
+                        assert!(red(mid + dx, y) > 82);
                         assert!(red(mid + dx, (GRIP_Y[0] + GRIP_Y[1]) / 2.) < 90);
                     }
                     for pair in GRIP_X.windows(2) {
@@ -185,6 +205,7 @@ mod tests {
                 }
             }
         }
+        set_light(original);
     }
 
     #[test]
@@ -197,23 +218,19 @@ mod tests {
                     (rail.height() * scale).round() as u32,
                     scale,
                 );
-                let mut baseline = None;
+                let mut baseline: Option<Vec<u8>> = None;
                 for theme in [false, true] {
                     set_light(theme);
                     c.p.fill(tiny_skia::Color::TRANSPARENT);
                     rail.paint(&mut c, true, false, None);
                     assert_eq!(light(), theme);
                     assert_eq!(c.s, scale);
-                    assert_eq!(
-                        baseline
-                            .get_or_insert_with(|| c.p.data().to_vec())
-                            .as_slice(),
-                        c.p.data()
-                    );
+                    if let Some(previous) = baseline.replace(c.p.data().to_vec()) {
+                        assert_ne!(previous.as_slice(), c.p.data());
+                    }
                     for (action, _, rect) in rail.rows() {
                         let cy = rect.1 + rect.3 / 2.;
-                        // Stay inside the lavender disk. Its edges alone
-                        // must not count as a visible expand or pin glyph.
+                        // Count only the glyph, never borders or hover backgrounds.
                         let y0 = ((cy - 5.) * scale) as usize;
                         let y1 = ((cy + 5.) * scale) as usize;
                         let width = c.p.width() as usize;

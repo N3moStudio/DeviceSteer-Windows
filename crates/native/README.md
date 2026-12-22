@@ -1,29 +1,30 @@
-# DeviceSteer Native · Preview 27 · Windows 11 ARM64 and x64
+# DeviceSteer Native · Preview 28 · Windows 11 ARM64 and x64
 
 ## Install or update
 
 Close all copies of DeviceSteer. Choose one package. The viewer can reuse your existing DeviceSteer Wi-Fi pairing on the same Windows account.
 
-- **ARM64 setup for Windows on Arm** — Run `DeviceSteer-Preview27-Setup-ARM64.exe`, then open DeviceSteer from Start.
-- **x64 setup for Intel and AMD** — Run `DeviceSteer-Preview27-Setup-x64.exe`.
+- **ARM64 setup for Windows on Arm** — Run `DeviceSteer-Preview28-Setup-ARM64.exe`, then open DeviceSteer from Start.
+- **x64 setup for Intel and AMD** — Run `DeviceSteer-Preview28-Setup-x64.exe`.
 
   Both installers update the app for your Windows account in
   `%LOCALAPPDATA%\Programs\DeviceSteer`. For future updates, close the app and run the new Setup.
-- **Portable ZIP** — Use Extract All on `DeviceSteer-Preview27-ARM64.zip` in a new folder on ARM64.
-  Use `DeviceSteer-Preview27-x64.zip` on an Intel or AMD PC.
+- **Portable ZIP** — Use Extract All on `DeviceSteer-Preview28-ARM64.zip` in a new folder on ARM64.
+  Use `DeviceSteer-Preview28-x64.zip` on an Intel or AMD PC.
   Run `devicesteer-native.exe` with its matching `DeviceSteerHEVC.dll` beside it.
 
-Check that the title says Preview 27. This prototype is unsigned. Keep Windows protections enabled.
+Check that the title says Preview 28. This prototype is unsigned. Keep Windows protections enabled.
 
 **Settings → Quick → Updates** checks GitHub for a newer public release with the matching
 Windows installer. **Check for updates on startup** is off by default. The automatic prompt
 waits for the idle viewer. Choose **Get installer** and confirm the download. DeviceSteer checks the GitHub SHA-256 digest, size and installer metadata, then saves the file in `Downloads\DeviceSteer`. Close DeviceSteer and run Setup yourself. Downloads never run automatically.
 Source commits, draft releases and prereleases do not trigger notifications.
 
-## What's new in Preview 27
+## What's new in Preview 28
 
-- **Float** and **Study** start with just the phone, including the first time after an upgrade. Alt+Tab returns to the same window. Float and full screen now handle Windows frame painting during focus changes.
-- Hover over DeviceSteer on the Windows taskbar and click **Show sidebars** on the thumbnail. You can also right-click DeviceSteer near the clock. **Hide sidebars** returns to the phone alone. Your choices, sizes and positions are saved.
+- In **Float** and **Study**, the optional sidebars stay where you put them on the desktop. Move, resize or rotate the phone without moving either sidebar. Drag a sidebar by its grip. Hold **Ctrl** and scroll over it to resize it independently.
+- Right-click a sidebar or the DeviceSteer icon near the Windows clock and choose **Bring sidebars here** to place the visible sidebars beside the phone again. This preserves their sizes.
+- Choose **Hide sidebars** for just the phone. To restore them, use **Show sidebars** in the tray or on the taskbar thumbnail. You can also right-click a sidebar to hide just that one.
 - The optional sidebars match the app’s light or dark theme. Only an enabled pin uses the accent color. To unpin while the sidebars are hidden, hover over the taskbar icon and click **Unpin window**.
 
 ## Full screen and pairing
@@ -56,7 +57,7 @@ Click the phone name in the live Workspace or open **Settings → Connection**. 
 
 If the PC shows a six-digit code, the phone has already reached DeviceSteer. Dismiss the message on the iPhone and click **Cancel** on the PC if the code is still visible. Leave your saved pairings and network settings alone.
 
-1. Close older copies of DeviceSteer and open Preview 27. Keep both devices on the same trusted Wi-Fi.
+1. Close older copies of DeviceSteer and open Preview 28. Keep both devices on the same trusted Wi-Fi.
 2. Choose **Pair over Wi-Fi** on the PC, or **Try Again** on the pairing error screen. On the iPhone, open **Settings → Privacy & Security → Developer Mode → Other Devices**, select **DeviceSteer** and tap **Pair**.
 3. Enter your iPhone passcode only on the iPhone. Wait for the separate pairing prompt there, then enter the new six digits shown on the PC. A previous code will no longer work.
 4. If interrupted again, note the Windows error title or whether the PC still displays the code. Keep both codes private. Once pairing succeeds, use **Reconnect** for later sessions.
@@ -478,5 +479,5 @@ Settings are in `%LOCALAPPDATA%\local.devicesteer.viewer\preview-settings.json`.
 folder private because it also holds pairing data. Uninstalling via Windows Settings →
 Apps → Installed apps leaves settings, pairings and captures in place.
 
-See `DeviceSteer-Preview27-Source.zip` for source and build scripts and `Licenses\FFmpeg.txt`
+See `DeviceSteer-Preview28-Source.zip` for source and build scripts and `Licenses\FFmpeg.txt`
 for library licensing and rebuild instructions.

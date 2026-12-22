@@ -21,6 +21,7 @@ const EXIT: i32 = 6;
 const FULL_VIEWER: i32 = 7;
 const SHOW_RAILS: i32 = 8;
 const HIDE_RAILS: i32 = 9;
+const BRING_RAILS: i32 = 10;
 thread_local! {
     static OWNER: Cell<Option<HWND>> = const { Cell::new(None) };
     static RESTART: Cell<u32> = const { Cell::new(0) };
@@ -191,6 +192,7 @@ fn menu(hwnd: HWND, pos: POINT, state: Snapshot) -> Result<i32> {
             }
             if state.hide_rails {
                 add(HIDE_RAILS, "Hide sidebars", true)?;
+                add(BRING_RAILS, "Bring sidebars here", true)?;
             }
             add(SETTINGS_ITEM, "Settings…", state.settings)?;
             AppendMenuW(menu, MF_SEPARATOR, 0, None)?;
@@ -269,7 +271,7 @@ fn popup(hwnd: HWND, pos: POINT) {
     }
     if matches!(
         choice,
-        SHOW | RECONNECT | SETTINGS_ITEM | FULL_VIEWER | SHOW_RAILS
+        SHOW | RECONNECT | SETTINGS_ITEM | FULL_VIEWER | SHOW_RAILS | BRING_RAILS
     ) || (choice == TO_TRAY && state.tray && HIDDEN.get())
     {
         show(hwnd);
@@ -287,6 +289,7 @@ fn popup(hwnd: HWND, pos: POINT) {
         match choice {
             SHOW_RAILS if state.show_rails => toolbar::set_both(a, true),
             HIDE_RAILS if state.hide_rails => toolbar::set_both(a, false),
+            BRING_RAILS if state.hide_rails => toolbar::bring_here(a),
             FULL_VIEWER if state.phone_only => a.activate(Action::Float),
             SETTINGS_ITEM if state.settings => a.activate(Action::Tools),
             RECONNECT if state.reconnect => a.activate(Action::View),

@@ -1,6 +1,12 @@
-# Preview 27 verification
+# Preview 28 verification
 
 Local testing used Linux x86-64, a Windows x64 build under Wine, and Windows cross-compilers. No physical iPhone or Windows laptop was attached. See [GitHub Actions](https://github.com/N3moStudio/DeviceSteer-Windows/actions) for the native Windows jobs for each commit.
+
+## Preview 28 checks
+
+Layout tests check that the initial sidebar positions survive moving, resizing and rotating the phone. They cover moving or resizing a single sidebar, hiding one or both, importing Preview 27 offsets, restoring positions after a restart and unplugging a display with different scaling. The native Windows test moves a hidden owner window, checks its two owned windows and recalculates the sidebar positions after each change.
+
+For a live check, open Float, show the sidebars and leave them untouched. Alt+drag the phone, resize it from all four corners and rotate the iPhone. Each sidebar should stay at the same desktop coordinates, even if you move the phone underneath it. Drag one sidebar by its grip, resize the other with Ctrl+wheel and repeat. Hide one, use **Bring sidebars here**, and confirm only the visible sidebar returns to the phone. Show both, hide both and restart. Repeat after moving the viewer to a second display, if available.
 
 ## Preview 27 checks
 

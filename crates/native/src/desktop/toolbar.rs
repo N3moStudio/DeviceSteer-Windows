@@ -6,7 +6,9 @@ use std::cell::Cell;
 mod rail_layout;
 mod rail_style;
 mod rails;
-pub(super) use rails::{has_hidden, load, message, register, save, set_both, sync, visible};
+pub(super) use rails::{
+    bring_here, has_hidden, load, message, register, save, set_both, sync, visible,
+};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 struct Status {

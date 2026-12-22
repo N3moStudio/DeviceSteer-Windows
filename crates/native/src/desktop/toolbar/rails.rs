@@ -1,13 +1,14 @@
 //! Independent, non-activating owned windows. The phone owns the session,
 //! while the rails own their pointer capture and never forward a tap to iOS.
 use super::{
-    rail_layout::{Choice, Place, RAILS, controls},
+    rail_layout::{Choice, Display as RailDisplay, Place, RAILS, controls},
     *,
 };
 use serde_json::{Value, json};
 const CLASS: windows::core::PCWSTR = w!("DeviceSteer.FloatRail");
 const REFLOW: u32 = WM_APP + 65;
 const RESET_PHONE: usize = 20;
+const BRING_HERE: usize = 21;
 
 #[derive(Clone, Copy)]
 struct Host {
@@ -31,6 +32,7 @@ thread_local! {
     static WINDOWS:Cell<[Option<Host>;RAILS.len()]>=const{Cell::new([None;RAILS.len()])};
     static LAST:Cell<Option<Status>>=const{Cell::new(None)};
     static POSTED:Cell<bool>=const{Cell::new(false)};
+    static EDITED:Cell<Option<usize>>=const{Cell::new(None)};
     static PRESS:Cell<Option<Press>>=const{Cell::new(None)};
 }
 
@@ -90,6 +92,24 @@ pub(in crate::desktop) fn set_both(a: &App, show: bool) {
     schedule(a.hwnd);
 }
 
+fn reset_positions() {
+    let mut choices = PREFS.get();
+    for rail in &mut choices {
+        if !rail.hidden {
+            rail.reset_position();
+        }
+    }
+    EDITED.set(None);
+    PREFS.set(choices);
+}
+
+pub(in crate::desktop) fn bring_here(a: &App) {
+    if a.ui.can_activate(Action::Sidebars) && !a.exiting && visible() {
+        reset_positions();
+        schedule(a.hwnd);
+    }
+}
+
 fn remember(i: usize, h: Option<Host>) {
     let mut all = WINDOWS.get();
     all[i] = h;
@@ -119,23 +139,46 @@ pub(in crate::desktop) fn sync(a: &App) {
     }
 }
 
-fn owner_bounds(hwnd: HWND) -> Option<(RECT, RECT, f32)> {
-    let mut phone = RECT::default();
+fn monitor(monitor: HMONITOR) -> Option<RailDisplay> {
     let mut mi = MONITORINFO {
         cbSize: size_of::<MONITORINFO>() as u32,
         ..Default::default()
     };
+    let (mut x, mut y) = (96, 96);
     unsafe {
-        GetWindowRect(hwnd, &mut phone).ok()?;
-        GetMonitorInfoW(MonitorFromRect(&phone, MONITOR_DEFAULTTONEAREST), &mut mi)
-            .ok()
-            .ok()?;
-        Some((
-            phone,
-            mi.rcWork,
-            (GetDpiForWindow(hwnd) as f32 / 96.).max(1.),
-        ))
+        GetMonitorInfoW(monitor, &mut mi).ok().ok()?;
+        let _ = GetDpiForMonitor(monitor, MDT_EFFECTIVE_DPI, &mut x, &mut y);
     }
+    Some(RailDisplay {
+        work: mi.rcWork,
+        dpi: (x as f32 / 96.).max(1.),
+    })
+}
+
+fn display_at(x: i32, y: i32) -> Option<RailDisplay> {
+    monitor(unsafe { MonitorFromPoint(POINT { x, y }, MONITOR_DEFAULTTONEAREST) })
+}
+
+fn positions(owner: HWND) -> Option<[Option<Place>; 2]> {
+    let mut phone = RECT::default();
+    unsafe { GetWindowRect(owner, &mut phone) }.ok()?;
+    let home = monitor(unsafe { MonitorFromRect(&phone, MONITOR_DEFAULTTONEAREST) })?;
+    let mut prefs = PREFS.get();
+    let bars = controls(&mut prefs, phone, home, display_at, EDITED.take());
+    // Save the initial location once. Pointer motion updates memory only
+    // until the mouse is released, even when the rail crosses monitors.
+    if PREFS.replace(prefs) != prefs && PRESS.get().is_none() {
+        APP.with(|slot| {
+            if let Ok(guard) = slot.try_borrow()
+                && let Some(a) = guard.as_ref()
+                && a.hwnd == owner
+                && !a.exiting
+            {
+                a.save();
+            }
+        });
+    }
+    Some(bars)
 }
 
 fn reflow(owner: HWND) {
@@ -149,11 +192,9 @@ fn reflow(owner: HWND) {
     let show = next.is_some()
         && floating::active()
         && unsafe { IsWindowVisible(owner).as_bool() && !IsIconic(owner).as_bool() };
-    let prefs = PREFS.get();
     let places = (show && visible())
-        .then(|| owner_bounds(owner))
+        .then(|| positions(owner))
         .flatten()
-        .map(|(phone, work, dpi)| controls(prefs, phone, work, dpi))
         .unwrap_or_default();
     let changed_session = old.map(|s| s.session) != next.map(|s| s.session);
     for (i, h) in WINDOWS.get().into_iter().enumerate() {
@@ -325,6 +366,7 @@ fn choose(owner: HWND, selected: usize, status: Status) -> Result<usize> {
             },
             MF_ENABLED,
         )?;
+        item(BRING_HERE, "Bring sidebars here", MF_ENABLED)?;
         item(7, "Reset both sidebars", MF_ENABLED)?;
         if !status.study {
             item(RESET_PHONE, "Reset phone size", MF_ENABLED)?;
@@ -398,6 +440,11 @@ fn menu(owner: HWND, selected: usize, status: Status) {
     {
         return;
     }
+    if id == BRING_HERE {
+        reset_positions();
+        schedule(owner);
+        return;
+    }
     if id == RESET_PHONE {
         // The menu can outlive a switch to Study. Its temporary bounds
         // must never be persisted as the user's Float size.
@@ -411,6 +458,11 @@ fn menu(owner: HWND, selected: usize, status: Status) {
     }
     let mut prefs = PREFS.get();
     if change(&mut prefs, selected, id) {
+        EDITED.set(match id {
+            1..=3 => Some(selected),
+            4 | 5 => Some(id - 4),
+            _ => None,
+        });
         PREFS.set(prefs);
         persist(owner);
     } else if let Some(&(cmd, _)) = id.checked_sub(8).and_then(|i| SHORTCUTS.get(i)) {
@@ -430,9 +482,18 @@ fn wheel(owner: HWND, i: usize, mut host: Host, wp: WPARAM) {
     let step = (prefs[i].step + delta / 120).clamp(-2, 3);
     if prefs[i].step != step {
         prefs[i].step = step;
+        EDITED.set(Some(i));
         PREFS.set(prefs);
         persist(owner);
     }
+}
+
+// The OS moves owned popups independently. A phone drag, resize or
+// rotation should not even post sidebar work. Minimize/restore also
+// go through Status::rail, so hidden windows can be torn down safely.
+fn refresh_layout(msg: u32, wp: WPARAM) -> bool {
+    matches!(msg, WM_SHOWWINDOW | WM_DISPLAYCHANGE | WM_SETTINGCHANGE)
+        || (msg == WM_SIZE && wp.0 == SIZE_MINIMIZED as usize)
 }
 
 pub(in crate::desktop) fn message(
@@ -450,12 +511,7 @@ pub(in crate::desktop) fn message(
         return None;
     }
     match msg {
-        WM_MOVE | WM_SIZE | WM_SHOWWINDOW | WM_DISPLAYCHANGE | WM_DPICHANGED | WM_EXITSIZEMOVE
-        | WM_SETTINGCHANGE
-            if visible() =>
-        {
-            schedule(owner)
-        }
+        _ if visible() && refresh_layout(msg, wp) => schedule(owner),
         WM_MOUSEWHEEL | WM_MOUSEHWHEEL => {
             let pt = POINT {
                 x: lp.0 as i16 as i32,
@@ -519,17 +575,11 @@ fn pointer(owner: HWND, i: usize, mut h: Host, msg: u32, lp: LPARAM) {
         if press.moved || dx.abs().max(dy.abs()) as f32 >= 4. * scale {
             press.moved = true;
             PRESS.set(Some(press));
-            if let Some((phone, _, dpi)) = owner_bounds(owner) {
-                let mut prefs = PREFS.get();
-                let mut r = press.rect;
-                r.left += dx;
-                r.right += dx;
-                r.top += dy;
-                r.bottom += dy;
-                prefs[i].move_to(r, phone, dpi);
-                PREFS.set(prefs);
-                schedule(owner);
-            }
+            let mut prefs = PREFS.get();
+            prefs[i].move_to(press.rect.left + dx, press.rect.top + dy);
+            EDITED.set(Some(i));
+            PREFS.set(prefs);
+            schedule(owner);
         }
         if msg == WM_LBUTTONUP {
             PRESS.set(None);
@@ -574,6 +624,7 @@ unsafe extern "system" fn procedure(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM
             return DefWindowProcW(hwnd, msg, wp, lp);
         };
         match msg {
+            WM_DPICHANGED | WM_DISPLAYCHANGE => schedule(owner),
             WM_PAINT => {
                 let mut ps = PAINTSTRUCT::default();
                 let dc = BeginPaint(hwnd, &mut ps);
@@ -648,6 +699,104 @@ mod tests {
             assert!(!visible());
         }
         PREFS.set(previous);
+    }
+    // Match Float's real ownership and styles without taking focus, showing
+    // test windows on the desktop or needing a paired phone.
+    #[test]
+    #[cfg_attr(not(target_env = "msvc"), ignore = "requires native Windows")]
+    fn native_sidebars_keep_their_desktop_rectangles_as_the_owner_moves() {
+        let old = PREFS.get();
+        load(&json!({"enabled":true}));
+        unsafe {
+            let phone = CreateWindowExW(
+                WINDOW_EX_STYLE::default(),
+                w!("STATIC"),
+                None,
+                WS_POPUP,
+                130,
+                90,
+                190,
+                405,
+                None,
+                None,
+                None,
+                None,
+            )
+            .unwrap();
+            let start = positions(phone).unwrap();
+            let windows = start.map(|bar| {
+                let r = bar.unwrap().rect;
+                CreateWindowExW(
+                    WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW,
+                    w!("STATIC"),
+                    None,
+                    WS_POPUP,
+                    r.left,
+                    r.top,
+                    r.right - r.left,
+                    r.bottom - r.top,
+                    Some(phone),
+                    None,
+                    None,
+                    None,
+                )
+                .unwrap()
+            });
+            let bounds = |hwnd| {
+                let mut rect = RECT::default();
+                GetWindowRect(hwnd, &mut rect).unwrap();
+                rect
+            };
+            let original = windows.map(bounds);
+            for (x, y, w, h) in [
+                (420, 110, 190, 405),
+                (420, 110, 250, 540),
+                (75, 160, 490, 225),
+            ] {
+                SetWindowPos(phone, None, x, y, w, h, SWP_NOZORDER | SWP_NOACTIVATE).unwrap();
+                assert_eq!(original, windows.map(bounds));
+                assert_eq!(start, positions(phone).unwrap());
+            }
+            load(&save());
+            assert_eq!(start, positions(phone).unwrap());
+            DestroyWindow(phone).unwrap();
+        }
+        PREFS.set(old);
+    }
+
+    #[test]
+    fn phone_moves_and_resizes_never_schedule_sidebar_geometry() {
+        for msg in [
+            WM_MOVE,
+            WM_SIZE,
+            WM_EXITSIZEMOVE,
+            WM_DPICHANGED,
+            WM_MOVING,
+            WM_SIZING,
+        ] {
+            assert!(!refresh_layout(msg, WPARAM(0)));
+        }
+        assert!(refresh_layout(WM_SIZE, WPARAM(SIZE_MINIMIZED as usize)));
+        for msg in [WM_SHOWWINDOW, WM_DISPLAYCHANGE, WM_SETTINGCHANGE] {
+            assert!(refresh_layout(msg, WPARAM(0)));
+        }
+    }
+
+    #[test]
+    fn bring_here_keeps_zoom_and_hidden_sidebar_location() {
+        let old = PREFS.get();
+        load(
+            &json!({"enabled":true,"navigation":{"desktop":[123,456],"size":2},
+                     "tools":{"desktop":[240,600],"size":-1,"hidden":true}}),
+        );
+        let old_tools = save()["tools"].clone();
+        reset_positions();
+        let saved = save();
+        assert_eq!(saved["tools"], old_tools);
+        assert!(saved["navigation"]["desktop"].is_null());
+        assert_eq!(saved["navigation"]["size"], 2);
+        assert!(visible() && has_hidden());
+        PREFS.set(old);
     }
     #[test]
     fn float_never_consumes_motion_or_hover_near_the_phone_edges() {

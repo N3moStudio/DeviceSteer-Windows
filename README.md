@@ -2,7 +2,7 @@
 
 Mirror a paired iPhone in a resizable Windows window and control it with a mouse, trackpad or keyboard. The viewer is written in Rust and uses Win32. Native builds are available for Windows 11 on Arm and for Intel or AMD PCs.
 
-**Preview 27** is an independent, community-maintained adaptation of [DeviceSteer by Sunghyun Kim](https://github.com/sunghyun-k/devicesteer/tree/5faf52bcc319f999dbe7baa90d6944480d476c94). The Windows viewer, installer and release process in this repository are separate from the original project. This preview is unaffiliated with Apple and the upstream project.
+**Preview 28** is an independent, community-maintained adaptation of [DeviceSteer by Sunghyun Kim](https://github.com/sunghyun-k/devicesteer/tree/5faf52bcc319f999dbe7baa90d6944480d476c94). The Windows viewer, installer and release process in this repository are separate from the original project. This preview is unaffiliated with Apple and the upstream project.
 
 <p>
   <img src="docs/images/viewer.png" width="461" alt="Workspace with the iPhone and its controls side by side">
@@ -10,6 +10,12 @@ Mirror a paired iPhone in a resizable Windows window and control it with a mouse
 </p>
 
 *Rendered by DeviceSteer with a sample Calculator screen.*
+
+## Preview 28
+
+- In **Float** and **Study**, the optional sidebars stay where you put them on the desktop. Move, resize or rotate the phone without moving either sidebar. Drag a sidebar by its grip. Hold **Ctrl** and scroll over it to resize it independently.
+- Right-click a sidebar or the DeviceSteer icon near the Windows clock and choose **Bring sidebars here** to place the visible sidebars beside the phone again. This preserves their sizes.
+- Choose **Hide sidebars** for just the phone. To restore them, use **Show sidebars** in the tray or on the taskbar thumbnail. You can also right-click a sidebar to hide just that one.
 
 ## Preview 27
 
@@ -113,7 +119,7 @@ Click **Settings → Quick → Customize** to choose your five toolbar favorites
   <img src="docs/images/search.png" width="355" alt="Searching for audio settings">
 </p>
 
-See [the guide](crates/native/README.md#whats-new-in-preview-27) for the controls, supported file types and connection limits. The [verification notes](docs/VERIFICATION.md) separate automated checks from physical hardware testing.
+See [the guide](crates/native/README.md#whats-new-in-preview-28) for the controls, supported file types and connection limits. The [verification notes](docs/VERIFICATION.md) separate automated checks from physical hardware testing.
 
 ## Quick settings and privacy
 

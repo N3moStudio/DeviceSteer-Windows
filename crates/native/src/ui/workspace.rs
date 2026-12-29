@@ -126,6 +126,8 @@ impl Ui {
                 KeyTarget,
                 if self.view_only {
                     "view"
+                } else if self.passcode.active() {
+                    "lock"
                 } else if self.keyboard {
                     "phone-keys"
                 } else {
@@ -133,6 +135,8 @@ impl Ui {
                 },
                 if self.view_only {
                     "View only"
+                } else if self.passcode.active() {
+                    "Passcode"
                 } else {
                     "Windows"
                 },
@@ -144,7 +148,9 @@ impl Ui {
             let selected = id == Pin && self.pinned || id == Fullscreen && self.fullscreen;
             let (mut ink, dy) = v.tool_base(c, self, id, b, selected, false);
             if id == KeyTarget {
-                if !self.keyboard && !self.view_only {
+                if self.passcode.active() {
+                    ink = MINT;
+                } else if !self.keyboard && !self.view_only {
                     c.rect(
                         if dy > 0. { inset(b) } else { b },
                         9.,
@@ -219,6 +225,14 @@ impl Ui {
         }
         if self.exported.is_some() && !self.locked && !self.paused {
             banner(lang.t("p5.drag"), Some(Export));
+        }
+        if self.locked && !self.paused {
+            self.passcode_strip(
+                c,
+                &mut v,
+                Box2(stage_x + 10., top - 10., stage_w - 20., 68.),
+            );
+            top += 76.;
         }
         let screen =
             Box2(stage_x + 13., top, stage_w - 26., h - top - 18.).fit(self.aspect.max(0.15));

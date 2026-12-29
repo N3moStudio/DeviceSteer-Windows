@@ -143,6 +143,8 @@ pub fn run() {
     for kind in [
         "work",
         "work-dark",
+        "work-passcode",
+        "passcode-ready",
         "work-typing",
         "work-more",
         "work-compact",
@@ -258,6 +260,14 @@ pub fn run() {
             }
             _ => {
                 ui.mode = Mode::Live;
+                if matches!(kind, "work-passcode" | "passcode-ready") {
+                    ui.locked = true;
+                    ui.confirmed_lock = true;
+                    ui.connected = Some(Transport::Wifi);
+                    if kind == "passcode-ready" {
+                        ui.passcode = crate::passcode::Stage::Ready;
+                    }
+                }
                 ui.pixels = Some((1320, 2868));
                 ui.side = kind == "wide";
                 ui.expanded = matches!(kind, "more" | "wide" | "compact");
@@ -325,7 +335,41 @@ pub fn run() {
         set_accent(0, false);
         if let Some(r) = v.screen {
             let backing = c.p.clone();
-            calculator(&mut c, r);
+            if ui.locked {
+                c.rect(r, 0., 0x262536);
+                c.center(
+                    r.0 + r.2 / 2.,
+                    r.1 + r.3 * 0.30,
+                    "Enter Passcode",
+                    14.,
+                    WHITE,
+                    true,
+                );
+                for i in 0..6 {
+                    c.rect(
+                        Box2(
+                            r.0 + r.2 / 2. - 43. + i as f32 * 16.,
+                            r.1 + r.3 * 0.36,
+                            6.,
+                            6.,
+                        ),
+                        3.,
+                        WHITE,
+                    );
+                    c.rect(
+                        Box2(
+                            r.0 + r.2 / 2. - 42. + i as f32 * 16.,
+                            r.1 + r.3 * 0.36 + 1.,
+                            4.,
+                            4.,
+                        ),
+                        2.,
+                        0x262536,
+                    );
+                }
+            } else {
+                calculator(&mut c, r);
+            }
             if !ui.floating {
                 let radius = r.2.min(r.3) * 0.077;
                 for (idx, pixel) in c.p.pixels_mut().iter_mut().enumerate() {

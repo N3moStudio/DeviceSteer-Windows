@@ -1,6 +1,12 @@
-# Preview 28 verification
+# Preview 29 verification
 
 Local testing used Linux x86-64, a Windows x64 build under Wine, and Windows cross-compilers. No physical iPhone or Windows laptop was attached. See [GitHub Actions](https://github.com/N3moStudio/DeviceSteer-Windows/actions) for the native Windows jobs for each commit.
+
+## Preview 29 checks
+
+The manual-entry tests cover number-row and keypad mapping, rejection of unrelated keys, one pending key, expiration, cancellation and the four- and six-digit limits. Render tests exercise the lock controls in narrow and wide windows and their absence in Float. A Windows message-only window exercises focus changes, rapid input, minimization, session changes, lost lock state and recording during an attempt. These tests cannot establish that iOS accepts keys while locked.
+
+To check on hardware, start with the paired iPhone unlocked and keep it in reach. Test USB first, then local Wi-Fi. Stay in Workspace and stop recording. Lock the phone, bring up **Enter Passcode** and check all dots are empty. Choose the matching length, wait for **Ready**, type only the first digit privately and verify exactly one dot fills on the physical iPhone. If the phone ignores it, cancel and finish on the phone. Avoid repeated attempts. To check cancellation, switch windows before typing any digits and verify the viewer stops listening. A reconnect must never resume entry. Report only transport, status label and whether one dot appeared. Never share a code or capture a real unlock.
 
 ## Preview 28 checks
 

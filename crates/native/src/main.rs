@@ -13,6 +13,8 @@ mod engine;
 mod layout;
 #[cfg(any(windows, test))]
 mod metrics;
+#[cfg_attr(not(windows), allow(dead_code))]
+mod passcode;
 #[cfg(any(windows, test))]
 mod picture;
 #[cfg_attr(not(any(windows, test)), allow(dead_code))]

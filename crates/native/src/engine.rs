@@ -22,7 +22,9 @@ use tokio::{
     sync::{mpsc, oneshot},
     time::timeout,
 };
+mod entry;
 mod navigation;
+use crate::passcode::{Permit, Stage};
 use navigation::{Panel, Panels};
 
 pub type Notify = Arc<dyn Fn(Event) + Send + Sync>;
@@ -45,6 +47,7 @@ pub enum Event {
     Dim(bool),
     Audio(Option<Arc<audio::Meter>>),
     Lock(Option<bool>, usize),
+    Passcode(Permit, Stage),
     Failed(&'static str),
     Progress(String, Option<String>),
     Display(Display, usize),
@@ -81,6 +84,8 @@ pub enum Input {
     Switcher,
     Detach,
     Key(u8, bool, Focus),
+    BeginPasscode(Permit, u8),
+    PasscodeKey(Permit),
     Release,
 }
 pub enum Job {
@@ -1130,6 +1135,7 @@ impl Input {
     fn discard(self) {
         // The batch is shared with the UI. Drain its pending wake-up as well as the command.
         match self {
+            Self::BeginPasscode(p, _) | Self::PasscodeKey(p) => p.cancel(),
             Self::Wheel(batch) => {
                 batch.take();
             }
@@ -1294,6 +1300,8 @@ async fn watch(
         }
     }));
     let mut locked = false;
+    let mut confirmed_lock = false;
+    let mut entry = entry::Entry::default();
     // Separate display connection so rotation checks never block pointer events.
     let (tx, mut turns) = mpsc::channel(1);
     let mut size = display.size();
@@ -1341,6 +1349,7 @@ async fn watch(
                     exit?.context(SameTransport("Video playback failed"))?;
                     bail!("Video ended")
                 },
+                _ = deadline(entry.deadline()) => entry.finish(c, &notify, Stage::Stopped).await?,
                 _ = deadline(startup) => bail!("Timed out waiting for video playback"),
                 _ = deadline(recovery.deadline) => bail!("Timed out waiting for a fresh video frame"),
                 change = changes.recv() => {
@@ -1348,6 +1357,7 @@ async fn watch(
                         None => bail!("Video connection closed"),
                         Some(VideoChange::Lost) => {
                             if recovery.lost() {
+                                entry.finish(c, &notify, Stage::Stopped).await?;
                                 panels = Panels::Idle;
                                 battery.take();
                                 cable.0.take();
@@ -1369,6 +1379,8 @@ async fn watch(
                 }
                 status = lock.recv() => {
                     let Some(status) = status else { bail!("Device connection closed") };
+                    confirmed_lock = status == Some(true);
+                    entry.finish(c, &notify, Stage::Stopped).await?;
                     // A missing reply cannot unlock a previously locked phone.
                     let next = status.unwrap_or(locked);
                     if next != locked || status.is_none() {
@@ -1392,6 +1404,7 @@ async fn watch(
                 }
                 d = turns.recv() => {
                     let Some(d) = d else { bail!("Display connection closed") };
+                    entry.finish(c, &notify, Stage::Stopped).await?;
                     panels = Panels::Idle;
                     gesture.reset();
                     if c.touching() { c.touch(Up, None).await?; }
@@ -1428,6 +1441,20 @@ async fn watch(
                         continue;
                     }
                     panels.observe(&cmd);
+                    let allowed = locked && confirmed_lock && startup.is_none()
+                        && recovery.deadline.is_none() && cap.can_switch();
+                    match cmd {
+                        Input::BeginPasscode(p, length) => {
+                            entry.begin(c, &notify, p, length, allowed).await?;
+                            continue;
+                        }
+                        Input::PasscodeKey(p) => {
+                            entry.stroke(c, &notify, p, allowed).await?;
+                            continue;
+                        }
+                        Input::Presented(_) | Input::CheckCable => {}
+                        _ => entry.finish(c, &notify, Stage::Stopped).await?,
+                    }
                     // A cancelled or balanced zoom must not lift an unrelated touch.
                     let cmd = match cmd {
                         Input::Zoom(batch) => {
@@ -1468,7 +1495,8 @@ async fn watch(
                             c.touch(Up, None).await?;
                         }
                         match cmd {
-                            Input::Presented(_) | Input::Resume | Input::CheckCable | Input::Zoom(_) => unreachable!(),
+                            Input::Presented(_) | Input::Resume | Input::CheckCable | Input::Zoom(_)
+                            | Input::BeginPasscode(..) | Input::PasscodeKey(_) => unreachable!(),
                             Input::RightUp(point) => {
                                 // Button-up can arrive before the next sampled move.
                                 // A stale release still cleans up, without old coordinates.

@@ -1,5 +1,6 @@
 #[cfg(any(windows, test))]
 mod damage;
+mod passcode;
 mod workspace;
 use crate::{draw::*, layout::Box2};
 use devicesteer_core::{DeviceInfo, SetupStep, Transport};
@@ -7,6 +8,9 @@ use serde_json::Value;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Action {
+    PromptPasscode,
+    Passcode(u8),
+    CancelPasscode,
     Recover,
     DismissRecovery,
     ManagePairings,
@@ -215,6 +219,8 @@ pub struct Ui {
     pub recording_timeout: bool,
     pub paused: bool,
     pub locked: bool,
+    pub confirmed_lock: bool,
+    pub passcode: crate::passcode::Stage,
     pub private: Option<std::net::Ipv4Addr>,
     pub connected: Option<Transport>,
     pub stats: String,
@@ -442,6 +448,11 @@ impl Ui {
         }
         let access = self.live() && !self.paused && !self.locked;
         match action {
+            PromptPasscode | Passcode(4 | 6) => {
+                self.passcode_available() && self.passcode == crate::passcode::Stage::Idle
+            }
+            Passcode(_) => false,
+            CancelPasscode => self.passcode != crate::passcode::Stage::Idle,
             AudioOnly => {
                 self.live() && (self.audio_only || (access && !self.recording && !self.floating))
             }
@@ -846,7 +857,7 @@ impl Ui {
             if self.paused {
                 t("p4.reconnect").into()
             } else if self.locked {
-                t("p4.locked").into()
+                "Locked".into()
             } else if self.recording {
                 t(if self.waiting_for_frame {
                     "bar.waiting"
@@ -1173,6 +1184,8 @@ impl Ui {
             let split = sw + (keys - sw) * if small { 0.54 } else { 0.5 };
             let (indicator, ink) = if self.view_only {
                 ("View only", DIM)
+            } else if self.passcode.active() {
+                ("Passcode", MINT)
             } else {
                 ("Windows", if self.keyboard { DIM } else { windows_ink() })
             };
@@ -1206,7 +1219,10 @@ impl Ui {
                 let b = Box2(x, 62., right - x, bar);
                 let enabled = self.can_activate(action);
                 let over = enabled && self.hover == Some(action);
-                let local = action == Action::KeyTarget && !self.keyboard && !self.view_only;
+                let local = action == Action::KeyTarget
+                    && !self.passcode.active()
+                    && !self.keyboard
+                    && !self.view_only;
                 if over || local {
                     let bg = Box2(x + 2., 64., b.2 - 4., bar - 4.);
                     c.rect(
@@ -1263,6 +1279,8 @@ impl Ui {
                         78.,
                         if self.view_only {
                             "view"
+                        } else if self.passcode.active() {
+                            "lock"
                         } else if self.keyboard {
                             "phone-keys"
                         } else {
@@ -1376,6 +1394,10 @@ impl Ui {
                     false,
                 );
                 extra += 26.;
+            }
+            if self.locked && !self.paused {
+                self.passcode_strip(c, &mut view, Box2(sw + 10., 66. + extra, width - 20., 68.));
+                extra += 76.;
             }
             if let Some(file) = &self.exported
                 && !self.locked

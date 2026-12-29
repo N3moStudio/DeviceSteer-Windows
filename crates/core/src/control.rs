@@ -268,6 +268,13 @@ impl Controller {
         self.input.as_mut().expect("opened above").key(usage, down).await
     }
 
+    /// Send one down/up pair on the current keyboard only. Never reopen a lost session.
+    pub async fn tap_attached_key(&mut self, usage: u8) -> Result<()> {
+        let input = self.input.as_mut().ok_or_else(|| anyhow::anyhow!("keyboard unavailable"))?;
+        self.input_since_read = true;
+        input.tap_attached_key(usage).await
+    }
+
     /// Attaches (`true`) or removes the hardware keyboard (see [`Input::connect_keyboard`]).
     pub async fn set_keyboard(&mut self, connected: bool) -> Result<()> {
         self.want_keyboard = connected;

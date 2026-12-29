@@ -2,7 +2,7 @@
 
 Mirror a paired iPhone in a resizable Windows window and control it with a mouse, trackpad or keyboard. The viewer is written in Rust and uses Win32. Native builds are available for Windows 11 on Arm and for Intel or AMD PCs.
 
-**Preview 28** is an independent, community-maintained adaptation of [DeviceSteer by Sunghyun Kim](https://github.com/sunghyun-k/devicesteer/tree/5faf52bcc319f999dbe7baa90d6944480d476c94). The Windows viewer, installer and release process in this repository are separate from the original project. This preview is unaffiliated with Apple and the upstream project.
+**Preview 29** is an independent, community-maintained adaptation of [DeviceSteer by Sunghyun Kim](https://github.com/sunghyun-k/devicesteer/tree/5faf52bcc319f999dbe7baa90d6944480d476c94). The Windows viewer, installer and release process in this repository are separate from the original project. This preview is unaffiliated with Apple and the upstream project.
 
 <p>
   <img src="docs/images/viewer.png" width="461" alt="Workspace with the iPhone and its controls side by side">
@@ -10,6 +10,12 @@ Mirror a paired iPhone in a resizable Windows window and control it with a mouse
 </p>
 
 *Rendered by DeviceSteer with a sample Calculator screen.*
+
+## Preview 29
+
+**Experimental lock-screen typing** works through an existing paired USB or local Wi-Fi session if iOS keeps the session alive and accepts its hardware keyboard. Open Workspace with recording off. When the phone shows **Enter Passcode** with all dots empty, select **4 digits** or **6 digits**. Wait for **Ready** before each digit. Check the first dot on the actual phone before continuing. If it does not appear, stop and use the iPhone.
+
+DeviceSteer sends individual key presses and never assembles, saves or logs the passcode. Switching apps cancels pending input. You still need the iPhone to pair, trust the computer or complete any unlock that iOS requires on the device. See the [viewer guide](crates/native/README.md#whats-new-in-preview-29) for limitations.
 
 ## Preview 28
 
@@ -119,7 +125,7 @@ Click **Settings → Quick → Customize** to choose your five toolbar favorites
   <img src="docs/images/search.png" width="355" alt="Searching for audio settings">
 </p>
 
-See [the guide](crates/native/README.md#whats-new-in-preview-28) for the controls, supported file types and connection limits. The [verification notes](docs/VERIFICATION.md) separate automated checks from physical hardware testing.
+See [the guide](crates/native/README.md#whats-new-in-preview-29) for the controls, supported file types and connection limits. The [verification notes](docs/VERIFICATION.md) separate automated checks from physical hardware testing.
 
 ## Quick settings and privacy
 

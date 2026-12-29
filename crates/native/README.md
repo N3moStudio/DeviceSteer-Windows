@@ -1,26 +1,39 @@
-# DeviceSteer Native · Preview 28 · Windows 11 ARM64 and x64
+# DeviceSteer Native · Preview 29 · Windows 11 ARM64 and x64
 
 ## Install or update
 
 Close all copies of DeviceSteer. Choose one package. The viewer can reuse your existing DeviceSteer Wi-Fi pairing on the same Windows account.
 
-- **ARM64 setup for Windows on Arm** — Run `DeviceSteer-Preview28-Setup-ARM64.exe`, then open DeviceSteer from Start.
-- **x64 setup for Intel and AMD** — Run `DeviceSteer-Preview28-Setup-x64.exe`.
+- **ARM64 setup for Windows on Arm** — Run `DeviceSteer-Preview29-Setup-ARM64.exe`, then open DeviceSteer from Start.
+- **x64 setup for Intel and AMD** — Run `DeviceSteer-Preview29-Setup-x64.exe`.
 
   Both installers update the app for your Windows account in
   `%LOCALAPPDATA%\Programs\DeviceSteer`. For future updates, close the app and run the new Setup.
-- **Portable ZIP** — Use Extract All on `DeviceSteer-Preview28-ARM64.zip` in a new folder on ARM64.
-  Use `DeviceSteer-Preview28-x64.zip` on an Intel or AMD PC.
+- **Portable ZIP** — Use Extract All on `DeviceSteer-Preview29-ARM64.zip` in a new folder on ARM64.
+  Use `DeviceSteer-Preview29-x64.zip` on an Intel or AMD PC.
   Run `devicesteer-native.exe` with its matching `DeviceSteerHEVC.dll` beside it.
 
-Check that the title says Preview 28. This prototype is unsigned. Keep Windows protections enabled.
+Check that the title says Preview 29. This prototype is unsigned. Keep Windows protections enabled.
 
 **Settings → Quick → Updates** checks GitHub for a newer public release with the matching
 Windows installer. **Check for updates on startup** is off by default. The automatic prompt
 waits for the idle viewer. Choose **Get installer** and confirm the download. DeviceSteer checks the GitHub SHA-256 digest, size and installer metadata, then saves the file in `Downloads\DeviceSteer`. Close DeviceSteer and run Setup yourself. Downloads never run automatically.
 Source commits, draft releases and prereleases do not trigger notifications.
 
-## What's new in Preview 28
+## What's new in Preview 29
+
+### Type a numeric lock-screen passcode from Windows (experimental)
+
+1. Start a trusted USB or local Wi-Fi session with your iPhone unlocked. Use Workspace. From Float or Study, choose **Show full viewer** in the tray or press **Esc**. Turn off recording and view-only mode.
+2. Lock your iPhone while the session is live. Wake it and bring up **Enter Passcode**. **Show pad** sends Home to request this on supported phones. Confirm that the phone shows the prompt with **all dots empty**. DeviceSteer can check lock state but cannot tell which screen is accepting input.
+3. Choose **4 digits** or **6 digits** to match the phone, then wait for **Ready**. Type the first digit with the number row or keypad (Num Lock on). Check that exactly one dot fills on the phone. Wait for **Ready** and check the dot after each key. Use Backspace for a correction. iOS normally checks a fixed-length code on its last digit. DeviceSteer never presses Enter.
+4. If the dots do not match, choose **Cancel typing** and finish on the iPhone. Cancellation cannot undo keys already delivered. Avoid repeated attempts because iOS can lock you out.
+
+This mode lasts up to 30 seconds. Switching apps, minimizing, losing the live session or lock confirmation, pressing Esc or typing ahead cancels pending input. Clipboard sync stops on lock. Pasting, stored codes, automatic retries, custom-length passcodes and passwords are unsupported. DeviceSteer handles individual keys in memory, keeps a count and does not assemble the passcode, write keys to its input trace or put them on the clipboard. Use a trusted PC without screen sharing or third-party key recording.
+
+A live session and a reported lock are required. If the controls never appear, iOS may have suspended the session or declined the lock check. **Keys sent** confirms only that DeviceSteer sent keyboard reports. iOS can ignore them. For initial trust, pairing, the first unlock after restarting or a refused keyboard, unlock on the phone.
+
+## Float sidebar changes in Preview 28
 
 - In **Float** and **Study**, the optional sidebars stay where you put them on the desktop. Move, resize or rotate the phone without moving either sidebar. Drag a sidebar by its grip. Hold **Ctrl** and scroll over it to resize it independently.
 - Right-click a sidebar or the DeviceSteer icon near the Windows clock and choose **Bring sidebars here** to place the visible sidebars beside the phone again. This preserves their sizes.
@@ -57,7 +70,7 @@ Click the phone name in the live Workspace or open **Settings → Connection**. 
 
 If the PC shows a six-digit code, the phone has already reached DeviceSteer. Dismiss the message on the iPhone and click **Cancel** on the PC if the code is still visible. Leave your saved pairings and network settings alone.
 
-1. Close older copies of DeviceSteer and open Preview 28. Keep both devices on the same trusted Wi-Fi.
+1. Close older copies of DeviceSteer and open Preview 29. Keep both devices on the same trusted Wi-Fi.
 2. Choose **Pair over Wi-Fi** on the PC, or **Try Again** on the pairing error screen. On the iPhone, open **Settings → Privacy & Security → Developer Mode → Other Devices**, select **DeviceSteer** and tap **Pair**.
 3. Enter your iPhone passcode only on the iPhone. Wait for the separate pairing prompt there, then enter the new six digits shown on the PC. A previous code will no longer work.
 4. If interrupted again, note the Windows error title or whether the PC still displays the code. Keep both codes private. Once pairing succeeds, use **Reconnect** for later sessions.
@@ -479,5 +492,5 @@ Settings are in `%LOCALAPPDATA%\local.devicesteer.viewer\preview-settings.json`.
 folder private because it also holds pairing data. Uninstalling via Windows Settings →
 Apps → Installed apps leaves settings, pairings and captures in place.
 
-See `DeviceSteer-Preview28-Source.zip` for source and build scripts and `Licenses\FFmpeg.txt`
+See `DeviceSteer-Preview29-Source.zip` for source and build scripts and `Licenses\FFmpeg.txt`
 for library licensing and rebuild instructions.

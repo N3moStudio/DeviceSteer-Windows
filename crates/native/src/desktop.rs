@@ -5,6 +5,7 @@ mod bluetooth;
 mod captures;
 mod connect17;
 mod customize;
+mod entry;
 mod experience;
 mod hotspot;
 pub(crate) use hotspot::wifi_index;
@@ -142,6 +143,7 @@ struct App {
     pressed: Option<Action>,
     finger: bool,
     focus: Option<Focus>,
+    entry: Option<crate::passcode::Permit>,
     edge: Option<Edge>,
     pan: Pan,
     wheel: WheelBatch,
@@ -226,6 +228,7 @@ impl App {
             pressed: None,
             finger: false,
             focus: None,
+            entry: None,
             edge: None,
             pan: Pan::default(),
             wheel: WheelBatch::default(),
@@ -588,6 +591,7 @@ impl App {
         self.redraw();
     }
     fn reset_input(&mut self) {
+        self.stop_entry();
         self.binding_keys = Default::default();
         self.take_edge();
         self.cut_wheel();
@@ -813,6 +817,8 @@ impl App {
         self.dim = false;
         self.ui.paused = false;
         self.ui.locked = false;
+        self.ui.confirmed_lock = false;
+        self.ui.passcode = crate::passcode::Stage::Idle;
         self.ui.connected = None;
         self.meter = None;
         self.bt = bluetooth::State::Off;
@@ -913,6 +919,8 @@ impl App {
                     self.ui.quality = None;
                     self.ui.paused = false;
                     self.ui.locked = false;
+                    self.ui.confirmed_lock = false;
+                    self.ui.passcode = crate::passcode::Stage::Idle;
                     self.ui.recording = false;
                     self.ui.waiting_for_frame = false;
                     self.ui.recording_timeout = false;
@@ -1011,7 +1019,11 @@ impl App {
                     self.ui.waiting_wifi = false;
                     self.ui.connected = Some(link);
                 }
+                Event::Passcode(permit, stage) => self.entry_event(permit, stage),
                 Event::Lock(state, revision) => {
+                    self.stop_entry();
+                    self.ui.confirmed_lock = state == Some(true);
+                    self.ui.passcode = crate::passcode::Stage::Idle;
                     self.input_revision = revision;
                     self.ui.locked = state.unwrap_or(self.ui.locked);
                     if self.ui.locked {
@@ -1057,6 +1069,9 @@ impl App {
                         continue;
                     }
                     Update::Recording(on) => {
+                        if on {
+                            self.stop_entry();
+                        }
                         self.ui.recording_bytes = 0;
                         self.ui.recording_time = Duration::ZERO;
                         self.ui.recording_sound = false;
@@ -1069,6 +1084,9 @@ impl App {
                     }
                     Update::RecordingReady => self.ui.waiting_for_frame = false,
                     Update::Sync(on) => {
+                        if on {
+                            self.stop_entry();
+                        }
                         self.sync = on;
                         if on && (self.ui.view_only || self.ui.audio_only) {
                             self.send(Input::Capture(Command::Sync(false)));
@@ -1410,6 +1428,8 @@ impl App {
                 &input,
                 Input::Presented(_)
                     | Input::Resume
+                    | Input::BeginPasscode(..)
+                    | Input::PasscodeKey(_)
                     | Input::Release
                     | Input::Detach
                     | Input::Audio(_)
@@ -1511,11 +1531,23 @@ impl App {
         if !self.ui.can_activate(a) {
             return;
         }
+        if a != CancelPasscode {
+            self.stop_entry();
+        }
         if matches!(a, Home | Lock | Back | Switcher | Controls | Alerts) {
             self.cut_wheel();
             self.disarm();
         }
         match a {
+            PromptPasscode => self.send(Input::Button(Button::Home)),
+            Passcode(length) => self.start_entry(length),
+            CancelPasscode => {
+                if self.entry.is_some() {
+                    self.stop_entry();
+                } else {
+                    self.ui.passcode = crate::passcode::Stage::Idle;
+                }
+            }
             Recover => self.resume_previous(),
             DismissRecovery => self.dismiss_previous(),
             Quick | AudioPanel | LinkPanel if !self.finger && !self.right => {
@@ -1818,6 +1850,9 @@ impl App {
                 }
             }
             WM_LBUTTONDOWN if !self.finger && !self.right => {
+                if action != Some(Action::CancelPasscode) {
+                    self.stop_entry();
+                }
                 self.pressed = action;
                 if action.is_some() {
                     self.repaint_buttons(action, None);
@@ -1929,6 +1964,10 @@ impl App {
     }
 
     fn key(&mut self, vk: usize, down: bool, repeat: bool) {
+        if self.entry.is_some() {
+            self.entry_key(vk, down, repeat);
+            return;
+        }
         if self.handle_binding(vk, down, repeat) {
             return;
         }
@@ -2539,6 +2578,7 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> 
                     if a.finger
                         || a.right
                         || a.pressed.is_some()
+                        || a.entry.is_some()
                         || a.focus.is_some()
                         || GetCapture() == hwnd
                     {
@@ -2689,7 +2729,7 @@ pub fn run() -> Result<()> {
         let hwnd = CreateWindowExW(
             WINDOW_EX_STYLE::default(),
             class,
-            w!("DeviceSteer · Preview 28"),
+            w!("DeviceSteer · Preview 29"),
             WS_OVERLAPPEDWINDOW,
             CW_USEDEFAULT,
             CW_USEDEFAULT,
@@ -3199,6 +3239,8 @@ mod tests {
             Input::LongPress((0., 0.)),
             Input::Pinch((0., 0.), 1.2),
             Input::Key(4, true, Focus::new()),
+            Input::BeginPasscode(crate::passcode::Permit::new(), 6),
+            Input::PasscodeKey(crate::passcode::Permit::new()),
             Input::Touch(TouchPhase::Down, None),
             Input::Capture(Command::Send),
             Input::Capture(Command::Sync(true)),

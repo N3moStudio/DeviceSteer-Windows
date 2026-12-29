@@ -611,8 +611,8 @@ impl Input {
     }
 
     async fn key_report(&mut self, down: &[u8]) -> Result<()> {
-        let began = Instant::now();
-        let r = match self.hardware.as_mut() {
+        // Never trace keyboard reports, including when input timing traces are enabled.
+        match self.hardware.as_mut() {
             Some(k) => {
                 let usages = down.iter().filter_map(|u| KeyboardUsage::new(u16::from(*u)).ok());
                 self.hid
@@ -625,9 +625,15 @@ impl Input {
                 .send_report(self.keyboard, keyboard::report(down.iter().copied()))
                 .await
                 .map_err(|e| anyhow!("key report failed (connection error: {e:?})")),
-        };
-        crate::trace::line("key", format_args!("{down:02x?} {}", began.elapsed().as_micros()));
-        r
+        }
+    }
+
+    /// One transient hardware keystroke. Do not add it to the held-key set or retry it.
+    pub(crate) async fn tap_attached_key(&mut self, usage: u8) -> Result<()> {
+        anyhow::ensure!(self.keyboard_connected() && self.keys_down.is_empty(), "keyboard unavailable");
+        let down = self.key_report(&[usage]).await;
+        let up = self.key_report(&[]).await;
+        down.and(up)
     }
 
     /// Presses and releases one key with its modifiers, the way a person types: modifiers down
